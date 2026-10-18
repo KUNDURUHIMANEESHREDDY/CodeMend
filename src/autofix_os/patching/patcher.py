@@ -1,0 +1,59 @@
+"""Patch application and diff utilities (isolated worktree only)."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+
+def apply_unified_diff(worktree: Path, diff_text: str) -> bool:
+    """Apply a unified diff in the worktree. Returns True on success."""
+    try:
+        proc = subprocess.run(
+            ["git", "apply", "--whitespace=nowarn", "-"],
+            cwd=str(worktree),
+            input=diff_text,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except Exception:
+        return False
+    return proc.returncode == 0
+
+
+def generate_diff(worktree: Path, base_sha: str) -> str:
+    try:
+        proc = subprocess.run(
+            ["git", "diff", base_sha],
+            cwd=str(worktree),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except Exception:
+        return ""
+    return proc.stdout
+
+
+def changed_files(worktree: Path) -> list[str]:
+    try:
+        proc = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=str(worktree),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except Exception:
+        return []
+    out: list[str] = []
+    for line in proc.stdout.splitlines():
+        if line.strip():
+            out.append(line.strip().split()[-1])
+    return out
+
+
+def revert_worktree(worktree: Path) -> None:
+    subprocess.run(["git", "checkout", "--", "."], cwd=str(worktree), capture_output=True, text=True, timeout=60)
+    subprocess.run(["git", "clean", "-fd"], cwd=str(worktree), capture_output=True, text=True, timeout=60)
