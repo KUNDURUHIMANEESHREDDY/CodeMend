@@ -17,12 +17,14 @@ from typing import Any
 
 from autofix_os.scanners.adapter import (
     PARSER_CONTRACT_VERSION,
+    TRUNCATED_OUTPUT_REASON,
     ScannerResult,
     ScannerSpec,
     ScannerStatus,
     failure_result,
     first_line,
     to_repo_relative,
+    truncated_output_error,
 )
 from autofix_os.scanners.broker import BrokerLike, ExecutionResult, run_via_broker
 from autofix_os.scanners.matrix import applicability_reason
@@ -42,9 +44,17 @@ SPEC = ScannerSpec(
 )
 
 
-def _run(broker: BrokerLike, command: list[str], cwd: Path, timeout: int) -> ExecutionResult:
+def _run(
+    broker: BrokerLike,
+    command: list[str],
+    cwd: Path,
+    timeout: int,
+    max_output_bytes: int | None = None,
+) -> ExecutionResult:
     """Dispatch *command* through the injected broker, else the default runner."""
-    return run_via_broker(broker, command, cwd, timeout)
+    return run_via_broker(
+        broker, command, cwd, timeout, max_output_bytes=max_output_bytes
+    )
 
 
 def category_for_code(code: str) -> str:
@@ -75,13 +85,27 @@ class RuffAdapter:
     name = SPEC.scanner_id
     spec = SPEC
 
-    def __init__(self, ruff_bin: str = "ruff", broker: BrokerLike = None):
+    def __init__(
+        self,
+        ruff_bin: str = "ruff",
+        broker: BrokerLike = None,
+        max_output_bytes: int | None = None,
+    ):
         self.ruff_bin = ruff_bin
         self.broker = broker
+        #: The cap the runner applies to this tool's output: the declared
+        #: (configured) one, never a smaller hard-coded default.
+        self.max_output_bytes = int(max_output_bytes or SPEC.max_output_bytes)
         self.version: str | None = None
 
     def is_available(self) -> bool:
-        res = _run(self.broker, [self.ruff_bin, "--version"], cwd=Path("."), timeout=30)
+        res = _run(
+            self.broker,
+            [self.ruff_bin, "--version"],
+            cwd=Path("."),
+            timeout=30,
+            max_output_bytes=self.max_output_bytes,
+        )
         if res.exit_code != 0:
             return False
         self.version = (res.stdout or res.stderr).strip() or None
@@ -113,7 +137,7 @@ class RuffAdapter:
             )
 
         cwd = Path(repo_path)
-        res = _run(self.broker, command, cwd, timeout)
+        res = _run(self.broker, command, cwd, timeout, self.max_output_bytes)
         common: dict[str, Any] = {
             "version": self.version,
             "duration_seconds": res.duration_seconds,
@@ -155,6 +179,17 @@ class RuffAdapter:
         try:
             data = json.loads(text)
         except json.JSONDecodeError as exc:
+            if res.truncated:
+                # The report was cut by the output cap, not broken by the
+                # tool: calling that "malformed" would blame the tool for
+                # our own limit.
+                return failure_result(
+                    self.name,
+                    status=ScannerStatus.FAILED,
+                    error=truncated_output_error(self.max_output_bytes),
+                    reason=TRUNCATED_OUTPUT_REASON,
+                    **common,
+                )
             return failure_result(
                 self.name,
                 status=ScannerStatus.FAILED,

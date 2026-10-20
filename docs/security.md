@@ -341,3 +341,10 @@ derived from model output. See [`operations.md`](operations.md#exit-codes).
    (`tests/unit/test_github_publish_hardening.py`).
 6. POSIX process-group termination is implemented but untested on this host.
 7. No central executable allowlist for scanner binaries.
+8. The container can only judge a repository whose test dependencies are
+   already in the image. The image denies the network by default and its root
+   filesystem is read-only, so a project with its own dependencies cannot be
+   judged by it: the suite fails to collect, and `autofix sandbox prove`
+   reports that the suite could not be collected rather than that it failed
+   (`sandbox/prove.py`). Such a project needs an image that carries its
+   dependencies, or an explicit prefetch step.

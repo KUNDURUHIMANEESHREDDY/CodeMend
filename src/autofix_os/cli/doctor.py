@@ -79,7 +79,15 @@ def check_git() -> DiagnosticResult:
             remediation="Install Git (https://git-scm.com/) and ensure it is in your PATH.",
         )
     try:
-        proc = subprocess.run([git_bin, "--version"], capture_output=True, text=True, timeout=5, check=False)
+        proc = subprocess.run(
+            [git_bin, "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            check=False,
+        )
         ver = proc.stdout.strip()
         return DiagnosticResult(
             category="Version Control",
@@ -195,7 +203,15 @@ def _resolved_version(binary: str, args: tuple[str, ...]) -> str | None:
     if not args:
         return None
     try:
-        proc = subprocess.run([binary, *args], capture_output=True, text=True, timeout=30, check=False)
+        proc = subprocess.run(
+            [binary, *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
     except Exception:  # noqa: BLE001 - a broken tool must not abort doctor
         return None
     output = (proc.stdout or proc.stderr or "").strip().splitlines()
@@ -306,7 +322,15 @@ def check_github_cli() -> DiagnosticResult:
             remediation="Install GitHub CLI (https://cli.github.com/) to enable GitHub repo scanning and PR publishing.",
         )
     try:
-        proc = subprocess.run([gh_bin, "auth", "status"], capture_output=True, text=True, timeout=8, check=False)
+        proc = subprocess.run(
+            [gh_bin, "auth", "status"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=8,
+            check=False,
+        )
         output = proc.stdout + proc.stderr
         if proc.returncode == 0:
             # Extract logged in account line
@@ -493,18 +517,36 @@ def check_audit_chain(paths: AppPaths) -> DiagnosticResult:
         legacy += result.legacy_count
         if not result.ok:
             if result.state == CHAIN_STATE_UNVERIFIABLE:
+                # A database that only holds pre-chain rows has no chain key
+                # yet: the key is created with the first keyed event, so there
+                # is nothing that could have been forged. That is a warning.
+                # A keyed chain (or an anchor) without the key is a different
+                # matter - a writer could have forged the links - and stays an
+                # error.
+                keyed = (
+                    result.hashed_count > 0
+                    or anchors.get(repository_id) is not None
+                )
                 return DiagnosticResult(
                     category=category,
                     name=name,
-                    status="error",
+                    status="error" if keyed else "warning",
                     message=result.reason or MISSING_KEY_REASON,
                     details=(
                         "The chain is signed with a key that is not available, so the "
                         "audit log cannot be verified at all. This is not a pass."
+                        if keyed
+                        else "No keyed event has been written yet, so the chain key "
+                        "does not exist yet either: it is created with the first "
+                        "keyed event. These events predate the chain and cannot be "
+                        "verified, but nothing could have been forged."
                     ),
                     remediation=(
                         f"Restore the chain key at {chain_key_path()} (or set "
                         f"{KEY_ENV_VAR}); without it the audit log cannot be verified."
+                        if keyed
+                        else "No action is needed: the chain key appears with the "
+                        "first keyed event."
                     ),
                 )
             if result.first_broken_event_id is None:

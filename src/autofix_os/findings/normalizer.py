@@ -38,6 +38,10 @@ from autofix_os.security.redaction import redact_obj
 MAX_TITLE = 400
 MAX_DESCRIPTION = 2000
 MAX_EXCERPT = 512
+#: The locator is persisted in the database and shown in reports, so it holds
+#: identifiers only: a short, redacted rule id (and the tool's own record id
+#: when it has one). Never a raw tool payload.
+MAX_LOCATOR_IDENTIFIER = 128
 
 
 def _redacted_text(value: Any, limit: int) -> str | None:
@@ -68,6 +72,12 @@ def _locator(raw: dict[str, Any], file_path: str | None, start_line: int | None)
         line=locator.get("line") or start_line,
         end_line=locator.get("end_line") or raw.get("end_line"),
         json_pointer=locator.get("json_pointer"),
+        rule_id=_redacted_text(
+            locator.get("rule_id") or raw.get("rule_id"), MAX_LOCATOR_IDENTIFIER
+        ),
+        record_id=_redacted_text(
+            locator.get("record_id") or raw.get("record_id"), MAX_LOCATOR_IDENTIFIER
+        ),
     )
 
 
@@ -109,6 +119,19 @@ def normalize_finding(
     if isinstance(redacted_evidence, dict) and parser_version:
         redacted_evidence.setdefault("parser_version", parser_version)
 
+    locator = _locator(raw, file_path, start_line)
+    if isinstance(redacted_evidence, dict):
+        # The stored locator must identify the observation on its own: two
+        # findings can share a file and a line, so the rule goes in with it.
+        # The scanner's own keys are kept -- they are what addresses the
+        # artifact -- but nothing but identifiers is added.
+        stored_locator = redacted_evidence.get("locator")
+        if isinstance(stored_locator, dict):
+            if locator.rule_id:
+                stored_locator.setdefault("rule_id", locator.rule_id)
+            if locator.record_id:
+                stored_locator.setdefault("record_id", locator.record_id)
+
     family = normalize_rule_family(scanner_name, rule_id, title, symbol)
     fingerprint = compute_fingerprint(repository_id, family, file_path, start_line, title)
     artifact_id, checksum = _artifact_ref(artifact)
@@ -120,7 +143,7 @@ def normalize_finding(
         tool_status=tool_status,
         artifact_id=artifact_id,
         artifact_checksum=checksum,
-        locator=_locator(raw, file_path, start_line),
+        locator=locator,
         excerpt=_excerpt(scanner_name, rule_id, title, file_path, start_line),
         payload=redacted_evidence if isinstance(redacted_evidence, dict) else None,
         is_primary=True,

@@ -110,7 +110,15 @@ class GitHubService:
                 ExitCode.AUTH_OR_PROVIDER_FAILURE,
             )
 
-        proc = subprocess.run([gh_bin, "auth", "status"], capture_output=True, text=True, timeout=10, check=False)
+        proc = subprocess.run(
+            [gh_bin, "auth", "status"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            check=False,
+        )
         output = proc.stdout + proc.stderr
         is_auth = proc.returncode == 0
         account = None
@@ -144,6 +152,8 @@ class GitHubService:
             [gh_bin, "repo", "list", "--limit", str(limit), "--json", "nameWithOwner"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
             check=False,
         )
@@ -163,14 +173,36 @@ class GitHubService:
 
         target_dir = self.github_cache_dir / owner_repo.replace("/", "_")
         if target_dir.exists():
-            subprocess.run(["git", "fetch", "origin"], cwd=str(target_dir), capture_output=True, timeout=60)
+            subprocess.run(
+                ["git", "fetch", "origin"],
+                cwd=str(target_dir),
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
             if ref:
-                subprocess.run(["git", "checkout", ref], cwd=str(target_dir), capture_output=True, timeout=30)
+                subprocess.run(
+                    ["git", "checkout", ref],
+                    cwd=str(target_dir),
+                    capture_output=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=30,
+                )
         else:
             cmd = [gh_bin, "repo", "clone", owner_repo, str(target_dir), "--", "--depth=50"]
             if ref:
                 cmd.extend(["--branch", ref])
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=120,
+                check=False,
+            )
             if proc.returncode != 0:
                 raise AutoFixError(f"Failed to clone GitHub repository {owner_repo}: {proc.stderr.strip()}", ExitCode.AUTH_OR_PROVIDER_FAILURE)
 

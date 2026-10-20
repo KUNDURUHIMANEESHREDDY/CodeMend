@@ -401,12 +401,19 @@ runtime, the command, the suite's exit code and the verdict.
 |---|---|---|
 | The suite ran inside the container and passed | `0` | The container path is proven on this host |
 | The suite ran inside the container and failed | `5` | A failing suite, not a tooling error |
+| The suite could not be collected in the image | `4` | The image does not carry the repository's test dependencies |
 | The runtime cannot be honoured (no CLI, no daemon, no image) | `9` | The isolation boundary could not be established |
 | `--repo` names a protected system location | `2` | The target was refused before anything ran |
 
 `--repo` defaults to the current directory and is validated with the same
 path-safety guard a scan uses, so a protected system directory is refused.
 `--json` emits the proof as a machine-readable document.
+
+The image can only judge a repository whose **test dependencies are already
+in it**: the default image denies the network and its root filesystem is
+read-only, so a project that needs its own dependencies cannot be judged by
+it - the suite fails to collect, and the proof says so instead of calling it a
+failing suite.
 
 ---
 

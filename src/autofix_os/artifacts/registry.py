@@ -19,6 +19,28 @@ from autofix_os.security.redaction import redact_text
 #: quote evidence without loading a multi-megabyte artifact into memory.
 MAX_EXCERPT_CHARS = 2000
 
+#: The evidence resolution outcomes. ``not_resolvable`` means the locator names
+#: one specific record and the artifact does not contain it -- a truncated
+#: report, a rotated artifact -- so no excerpt can honestly be shown.
+EVIDENCE_RESOLVED = "resolved"
+EVIDENCE_NOT_RESOLVABLE = "not_resolvable"
+
+#: Keys a tool's own record may use for the rule it reports.
+_RULE_ID_KEYS = (
+    "rule_id",
+    "code",
+    "ruleId",
+    "test_id",
+    "testId",
+    "check_id",
+    "checkId",
+    "rule",
+    "lint_code",
+)
+
+#: Keys a tool's own record may use for its own record identifier.
+_RECORD_ID_KEYS = ("record_id", "recordId", "id")
+
 
 def _redact_content(content: str) -> str:
     """Apply *every* redactor this project owns to text bound for storage.
@@ -123,13 +145,57 @@ def _finding_records(stdout: str) -> list[dict[str, Any]]:
     return [record for record in records if isinstance(record, dict)]
 
 
-def _matches_locator(record: dict[str, Any], path: str, line: int) -> bool:
-    """True when *record* names the same file (and line, when it reports one)."""
-    filename = record.get("filename") or record.get("file_path") or record.get("path")
-    if not isinstance(filename, str) or not filename:
-        return False
-    if filename.replace("\\", "/").split("/")[-1] != path.replace("\\", "/").split("/")[-1]:
-        return False
+def _normalize_locator(locator: Any) -> dict[str, Any]:
+    """The locator inside *locator*, whatever shape the caller passed.
+
+    The stored evidence column holds the whole evidence payload, whose
+    ``locator`` key is the locator itself; a caller that already unwrapped it
+    passes the locator directly. The rule id may sit beside the locator (in
+    the evidence payload) or inside it.
+    """
+    if not isinstance(locator, dict):
+        return {}
+    nested = locator.get("locator")
+    if not isinstance(nested, dict):
+        return dict(locator)
+    merged = dict(nested)
+    for key in ("rule_id", "record_id"):
+        value = locator.get(key)
+        if value is not None and merged.get(key) is None:
+            merged[key] = value
+    return merged
+
+
+def _identifier(value: Any) -> str | None:
+    """A non-empty identifier, trimmed."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text or None
+
+
+def _record_identifiers(record: dict[str, Any]) -> set[str]:
+    """The identifiers a tool's own record carries, lower-cased for comparison."""
+    identifiers: set[str] = set()
+    for key in _RULE_ID_KEYS + _RECORD_ID_KEYS:
+        text = _identifier(record.get(key))
+        if text:
+            identifiers.add(text.casefold())
+    return identifiers
+
+
+def _names_a_record(locator: dict[str, Any]) -> bool:
+    """True when the locator identifies one specific record in the artifact."""
+    return bool(_identifier(locator.get("rule_id")) or _identifier(locator.get("record_id")))
+
+
+def _claims_a_findings_list(stdout: str) -> bool:
+    """True when the tool's output claims to be a list of finding records."""
+    return stdout.lstrip().startswith("[")
+
+
+def _record_at_line(record: dict[str, Any], line: int) -> bool:
+    """True when *record* reports *line*."""
     for key in ("start_line", "line", "line_number"):
         reported = record.get(key)
         if isinstance(reported, int) and reported == line:
@@ -143,14 +209,49 @@ def _matches_locator(record: dict[str, Any], path: str, line: int) -> bool:
     return False
 
 
+def _matches_locator(
+    record: dict[str, Any],
+    path: str,
+    line: int,
+    rule_id: str | None = None,
+    record_id: str | None = None,
+) -> bool:
+    """True when *record* is the observation the locator points at.
+
+    A file and a line are not enough: two findings can share both (ruff
+    reports F401 and EXE002 on the same line), so the rule id -- and the
+    tool's own record id when it has one -- is what identifies the record. A
+    locator written before this change carries neither and keeps resolving to
+    the first record at that line, exactly as it always did.
+    """
+    filename = record.get("filename") or record.get("file_path") or record.get("path")
+    if not isinstance(filename, str) or not filename:
+        return False
+    if filename.replace("\\", "/").split("/")[-1] != path.replace("\\", "/").split("/")[-1]:
+        return False
+    if not _record_at_line(record, line):
+        return False
+    if rule_id is None and record_id is None:
+        return True
+    identifiers = _record_identifiers(record)
+    matches_record_id = record_id is None or record_id.casefold() in identifiers
+    matches_rule_id = rule_id is None or rule_id.casefold() in identifiers
+    return matches_record_id and matches_rule_id
+
+
 def _extract_tool_record(content: str, locator: dict[str, Any]) -> str | None:
     """The raw tool record a finding locator points at, from a scanner envelope.
 
     A scanner stores its whole JSON document as the ``stdout`` string of the
-    artifact envelope. The locator records the code location of the observation,
-    so this locates the record inside that document that is about the same file
-    and line: the excerpt a report shows is then the tool's own words, not a
-    slice of the wrapper.
+    artifact envelope. The locator records the code location of the observation
+    *and the rule it is about*, so this locates the record inside that
+    document that is about the same file, line and rule: the excerpt a report
+    shows is then the tool's own words, not a slice of the wrapper.
+
+    A locator that names a rule (or the tool's own record id) points at
+    exactly one record. When the artifact does not contain it -- a truncated
+    report, a rotated artifact -- this returns ``None``: the evidence cannot
+    be resolved, and somebody else's record must not stand in for it.
     """
     envelope = _parse_json_object(content)
     if envelope is None:
@@ -161,11 +262,16 @@ def _extract_tool_record(content: str, locator: dict[str, Any]) -> str | None:
 
     path = locator.get("path")
     line = _positive_int(locator.get("line"))
+    rule_id = _identifier(locator.get("rule_id"))
+    record_id = _identifier(locator.get("record_id"))
     records = _finding_records(stdout)
     if isinstance(path, str) and line is not None:
         for record in records:
-            if _matches_locator(record, path, line):
+            if _matches_locator(record, path, line, rule_id=rule_id, record_id=record_id):
                 return json.dumps(record, indent=2, default=str)[:MAX_EXCERPT_CHARS]
+        if (rule_id or record_id) and (records or _claims_a_findings_list(stdout)):
+            # The locator names one record and the artifact does not have it.
+            return None
     if records:
         return json.dumps(records[0], indent=2, default=str)[:MAX_EXCERPT_CHARS]
     return stdout[:MAX_EXCERPT_CHARS] or None
@@ -349,24 +455,37 @@ class ArtifactRegistry:
             return report
 
         text = data.decode("utf-8", errors="replace")
+        # The stored evidence column holds the whole evidence payload; the
+        # locator itself is the part that addresses the artifact.
+        resolved_locator = _normalize_locator(locator)
         # A scanner-raw finding locator carries a source location, not an offset
         # into the raw output, so the tool's own record of that observation is
         # the honest excerpt. Only an explicit output-addressing locator (a JSON
         # pointer, or ``stdout``/``char_offset`` keys) addresses the file itself.
-        addresses_output = isinstance(locator, dict) and (
-            locator.get("stdout") is not None
-            or locator.get("char_offset") is not None
-            or isinstance(locator.get("json_pointer"), str)
+        addresses_output = (
+            resolved_locator.get("stdout") is not None
+            or resolved_locator.get("char_offset") is not None
+            or isinstance(resolved_locator.get("json_pointer"), str)
         )
-        excerpt = None if addresses_output else _extract_tool_record(text, locator or {})
+        excerpt = None if addresses_output else _extract_tool_record(text, resolved_locator)
+        if excerpt is None and not addresses_output and _names_a_record(resolved_locator):
+            # The locator names one specific record and the artifact does not
+            # contain it: the report is truncated, or the artifact was rotated.
+            # Another finding's record would be a lie, so the evidence is
+            # reported as unresolvable instead of quoted.
+            report["excerpt"] = None
+            report["resolution"] = EVIDENCE_NOT_RESOLVABLE
+            report["truncated"] = True
+            return report
         if excerpt is None:
-            excerpt = _located_excerpt(text, locator)
-        if excerpt is None and isinstance(locator, dict):
-            excerpt = _stdout_line_excerpt(text, locator)
+            excerpt = _located_excerpt(text, resolved_locator)
+        if excerpt is None:
+            excerpt = _stdout_line_excerpt(text, resolved_locator)
         if excerpt is None:
             excerpt = text[:MAX_EXCERPT_CHARS] or None
 
         report["excerpt"] = excerpt
+        report["resolution"] = EVIDENCE_RESOLVED
         report["truncated"] = len(text) > len(excerpt or "")
         return report
 

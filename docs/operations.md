@@ -205,7 +205,17 @@ silent success, and there is no fallback that "builds" the image on the host.
 reports the image, the runtime, the command, the suite's exit code and the
 verdict. Exit `0` means the suite really ran inside the container and passed;
 exit `5` means the suite ran and failed (a failing suite, not a tooling
-error); exit `9` means the runtime could not be honoured.
+error); exit `4` means the suite could not even be collected in the image;
+exit `9` means the runtime could not be honoured.
+
+**What the container can judge.** The suite runs *in the image*, so the image
+must already carry that repository's test dependencies. The default image
+denies the network and its root filesystem is read-only, so a project that
+needs its own dependencies (a database driver, an SDK, a fixture package)
+cannot be judged by it: the suite fails to collect, and the proof reports that
+the suite could not be collected instead of calling it a failing suite. Such a
+project needs an image that carries its dependencies, or an explicit prefetch
+step before the proof and before the repair.
 
 **What the skip means.** On a host without a Docker daemon the container path
 cannot be exercised: `prove` exits `9`, and the integration test that runs the

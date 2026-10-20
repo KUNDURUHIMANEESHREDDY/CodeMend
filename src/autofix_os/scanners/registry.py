@@ -198,8 +198,17 @@ def build_scanners() -> list[Any]:
     return default_scanners()
 
 
-def build_scanner(scanner_id: str, tool_paths: dict[str, str] | None = None) -> Any:
-    """Construct one adapter, applying a configured executable override."""
+def build_scanner(
+    scanner_id: str,
+    tool_paths: dict[str, str] | None = None,
+    max_output_bytes: int | None = None,
+) -> Any:
+    """Construct one adapter, applying a configured executable override.
+
+    ``max_output_bytes`` is the operator's output cap for a scanner report. It
+    is passed to the adapters that accept it; an adapter that does not (a
+    scanner whose report is bounded by the tool itself) keeps its own default.
+    """
     canonical = canonical_scanner_id(scanner_id)
     adapter_class = SCANNER_REGISTRY.get(canonical)
     if adapter_class is None:
@@ -208,10 +217,16 @@ def build_scanner(scanner_id: str, tool_paths: dict[str, str] | None = None) -> 
     executable = None
     if isinstance(spec, ScannerSpec):
         executable = (tool_paths or {}).get(canonical) or (tool_paths or {}).get(spec.executable)
-    return ContractedAdapter(_build_adapter(adapter_class, executable))
+    return ContractedAdapter(
+        _build_adapter(adapter_class, executable, max_output_bytes=max_output_bytes)
+    )
 
 
-def _build_adapter(adapter_class: type, executable: str | None = None) -> Any:
+def _build_adapter(
+    adapter_class: type,
+    executable: str | None = None,
+    max_output_bytes: int | None = None,
+) -> Any:
     """Instantiate *adapter_class* with the configured executable override.
 
     The scanner tools follow the operator's ``sandbox.runtime`` decision
@@ -228,12 +243,15 @@ def _build_adapter(adapter_class: type, executable: str | None = None) -> Any:
             if name.endswith("_bin"):
                 kwargs[name] = executable
                 break
+    if max_output_bytes is not None and "max_output_bytes" in parameters:
+        kwargs["max_output_bytes"] = max_output_bytes
     return adapter_class(**kwargs)
 
 
 def select_scanners(
     enabled: list[str],
     tool_paths: dict[str, str] | None = None,
+    max_output_bytes: int | None = None,
 ) -> tuple[list[Any], list[str]]:
     """Build the adapters named in *enabled*.
 
@@ -252,5 +270,5 @@ def select_scanners(
         if canonical in seen:
             continue
         seen.add(canonical)
-        adapters.append(build_scanner(canonical, tool_paths))
+        adapters.append(build_scanner(canonical, tool_paths, max_output_bytes))
     return adapters, unknown

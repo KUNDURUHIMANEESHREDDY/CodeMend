@@ -15,6 +15,12 @@ class EvidenceLocator(BaseModel):
     line: int | None = None
     end_line: int | None = None
     json_pointer: str | None = None
+    #: The rule the observation is about. A file and a line are not enough to
+    #: identify it: two findings can share both (ruff reports F401 and EXE002
+    #: on the same line), and the excerpt must be the record of *this* finding.
+    rule_id: str | None = None
+    #: The tool's own record identifier, when the tool provides one.
+    record_id: str | None = None
 
 
 class SourceObservation(BaseModel):

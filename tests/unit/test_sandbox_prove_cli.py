@@ -7,13 +7,16 @@ success, and never a fallback that pretends the container ran.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from autofix_os.cli.main import app as APP
-from autofix_os.sandbox.container_broker import ContainerSandboxBroker
+from autofix_os.config.schema import AutoFixConfig
+from autofix_os.sandbox import prove as prove_module
+from autofix_os.sandbox.container_broker import ContainerSandboxBroker, ExecutionResult
 
 
 @pytest.fixture()
@@ -76,6 +79,81 @@ def test_sandbox_prove_refuses_a_protected_path(
 
     assert result.exit_code == 2, result.output
     assert "refus" in result.output.lower()
+
+
+def _fake_executor(monkeypatch: pytest.MonkeyPatch, exit_code: int, stdout: str = "") -> None:
+    """Make the proof's executor answer with *exit_code*."""
+
+    class _FakeExecutor:
+        runtime = "docker"
+
+        def python_command(self, *args: str) -> list[str]:
+            return ["python", *args]
+
+        def run(self, command, cwd, timeout, *, writable: bool = False):  # noqa: ANN001
+            return ExecutionResult(
+                exit_code=exit_code,
+                stdout=stdout,
+                stderr="",
+                timed_out=False,
+                duration_seconds=0.0,
+                command=list(command),
+            )
+
+    monkeypatch.setattr(prove_module, "build_executor", lambda config: _FakeExecutor())
+    monkeypatch.setattr(prove_module, "require_repair_sandbox", lambda config: "docker")
+
+
+def test_a_passing_suite_is_proven(cli_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_executor(monkeypatch, 0)
+
+    proof = prove_module.prove_sandbox(AutoFixConfig(), cli_env)
+
+    assert proof.verdict == "proven"
+    assert proof.proven is True
+
+
+def test_a_failing_suite_is_reported_as_a_failing_suite(
+    cli_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_executor(monkeypatch, 1, stdout="1 failed, 0 passed")
+
+    proof = prove_module.prove_sandbox(AutoFixConfig(), cli_env)
+
+    assert proof.verdict == "suite_failed"
+    assert "failed" in proof.detail.lower()
+    assert "could not" not in proof.detail.lower()
+
+
+@pytest.mark.parametrize("exit_code", [2, 3, 4, 5])
+def test_the_codes_that_mean_the_suite_could_not_run(
+    cli_env: Path, monkeypatch: pytest.MonkeyPatch, exit_code: int
+) -> None:
+    """A collection error is not a failing suite, and it is not a proof."""
+    _fake_executor(
+        monkeypatch, exit_code, stdout="ModuleNotFoundError: No module named 'sqlalchemy'"
+    )
+
+    proof = prove_module.prove_sandbox(AutoFixConfig(), cli_env)
+
+    assert proof.verdict == "suite_could_not_run"
+    assert "could not be collected" in proof.detail.lower()
+    assert "dependencies" in proof.detail.lower()
+
+
+def test_the_cli_reports_a_suite_that_could_not_run_as_a_check_failure(
+    cli_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_executor(monkeypatch, 2, stdout="ModuleNotFoundError: No module named 'x'")
+
+    result = CliRunner().invoke(
+        APP, ["--json", "sandbox", "prove", "--repo", str(cli_env)]
+    )
+
+    assert result.exit_code == 4, result.output
+    payload = json.loads(result.stdout)
+    assert payload["verdict"] == "suite_could_not_run"
+    assert "could not be collected" in payload["detail"].lower()
 
 
 def test_sandbox_prove_refuses_the_trusted_local_runtime(

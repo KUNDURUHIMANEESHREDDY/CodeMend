@@ -27,7 +27,11 @@ from autofix_os.domain.errors import AutoFixError, PolicyViolationError
 from autofix_os.domain.exit_codes import ExitCode
 from autofix_os.persistence.database import get_session
 from autofix_os.policy.policy import eligible_for_autorepair
-from autofix_os.sandbox.prove import build_sandbox_image, prove_sandbox
+from autofix_os.sandbox.prove import (
+    SUITE_COULD_NOT_RUN,
+    build_sandbox_image,
+    prove_sandbox,
+)
 from autofix_os.telemetry.logging import sanitize_terminal_string
 from autofix_os.verification.engine import VerificationEngine
 
@@ -889,10 +893,23 @@ def register_application_commands(
                 "Verdict",
                 "[bold green]PROVEN[/bold green]"
                 if proof.proven
-                else "[bold red]SUITE FAILED[/bold red]",
+                else (
+                    "[bold yellow]SUITE COULD NOT RUN[/bold yellow]"
+                    if proof.verdict == SUITE_COULD_NOT_RUN
+                    else "[bold red]SUITE FAILED[/bold red]"
+                ),
             )
             table.add_row("Detail", proof.detail)
             ctx.console.print(table)
 
         if not proof.proven:
-            raise typer.Exit(code=ExitCode.REPAIR_UNVERIFIED_OR_REJECTED)
+            # A suite that ran and failed is a failed verification (5); a suite
+            # that never ran (a collection error, usually the image missing the
+            # repository's dependencies) is a check that could not complete (4).
+            raise typer.Exit(
+                code=(
+                    ExitCode.SCANNER_OR_CHECK_FAILURE
+                    if proof.verdict == SUITE_COULD_NOT_RUN
+                    else ExitCode.REPAIR_UNVERIFIED_OR_REJECTED
+                )
+            )

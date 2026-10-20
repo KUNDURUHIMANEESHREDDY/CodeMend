@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
 import logging
 import os
 import signal
@@ -10,9 +11,9 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 if not __package__:
     # broker.py is also loaded by path by tests/unit/test_process_tree.py (its
@@ -29,6 +30,13 @@ _TERMINATE_GRACE_SECONDS = 5.0
 #: Hard cap on the Windows ``taskkill`` helper process itself.
 _TASKKILL_TIMEOUT_SECONDS = 15
 
+#: The output cap the runner applies when the caller names none. It is the
+#: cap the shipped configuration declares (``scanners.max_output_bytes``), not
+#: a smaller hard-coded default: a real report of a large repository is
+#: megabytes, and cutting it silently turned a valid report into a parse
+#: error.
+DEFAULT_MAX_OUTPUT_BYTES = 10_000_000
+
 
 @dataclass
 class ExecutionResult:
@@ -38,10 +46,21 @@ class ExecutionResult:
     timed_out: bool
     duration_seconds: float
     command: list[str]
+    #: True when the runner cut the output at the cap. The flag is the
+    #: authoritative signal: the "[TRUNCATED]" marker is only a hint, and a
+    #: cut report must never be reported as a malformed one.
+    truncated: bool = False
 
 
 def _spawn(command: list[str], cwd: Path, env: dict[str, str]) -> subprocess.Popen[str]:
-    """Start *command* in a fresh process group/session so the tree can be killed."""
+    """Start *command* in a fresh process group/session so the tree can be killed.
+
+    The output is decoded explicitly. The locale encoding (cp1252 on some
+    Windows hosts) cannot decode every byte a child may write, and a strict
+    decode kills the reader thread: the exception never reaches the caller,
+    the captured output is silently truncated, and the caller acts on half the
+    truth. ``errors="replace"`` costs the undecodable byte and nothing else.
+    """
     if os.name == "nt":
         return subprocess.Popen(
             command,
@@ -49,6 +68,8 @@ def _spawn(command: list[str], cwd: Path, env: dict[str, str]) -> subprocess.Pop
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=env,
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
         )
@@ -58,6 +79,8 @@ def _spawn(command: list[str], cwd: Path, env: dict[str, str]) -> subprocess.Pop
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         env=env,
         start_new_session=True,
     )
@@ -132,12 +155,37 @@ def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
             proc.wait(timeout=_TERMINATE_GRACE_SECONDS)
 
 
+def _cut_output(text: str, cap: int) -> tuple[str, bool]:
+    """Cut *text* at *cap*; report whether it was cut."""
+    if len(text) > cap:
+        return text[:cap] + "\n[TRUNCATED]", True
+    return text, False
+
+
+def _apply_cap(result: ExecutionResult, max_output_bytes: int) -> ExecutionResult:
+    """Apply the cap to a result and record whether it was cut.
+
+    A broker outside this module may cut the output without saying so (the
+    container broker does), so the length is the evidence: the flag is what
+    the adapters read, so it has to be right on every path.
+    """
+    stdout, stdout_cut = _cut_output(result.stdout, max_output_bytes)
+    stderr, stderr_cut = _cut_output(result.stderr, max_output_bytes)
+    truncated = bool(getattr(result, "truncated", False)) or stdout_cut or stderr_cut
+    if not truncated and stdout == result.stdout and stderr == result.stderr:
+        return result
+    try:
+        return replace(result, stdout=stdout, stderr=stderr, truncated=truncated)
+    except TypeError:  # pragma: no cover - a foreign result object
+        return result
+
+
 def run_command(
     command: list[str],
     cwd: Path,
     timeout: int = 300,
     env_overrides: dict[str, str] | None = None,
-    max_output_bytes: int = 1_000_000,
+    max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
 ) -> ExecutionResult:
     """Run a command with timeout and output caps. Network not explicitly blocked here;
     callers must pass a scrubbed env without proxy/credentials. For stronger isolation,
@@ -147,6 +195,12 @@ def run_command(
     descendant tree is terminated before output is drained, so a scanner that
     spawned a daemon cannot outlive its timeout. Normal completion and timeout
     exit semantics (``timed_out``, ``exit_code == -1``) are unchanged.
+
+    The output cap is the one the caller declares (the adapter's declared,
+    configured cap), never a smaller hard-coded default: a real report of a
+    large repository is megabytes, and cutting it silently turned a valid
+    report into a parse error. A cut output is reported as ``truncated``, and
+    the same cap applies to stderr.
 
     This is the single choke point where scanner tools are spawned. When a
     sandbox runtime is in force, the operator's scanner tools run inside it
@@ -171,13 +225,14 @@ def run_command(
     else:
         seam = require_scanner_seam()
     if seam is not None:
-        return seam.run_command(
+        result = seam.run_command(
             list(command),
             Path(cwd),
             timeout,
             env_overrides=env_overrides,
             max_output_bytes=max_output_bytes,
         )
+        return _apply_cap(result, max_output_bytes)
 
     # Positive allowlist, not a denylist: unknown names (AWS_PROFILE,
     # SSH_AUTH_SOCK, GIT_SSH_COMMAND, KUBECONFIG, ...) are dropped (audit H4).
@@ -212,11 +267,17 @@ def run_command(
         stdout = tail_stdout or (exc.stdout if isinstance(exc.stdout, str) else "")
         stderr = tail_stderr or (exc.stderr if isinstance(exc.stderr, str) else "")
     duration = time.time() - start
-    if len(stdout) > max_output_bytes:
-        stdout = stdout[:max_output_bytes] + "\n[TRUNCATED]"
-    if len(stderr) > max_output_bytes:
-        stderr = stderr[:max_output_bytes] + "\n[TRUNCATED]"
-    return ExecutionResult(exit_code=exit_code, stdout=stdout, stderr=stderr, timed_out=timed_out, duration_seconds=duration, command=command)
+    stdout, stdout_cut = _cut_output(stdout, max_output_bytes)
+    stderr, stderr_cut = _cut_output(stderr, max_output_bytes)
+    return ExecutionResult(
+        exit_code=exit_code,
+        stdout=stdout,
+        stderr=stderr,
+        timed_out=timed_out,
+        duration_seconds=duration,
+        command=command,
+        truncated=stdout_cut or stderr_cut,
+    )
 
 
 @runtime_checkable
@@ -238,11 +299,38 @@ class RunBroker(Protocol):
 BrokerLike = Callable[..., ExecutionResult] | RunCommandBroker | RunBroker | None
 
 
+def _accepts_max_output_bytes(target: Any) -> bool:
+    """True when the broker can be told which output cap applies."""
+    try:
+        parameters = inspect.signature(target).parameters
+    except (TypeError, ValueError):  # pragma: no cover - a C callable
+        return False
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+        return True
+    return "max_output_bytes" in parameters
+
+
+def _invoke(
+    target: Callable[..., ExecutionResult],
+    command: list[str],
+    cwd: Path,
+    timeout: int,
+    max_output_bytes: int | None,
+) -> ExecutionResult:
+    """Call *target*, with the output cap when it accepts one."""
+    if max_output_bytes is not None and _accepts_max_output_bytes(target):
+        return target(
+            command, cwd=cwd, timeout=timeout, max_output_bytes=max_output_bytes
+        )
+    return target(command, cwd=cwd, timeout=timeout)
+
+
 def run_via_broker(
     broker: BrokerLike,
     command: list[str],
     cwd: Path,
     timeout: int,
+    max_output_bytes: int | None = None,
 ) -> ExecutionResult:
     """Execute *command* through an injected scanner broker.
 
@@ -250,13 +338,18 @@ def run_via_broker(
     ``broker(command, cwd=..., timeout=...)``, an object exposing ``run_command``,
     an object exposing ``run``. ``None`` (or an unrecognised object) falls back to
     :func:`run_command`.
+
+    The output cap travels with the command: the cap the adapter declares must
+    reach the runner, or the runner applies a default that has nothing to do
+    with the operator's configuration.
     """
+    cap = max_output_bytes or DEFAULT_MAX_OUTPUT_BYTES
     if broker is None:
-        return run_command(command, cwd=cwd, timeout=timeout)
+        return run_command(command, cwd=cwd, timeout=timeout, max_output_bytes=cap)
     if callable(broker):
-        return broker(command, cwd=cwd, timeout=timeout)
+        return _invoke(broker, command, cwd, timeout, max_output_bytes)
     if isinstance(broker, RunCommandBroker):
-        return broker.run_command(command, cwd=cwd, timeout=timeout)
+        return _invoke(broker.run_command, command, cwd, timeout, max_output_bytes)
     if isinstance(broker, RunBroker):
-        return broker.run(command, cwd=cwd, timeout=timeout)
-    return run_command(command, cwd=cwd, timeout=timeout)
+        return _invoke(broker.run, command, cwd, timeout, max_output_bytes)
+    return run_command(command, cwd=cwd, timeout=timeout, max_output_bytes=cap)

@@ -40,6 +40,23 @@ from typing import Any, Protocol, runtime_checkable
 #: can be interpreted against the parser that produced it.
 PARSER_CONTRACT_VERSION = "phase2.scanner.v1"
 
+#: The reason a report that the runner cut is failed with. It is not
+#: "malformed-output": the tool printed a valid report and the output cap
+#: cut it, so blaming the tool would be a wrong diagnosis.
+TRUNCATED_OUTPUT_REASON = "truncated-output"
+
+
+def truncated_output_error(max_output_bytes: int) -> str:
+    """The message for a report the runner cut at the output cap.
+
+    The cap is named so the operator can see which limit applied and raise
+    ``scanners.max_output_bytes`` instead of guessing.
+    """
+    return (
+        f"the report was truncated at the {max_output_bytes}-byte output cap, so it "
+        "could not be parsed; raise scanners.max_output_bytes to keep the whole report"
+    )
+
 
 class ScannerStatus(StrEnum):
     """The only legal scanner outcomes."""

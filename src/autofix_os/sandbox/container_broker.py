@@ -9,9 +9,11 @@ run, compiler invocation and formatter call on the repair path goes through it.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -83,34 +85,54 @@ class ContainerSandboxBroker:
         """True when the container CLI resolves on PATH (daemon not required)."""
         return shutil.which(self.docker_bin) is not None
 
+    def run_captured(
+        self,
+        cmd: Sequence[str],
+        timeout: int = 60,
+        tail_chars: int = 4000,
+    ) -> tuple[int, str]:
+        """Run *cmd* and return its exit code and the tail of its output.
+
+        The output is decoded as UTF-8 with replacement, never with the
+        locale encoding: a byte the locale cannot represent would kill the
+        reader thread inside ``subprocess``, the exception would never reach
+        the caller, and the captured output would be silently truncated - so
+        the caller could act on half the truth.
+
+        Only the last *tail_chars* characters are kept, so a huge build log
+        never reaches memory or a report.
+        """
+        with tempfile.TemporaryFile() as log:
+            try:
+                proc = subprocess.run(
+                    list(cmd),
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    timeout=timeout,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                return -1, "command timed out"
+            except (OSError, subprocess.SubprocessError) as exc:
+                return 126, f"{type(exc).__name__}: {exc}"
+            log.seek(0, os.SEEK_END)
+            size = log.tell()
+            log.seek(max(0, size - tail_chars))
+            return proc.returncode, log.read().decode("utf-8", errors="replace")
+
     def image_present(self, image: str | None = None) -> bool:
         """True when *image* exists locally, so a run cannot silently pull one."""
         img = image or self.image
         bin_path = shutil.which(self.docker_bin) or self.docker_bin
-        try:
-            proc = subprocess.run(
-                [bin_path, "image", "inspect", img],
-                capture_output=True,
-                text=True,
-                timeout=15,
-                check=False,
-            )
-        except Exception:  # noqa: BLE001 - an unavailable runtime is "not present"
-            return False
-        return proc.returncode == 0
+        returncode, _ = self.run_captured(
+            [bin_path, "image", "inspect", img], timeout=15
+        )
+        return returncode == 0
 
     def is_available(self) -> bool:
         bin_path = shutil.which(self.docker_bin) or self.docker_bin
-        try:
-            proc = subprocess.run(
-                [bin_path, "info"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            return proc.returncode == 0
-        except Exception:
-            return False
+        returncode, _ = self.run_captured([bin_path, "info"], timeout=10)
+        return returncode == 0
 
     def runtime_ready(self) -> tuple[bool, str]:
         """Whether the docker CLI and the daemon are usable, and why not."""
@@ -136,28 +158,30 @@ class ContainerSandboxBroker:
         context: Path,
         image: str | None = None,
         timeout: int = 1800,
+        tail_chars: int = 4000,
     ) -> tuple[int, str]:
         """Build *image* from the Dockerfile in *context* with the docker CLI.
 
-        Returns ``(returncode, output)``; the caller decides what a failure
-        means. Nothing is ever built on the host and no other runtime is
+        Returns ``(returncode, output)``. The build's *real* outcome is
+        reported: a build that exits 0 but leaves no image behind is a
+        failure, so the caller can never announce an image that is not
+        there. Nothing is ever built on the host and no other runtime is
         tried: the point of the image is that the container path can be
         exercised for real.
         """
         img = image or self.image
         bin_path = shutil.which(self.docker_bin) or self.docker_bin
         cmd = [bin_path, "build", "-t", img, str(context)]
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
+        returncode, output = self.run_captured(
+            cmd, timeout=timeout, tail_chars=tail_chars
+        )
+        if returncode == 0 and not self.image_present(img):
+            return 1, (
+                output
+                + "\n[the build reported success but the image "
+                + f"'{img}' is not present afterwards]"
             )
-        except (OSError, subprocess.SubprocessError) as exc:
-            return 126, f"{type(exc).__name__}: {exc}"
-        return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+        return returncode, output
 
     # ------------------------------------------------------------------ #
     # core execution
@@ -197,6 +221,8 @@ class ContainerSandboxBroker:
                 cmd,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout,
                 check=False,
             )
@@ -218,12 +244,13 @@ class ContainerSandboxBroker:
         stdout = redact_text(stdout)
         stderr = redact_text(stderr)
 
+        truncated = len(stdout) > max_output_bytes or len(stderr) > max_output_bytes
         if len(stdout) > max_output_bytes:
             stdout = stdout[:max_output_bytes] + "\n[TRUNCATED]"
         if len(stderr) > max_output_bytes:
             stderr = stderr[:max_output_bytes] + "\n[TRUNCATED]"
 
-        return ExecutionResult(
+        result = ExecutionResult(
             exit_code=exit_code,
             stdout=stdout,
             stderr=stderr,
@@ -231,6 +258,12 @@ class ContainerSandboxBroker:
             duration_seconds=duration,
             command=list(command),
         )
+        # The truncation flag is the signal the host path carries (the
+        # sibling change in scanners/); the container path carries it too, so
+        # an adapter can tell a truncated report from a malformed one.
+        if truncated:
+            result = dataclasses.replace(result, truncated=True)
+        return result
 
     # convenience aliases used by callers/tests
     def run(self, *args: Any, **kwargs: Any) -> ExecutionResult:
@@ -340,11 +373,17 @@ class ContainerSandboxBroker:
         env.setdefault("NO_PROXY", "*")
         env.setdefault("HTTP_PROXY", "")
         env.setdefault("HTTPS_PROXY", "")
-        # Only pass a small allow-list of benign vars
-        for key in ("PATH", "LANG", "LC_ALL", "PYTHONUNBUFFERED", "NO_PROXY", "HTTP_PROXY", "HTTPS_PROXY"):
+        # Only pass a small allow-list of benign vars. PATH is deliberately
+        # NOT among them: the host PATH overrides the image's own PATH, so on
+        # Windows nothing in the image resolves (every run then fails with
+        # exit 127), and it leaks the operator's directory layout into the
+        # container.
+        for key in ("LANG", "LC_ALL", "PYTHONUNBUFFERED", "NO_PROXY", "HTTP_PROXY", "HTTPS_PROXY"):
             if key in env:
                 args += ["-e", f"{key}={env[key]}"]
         for k, v in overrides.items():
+            if k.upper() == "PATH":
+                continue
             args += ["-e", f"{k}={v}"]
 
         args += pol.extra_args

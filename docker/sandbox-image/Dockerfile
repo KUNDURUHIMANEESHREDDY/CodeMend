@@ -27,7 +27,15 @@ RUN pip install --no-cache-dir \
         pytest
 
 # The container runs as a non-root user (the broker passes `--user 1000:1000`).
-RUN useradd --create-home --uid 1000 autofix
+# `python:3.11-slim` ships no shadow-utils, so the package that provides
+# useradd/groupadd is installed first; an image that already has uid/gid 1000
+# reuses them instead of failing the build.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends passwd \
+    && rm -rf /var/lib/apt/lists/* \
+    && (getent group 1000 >/dev/null || groupadd --gid 1000 autofix) \
+    && (id -u 1000 >/dev/null 2>&1 || useradd --uid 1000 --gid 1000 \
+        --create-home --shell /usr/sbin/nologin autofix)
 
 # The root filesystem is read-only and only /tmp and /var/tmp are writable
 # tmpfs mounts, so the tools' caches go there.

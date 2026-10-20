@@ -48,6 +48,8 @@ def changed_files(worktree: Path) -> list[str]:
             cwd=str(worktree),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
         )
     except Exception:
@@ -60,5 +62,23 @@ def changed_files(worktree: Path) -> list[str]:
 
 
 def revert_worktree(worktree: Path) -> None:
-    subprocess.run(["git", "checkout", "--", "."], cwd=str(worktree), capture_output=True, text=True, timeout=60)
-    subprocess.run(["git", "clean", "-fd"], cwd=str(worktree), capture_output=True, text=True, timeout=60)
+    # The decoding is explicit: a strict locale decode would kill the reader
+    # thread and silently truncate the captured output.
+    subprocess.run(
+        ["git", "checkout", "--", "."],
+        cwd=str(worktree),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+    )
+    subprocess.run(
+        ["git", "clean", "-fd"],
+        cwd=str(worktree),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+    )

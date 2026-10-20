@@ -467,9 +467,9 @@ Read the full detail and gaps in [`docs/security.md`](docs/security.md) and
 This is the honest capability statement. Each item was verified against the
 code and tests.
 
-1. **Container execution was not exercised against a live Docker daemon.**
-   The path is implemented and unit-tested: `require_repair_sandbox` checks the
-   CLI, daemon and image fail-closed; `VerificationEngine` and `RepairService`
+1. **The container path can only judge a repository whose dependencies are in**
+   **the image.** The path is implemented and unit-tested: `require_repair_sandbox`
+   checks the CLI, daemon and image fail-closed; `VerificationEngine` and `RepairService`
    route tests, `py_compile`, the patch-generation tools and the scanner tools
    through `ContainerExecutor`; and the docker argv (network, user, limits,
    mounts, env) is asserted. The image that carries the tools is built from
@@ -478,8 +478,12 @@ code and tests.
    The path is provable on demand: `autofix sandbox build` builds the image and
    `autofix sandbox prove --repo PATH` runs a repository's own suite inside the
    container through the same preflight and executor the repair uses (exit `0`
-   only when it really ran there). No daemon was running in this environment, so
-   the real-container tests skipped with that reason instead of passing silently.
+   only when it really ran there). It was proven on the machine this was built
+   on -- the image was built and the real-container tests ran instead of
+   skipping. The image denies network and the root filesystem is read-only, so a
+   repository with its own dependencies needs an image that carries them (or an
+   explicit prefetch step); the proof says "the suite could not be collected
+   inside the image" rather than reporting a failing suite.
    `runtime = "process"` remains a trusted-local opt-in and is **not** a
    hostile-code boundary.
 2. **No live github.com publication was tested.** The push is a real push to a

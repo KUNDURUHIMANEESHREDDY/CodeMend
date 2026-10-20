@@ -19,6 +19,13 @@ def _run(args: list[str], cwd: Path, timeout: int = 30, text: bool = True) -> st
     record and broke JSON serialisation, and made the verification engine
     compare a bytes SHA against a str base commit -- so every candidate was
     judged stale. Every caller either wants text or ignores the output.
+
+    In text mode the decoding is explicit: the locale encoding (cp1252 on
+    some Windows hosts) cannot decode every byte a child may write, and a
+    strict decode kills the reader thread -- the exception never reaches the
+    caller, the captured output is silently truncated, and the caller acts on
+    half the truth. ``errors="replace"`` costs the undecodable byte and
+    nothing else.
     """
     try:
         proc = subprocess.run(
@@ -26,6 +33,8 @@ def _run(args: list[str], cwd: Path, timeout: int = 30, text: bool = True) -> st
             cwd=str(cwd),
             capture_output=True,
             text=text,
+            encoding="utf-8" if text else None,
+            errors="replace" if text else None,
             timeout=timeout,
             check=False,
         )

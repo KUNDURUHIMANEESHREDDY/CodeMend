@@ -36,6 +36,15 @@ IMAGE_CONTEXT = Path("docker") / "sandbox-image"
 #: The verdicts a proof can end in.
 PROVEN = "proven"
 SUITE_FAILED = "suite_failed"
+SUITE_COULD_NOT_RUN = "suite_could_not_run"
+
+#: pytest exit codes that mean "the suite ran and failed" (1) and "the suite
+#: could not run at all": 2 (interrupted or a collection error), 3 (internal
+#: error), 4 (usage error) and 5 (nothing collected). A collection error is
+#: not a failing suite - it is usually the image missing the repository's
+#: dependencies - and it proves nothing.
+PYTEST_FAILED = 1
+PYTEST_COULD_NOT_RUN = (2, 3, 4, 5)
 
 
 @dataclass(frozen=True)
@@ -209,6 +218,22 @@ def prove_sandbox(
             ),
         )
     output = (result.stderr or result.stdout or "").strip()
+    last_line = output.splitlines()[-1] if output else "no output"
+    if result.exit_code in PYTEST_COULD_NOT_RUN:
+        # The suite never ran: a collection error (usually the image missing
+        # the repository's dependencies), an interrupted run, a usage error
+        # or nothing collected. That is neither a failing suite nor a proof.
+        return SandboxProof(
+            image=config.sandbox.docker_image,
+            runtime=executor.runtime,
+            command=command,
+            exit_code=result.exit_code,
+            verdict=SUITE_COULD_NOT_RUN,
+            detail=(
+                "the suite could not be collected inside the image (the image does "
+                "not carry the repository's dependencies): " + last_line
+            ),
+        )
     return SandboxProof(
         image=config.sandbox.docker_image,
         runtime=executor.runtime,
@@ -217,6 +242,6 @@ def prove_sandbox(
         verdict=SUITE_FAILED,
         detail=(
             "the suite ran inside the container and failed (that is a failing "
-            f"suite, not a tooling error): {output.splitlines()[-1] if output else 'no output'}"
+            f"suite, not a tooling error): {last_line}"
         ),
     )

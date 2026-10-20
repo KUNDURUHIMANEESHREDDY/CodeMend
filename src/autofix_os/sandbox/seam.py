@@ -22,8 +22,8 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from autofix_os.domain.errors import SandboxError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from autofix_os.scanners.broker import ExecutionResult
     from autofix_os.sandbox.executor import SandboxExecutor
+    from autofix_os.scanners.broker import ExecutionResult
 
 #: The runtime name that means "the host" (the documented trusted-local mode).
 PROCESS_RUNTIME = "process"
@@ -36,6 +36,12 @@ class ScannerBroker(Protocol):
     The result is the broker's own result object; it is structurally the
     :class:`autofix_os.scanners.broker.ExecutionResult`, but this module must
     not import the scanner package (that would be a cycle).
+
+    ``max_output_bytes`` is the caller's output cap. It is part of the
+    contract because the operator's setting must apply on the container path
+    exactly as it does on the host path: a container that cuts a report at a
+    default the operator never chose turns a healthy tool into a malformed
+    report.
     """
 
     def run_command(
@@ -43,8 +49,10 @@ class ScannerBroker(Protocol):
         command: list[str],
         cwd: Path,
         timeout: int = 300,
+        *,
+        max_output_bytes: int | None = None,
         **kwargs: Any,
-    ) -> "ExecutionResult": ...
+    ) -> ExecutionResult: ...
 
 
 #: The broker scanner tools must use in the current context, if any.

@@ -111,11 +111,22 @@ def test_scan_stores_resolvable_evidence(scan_env: ScanEnv, tmp_path: Path) -> N
     assert result.scanners_run == ["ruff"], result.scanners
 
     findings = db.query(FindingORM).all()
-    assert len(findings) == 1
-    finding = findings[0]
-    assert finding.rule_id == "F401"
+    # The *number* of findings depends on the runtime the scan ran in: inside a
+    # container on Docker Desktop for Windows, bind-mounted files are seen as
+    # executable, so ruff reports EXE002 there and not on the host. The finding
+    # this test is about is the F401, so assert that it is there exactly once,
+    # and that EVERY finding the run produced resolves to stored evidence.
+    unused = [f for f in findings if f.rule_id == "F401"]
+    assert len(unused) == 1, [(f.rule_id, f.file_path) for f in findings]
+    finding = unused[0]
     assert finding.rule_family == normalize_rule_family("ruff", "F401")
     assert finding.sources_count == 1
+
+    for found in findings:
+        evidence_rows = (
+            db.query(FindingEvidence).filter(FindingEvidence.finding_id == found.id).all()
+        )
+        assert len(evidence_rows) >= 1, found.rule_id
 
     evidence_rows = db.query(FindingEvidence).filter(FindingEvidence.finding_id == finding.id).all()
     assert len(evidence_rows) >= 1
@@ -158,7 +169,13 @@ def test_scan_stores_resolvable_evidence(scan_env: ScanEnv, tmp_path: Path) -> N
         assert execution.status == "completed"
         assert execution.artifact_ref == artifact.id
         assert execution.raw_output_checksum == artifact.checksum_sha256
-        assert execution.findings_count == 1
+        # The count is the scanner's own, and it is runtime-dependent: inside
+        # the container the bind-mounted file is seen as executable, so ruff
+        # reports EXE002 there and not on the host (see the comment above).
+        # What must hold everywhere is that the execution counted at least the
+        # findings that were stored (grouping can only merge rows, never
+        # invent them).
+        assert execution.findings_count >= len(findings)
 
     runs = db.query(AnalysisRun).all()
     assert len(runs) == 1

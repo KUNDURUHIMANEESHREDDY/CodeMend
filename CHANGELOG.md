@@ -117,6 +117,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The scanner output cap was inert, and a cut report was blamed on the tool.**
+  The runner cut a child's output at a hard-coded 1,000,000 bytes -- in the
+  middle of a JSON document -- and the adapter reported "malformed-output": the
+  tool did not print garbage, the report was truncated. A real scan of this
+  repository produced 2.25 MB of bandit JSON, and the operator's configured
+  `scanners.max_output_bytes` never applied on that path at all. The declared
+  cap is now the one that applies (it reaches the adapter, the runner and the
+  container), a cut report is flagged as truncated rather than malformed, and a
+  truncated report makes the run incomplete (exit `4`) instead of a tool
+  failure.
+- **The evidence excerpt could point at another finding's record.** The locator
+  identified a finding by path and line, so two findings on the same line
+  (ruff reports `F401` and `EXE002` on row 1) made the excerpt for one show
+  the other's record. The locator now carries the rule id and the tool's own
+  record id, the resolution matches on (path, rule id, line), a locator written
+  before this still resolves as it did, and a record the artifact does not hold
+  resolves to "not resolvable" instead of to somebody else's record.
+- **A child process could make the tool act on half the truth.** Subprocess
+  output was captured in text mode with the locale encoding, so one byte the
+  locale cannot decode (cp1252 on Windows) killed the reader thread: the
+  exception never reached the caller, the captured output was silently
+  truncated, and the exit code still looked like a success. It was observed
+  for real: `autofix sandbox build` reported "Built sandbox image: ..." while
+  its reader thread had already died. Every captured-output call now decodes
+  explicitly (utf-8 with replacement), and the container broker writes the
+  child's output to a file and decodes the tail.
+- **The container could not start any command on Windows.** The broker passed
+  the *host* PATH into the container, which replaced the image's own PATH, so
+  `python` was not resolvable and the init could not exec it
+  ("[FATAL tini (7)] exec python failed: No such file or directory"). Every
+  container run failed with exit 127; the path had never actually been
+  exercised. The host PATH is no longer passed -- the image's PATH applies,
+  and the operator's directory layout no longer leaks into the container.
+- **The sandbox image could not be built.** `python:3.11-slim` ships no
+  shadow-utils, so `useradd` was missing and the build failed. The image now
+  installs the `passwd` package first and creates uid/gid 1000, reusing an
+  existing one when the base image already has it.
+- **A build that produced no image reported success.** The build now verifies
+  that the image is present afterwards and fails with a named error when it is
+  not; the build log is bounded to its last 4000 characters.
+- **A collection error in the container was reported as a failing suite.** The
+  proof now separates the pytest exit codes: `0` is proven, `1` is a suite that
+  ran and failed, and `2`/`3`/`4`/`5` are a suite that could not run in the
+  image (collection error, internal error, usage error, nothing collected) with
+  a reason that says so.
+- **A missing chain key was an error on a database with nothing to verify.**
+  The doctor now reports a warning when no keyed event exists (the key is
+  created with the first keyed event, so there is nothing that could have been
+  forged) and keeps the error when a keyed chain or an anchor exists.
 - **The container path had no operator-facing proof.** `autofix sandbox build`
   builds `autofix-sandbox:scanner-tools` from `docker/sandbox-image/Dockerfile`
   (a missing CLI or daemon is a named failure with exit `9`, never a silent
@@ -471,17 +520,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 This section is deliberately explicit. Spec section 19 item 5 forbids
 describing a capability as working when it was not run and tested.
 
-- **Container execution is provable on demand, but it is still unproven on a**
-  **host without a daemon.** The executor seam and the fail-closed preflight are
-  unit-tested with an injected broker, the docker argv is asserted, and
-  `autofix sandbox build` / `autofix sandbox prove --repo PATH` run the real
-  thing: the proof goes through the same preflight and the same executor the
-  repair uses, and exits `0` only when the suite really ran inside the
-  container. `tests/integration/test_sandbox_container_real.py` and
-  `tests/integration/test_sandbox_prove_real.py` do this automatically *when a
-  daemon answers*; where none answers they skip with the reason (they never
-  pass silently) and the proof command fails with exit `9` naming the missing
-  precondition. `"process"` remains trusted-local execution, not isolation.
+- **Container execution is provable on demand, and it was proven on the machine**
+  **this was built on.** `autofix sandbox build` builds the image and
+  `autofix sandbox prove --repo PATH` runs a repository's own suite inside the
+  container through the same preflight and the same executor the repair uses
+  (exit `0` only when the suite really ran there). With a daemon present the
+  real-container integration tests run instead of skipping. The limit that
+  remains: the image denies network and the root filesystem is read-only, so it
+  can only judge a repository whose test dependencies are already inside it; a
+  project with its own dependencies needs an image that carries them or an
+  explicit prefetch step, and the proof says "the suite could not be collected
+  inside the image" rather than pretending the suite ran. A second, smaller
+  difference: inside a container on Docker Desktop for Windows, bind-mounted
+  files are seen as executable, so ruff reports `EXE002` there and not on the
+  host -- a scan's finding set is therefore runtime-dependent, and the report
+  says which runtime produced it.
 - **The scanner matrix follows the operator's runtime.** The seam that carries
   the runtime into the scanner broker is context-local: installed for the
   scanner run, removed again on the way out, so a later scan in the same

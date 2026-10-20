@@ -22,6 +22,7 @@ unavailable, never as a clean result.
 
 from __future__ import annotations
 
+import inspect
 import sys
 import time
 from collections.abc import Sequence
@@ -32,6 +33,22 @@ from autofix_os.config.schema import AutoFixConfig
 from autofix_os.sandbox.container_broker import ContainerPolicy, ContainerSandboxBroker
 from autofix_os.sandbox.preflight import ContainerProbe, probe_container_sandbox
 from autofix_os.scanners.broker import ExecutionResult, run_command
+
+
+def _accepts_max_output_bytes(target: Any) -> bool:
+    """True when the executor can be told which output cap applies.
+
+    The cap is part of the executor contract, but a test double (or any
+    other implementation) that does not declare it must keep working, so the
+    capability is checked instead of assumed.
+    """
+    try:
+        parameters = inspect.signature(target).parameters
+    except (TypeError, ValueError):  # pragma: no cover - a C callable
+        return False
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+        return True
+    return "max_output_bytes" in parameters
 
 
 class SandboxExecutor(Protocol):
@@ -46,6 +63,7 @@ class SandboxExecutor(Protocol):
         timeout: int,
         *,
         writable: bool = False,
+        max_output_bytes: int | None = None,
     ) -> ExecutionResult: ...
 
     def python_command(self, *args: str) -> list[str]:
@@ -65,10 +83,18 @@ class ProcessExecutor:
         timeout: int,
         *,
         writable: bool = False,
+        max_output_bytes: int | None = None,
     ) -> ExecutionResult:
         # ``writable`` is a container mount concept; the host path is already
         # writable, so it is accepted and ignored to keep one call signature.
-        return run_command(list(command), cwd=Path(cwd), timeout=timeout)
+        if max_output_bytes is None:
+            return run_command(list(command), cwd=Path(cwd), timeout=timeout)
+        return run_command(
+            list(command),
+            cwd=Path(cwd),
+            timeout=timeout,
+            max_output_bytes=max_output_bytes,
+        )
 
     def python_command(self, *args: str) -> list[str]:
         return [sys.executable, *args]
@@ -89,12 +115,21 @@ class ContainerExecutor:
         timeout: int,
         *,
         writable: bool = False,
+        max_output_bytes: int | None = None,
     ) -> ExecutionResult:
+        if max_output_bytes is None:
+            return self._broker.run_command(
+                list(command),
+                cwd=Path(cwd),
+                timeout=timeout,
+                writable=writable,
+            )
         return self._broker.run_command(
             list(command),
             cwd=Path(cwd),
             timeout=timeout,
             writable=writable,
+            max_output_bytes=max_output_bytes,
         )
 
     def python_command(self, *args: str) -> list[str]:
@@ -122,11 +157,17 @@ class ExecutorScannerBroker:
     ) -> ExecutionResult:
         """Run *command* under the executor's isolation guarantee.
 
-        The host-only knobs (environment overrides, output cap) belong to the
-        host runner; the container applies its own environment policy and
-        output cap, so they are not forwarded.
+        The output cap the caller asks for is forwarded: the operator's
+        ``scanners.max_output_bytes`` must apply on the container path exactly
+        as it does on the host path, or the container cuts a scanner report at
+        a default the operator never chose. The environment overrides stay
+        host-only: the container applies its own environment policy.
         """
-        return self._executor.run(list(command), Path(cwd), timeout)
+        max_output_bytes = kwargs.get("max_output_bytes")
+        extra: dict[str, Any] = {}
+        if max_output_bytes is not None and _accepts_max_output_bytes(self._executor.run):
+            extra["max_output_bytes"] = max_output_bytes
+        return self._executor.run(list(command), Path(cwd), timeout, **extra)
 
 
 def container_policy(config: AutoFixConfig) -> ContainerPolicy:

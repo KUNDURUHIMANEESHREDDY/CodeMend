@@ -63,6 +63,25 @@ from autofix_os.telemetry.logging import get_logger
 
 logger = get_logger("scan_service")
 
+#: Marker the runners append when they cut a scanner's report at the output cap.
+_TRUNCATION_MARKER = "\n[TRUNCATED]"
+
+
+def _report_was_truncated(result: Any) -> bool:
+    """True when the scanner's report was cut at the output cap.
+
+    A truncated report is not a malformed report: the tool did not fail, its
+    output did not fit. Saying so keeps a healthy scanner from being blamed
+    for a cap the operator set.
+    """
+    if getattr(result, "truncated", False):
+        return True
+    raw = (
+        f"{getattr(result, 'raw_stdout', '') or ''}"
+        f"{getattr(result, 'raw_stderr', '') or ''}"
+    )
+    return _TRUNCATION_MARKER in raw
+
 
 @dataclass
 class ScanResult:
@@ -161,7 +180,11 @@ class ScanService:
         configured = list(self.config.scanners.enabled)
         # The scanner tools run on the host: they are the operator's own
         # binaries and the sandbox image carries no ruff/bandit/mypy.
-        adapters, unknown = select_scanners(configured, self.config.scanners.tool_paths)
+        adapters, unknown = select_scanners(
+            configured,
+            self.config.scanners.tool_paths,
+            self.config.scanners.max_output_bytes,
+        )
         if unknown:
             raise ConfigurationError(
                 "Unknown scanner id(s) in scanners.enabled: "
@@ -366,6 +389,7 @@ class ScanService:
         scanners_unsupported: list[str] = []
         scanners_not_installed: list[str] = []
         scanners_timed_out: list[str] = []
+        scanners_truncated: list[str] = []
         required_failed: list[str] = []
         gaps: list[str] = []
         errors: list[str] = []
@@ -426,6 +450,22 @@ class ScanService:
                 )
                 continue
 
+            # A report cut at the output cap is a truncation, not a tool
+            # failure: the scanner ran, its output did not fit. It is
+            # reported as a gap with the cap in the message.
+            cap = int(self.config.scanners.max_output_bytes)
+            truncated_report = _report_was_truncated(result)
+            if truncated_report:
+                scanners_truncated.append(scanner_id)
+                # The cap the tool actually used, so the message names the
+                # limit that really bit.
+                tool_cap = int(getattr(adapter, "max_output_bytes", 0) or 0) or cap
+                gaps.append(
+                    f"Scanner '{scanner_id}' report was truncated at the {tool_cap} "
+                    "byte output cap: its findings may be incomplete. This is not a "
+                    "tool failure."
+                )
+
             finish_time = datetime.now(UTC)
             duration = result.duration_seconds
             if duration is None:
@@ -471,24 +511,25 @@ class ScanService:
                 detail = result.reason or result.error or result.status
                 gap = f"Scanner '{scanner_id}' did not run: {detail}"
                 gaps.append(gap)
-                if result.status == "unsupported":
-                    scanners_unsupported.append(scanner_id)
-                elif result.status == "not_installed":
-                    scanners_not_installed.append(scanner_id)
-                    # "Unavailable" is a failure for a required scanner (spec
-                    # section 2.4/5.2): callers must see it in both the precise
-                    # not-installed list and the aggregate failed list.
-                    if scanner_id not in optional_ids:
+                if not truncated_report:
+                    if result.status == "unsupported":
+                        scanners_unsupported.append(scanner_id)
+                    elif result.status == "not_installed":
+                        scanners_not_installed.append(scanner_id)
+                        # "Unavailable" is a failure for a required scanner (spec
+                        # section 2.4/5.2): callers must see it in both the precise
+                        # not-installed list and the aggregate failed list.
+                        if scanner_id not in optional_ids:
+                            scanners_failed.append(scanner_id)
+                    elif result.status == "timed_out":
+                        scanners_timed_out.append(scanner_id)
                         scanners_failed.append(scanner_id)
-                elif result.status == "timed_out":
-                    scanners_timed_out.append(scanner_id)
-                    scanners_failed.append(scanner_id)
-                elif result.status == "failed":
-                    scanners_failed.append(scanner_id)
-                if is_failure(result.status):
-                    errors.append(gap)
-                    if scanner_id not in optional_ids:
-                        required_failed.append(scanner_id)
+                    elif result.status == "failed":
+                        scanners_failed.append(scanner_id)
+                    if is_failure(result.status):
+                        errors.append(gap)
+                        if scanner_id not in optional_ids:
+                            required_failed.append(scanner_id)
 
             scanner_documents.append(
                 {
@@ -532,13 +573,17 @@ class ScanService:
         # 6. Status and exit code
         threshold = self.config.policy.failure_severity_threshold
         violates_threshold = threshold_violated(threshold, severity_counts)
-        incomplete = bool(required_failed) or bool(scanners_not_run)
+        incomplete = (
+            bool(required_failed) or bool(scanners_not_run) or bool(scanners_truncated)
+        )
         run.finished_at = datetime.now(UTC)
         run.status = "incomplete" if incomplete else "completed"
 
         if violates_threshold:
             exit_code = ExitCode.POLICY_VIOLATION
-        elif required_failed:
+        elif required_failed or scanners_truncated:
+            # A truncated report is not a tool failure, but the check could
+            # not complete: the findings may be incomplete.
             exit_code = ExitCode.SCANNER_OR_CHECK_FAILURE
         else:
             exit_code = ExitCode.SUCCESS
@@ -555,6 +600,8 @@ class ScanService:
                 "scanners_unsupported": scanners_unsupported,
                 "scanners_not_installed": scanners_not_installed,
                 "scanners_timed_out": scanners_timed_out,
+                "scanners_truncated": scanners_truncated,
+                "output_cap_bytes": int(self.config.scanners.max_output_bytes),
                 "findings_count": len(orm_findings),
                 "finding_groups": len(grouped),
                 "severity_counts": severity_counts,
@@ -594,6 +641,8 @@ class ScanService:
             scanners_run=scanners_run,
             scanners_failed=scanners_failed,
             scanners_not_run=scanners_not_run,
+            scanners_truncated=scanners_truncated,
+            cap=int(self.config.scanners.max_output_bytes),
             clean=clean,
         )
 
@@ -683,6 +732,8 @@ class ScanService:
         scanners_run: list[str],
         scanners_failed: list[str],
         scanners_not_run: list[str],
+        scanners_truncated: list[str] | None = None,
+        cap: int = 0,
         clean: bool,
     ) -> str:
         parts = [
@@ -695,6 +746,12 @@ class ScanService:
             parts.append(f"Failed/unavailable scanners: {', '.join(scanners_failed)}.")
         if scanners_not_run:
             parts.append(f"Did not run (not a clean result): {', '.join(scanners_not_run)}.")
+        if scanners_truncated:
+            parts.append(
+                f"Truncated scanner report(s) at the {cap} byte output cap: "
+                f"{', '.join(scanners_truncated)}. Those reports were cut, so their "
+                "findings may be incomplete; this is not a tool failure."
+            )
         if clean:
             parts.append("No blocking condition was found by the scanners that ran.")
         elif not scanners_failed and not scanners_not_run:
