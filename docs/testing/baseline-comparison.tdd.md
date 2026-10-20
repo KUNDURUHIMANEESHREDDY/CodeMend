@@ -43,6 +43,7 @@ same suite is run on the pristine base tree, and the two runs are compared
 | The candidate does not collect a test the base commit collected | `failed` - the test was dropped from the suite (a conftest-level collection drop) | `engine.py:980` (`dropped`), `engine.py:1019-1023` |
 | The candidate collects a test but skips or xfails it, where the base commit ran it | `failed` - the test was silenced | `engine.py:983-987` (`silenced`), `engine.py:1024-1028` |
 | The run produced no readable report, or executed nothing | `inconclusive` / `failed` - never a pass | `engine.py:842-872`, `engine.py:908-929` |
+| The suite does not collect all the tests it defines (a silenced `conftest.py`) | `inconclusive` - the baseline proves nothing, so the repair is not certified | `engine.py:890` (the baseline), `engine.py:1052` (the candidate) |
 | The baseline could not be established at all | `inconclusive` - nothing can be attributed to the candidate | `engine.py:908-929` |
 
 The comparison is made on the **collected** test map: both runs record every
@@ -59,6 +60,19 @@ read *why* the verdict was reached: `baseline failing (n)`, `candidate failing
 (`engine.py:993-1033`). The same detail is published in the report payload as
 `baseline_result` / `candidate_result` (`engine.py:128-151`) and persisted on the
 verification-check row (`engine.py:1627`).
+
+A comparison between two runs cannot see a suite that is silent in *both*.
+That is what the **static test inventory** is for: the judging run pins the
+collection patterns itself (`engine.py:673-678`), so the tests the suite
+*should* contain are computable from the AST without trusting the
+repository's own pytest configuration (`engine.py:328-375`). A file that
+defines tests but contributes fewer collected ids than it defines means the
+suite is not collecting its own tests - the verdict is then `inconclusive`,
+never `verified` (`engine.py:890`, `engine.py:1052`).
+
+The check details also name the runtime the judging suite actually ran under
+(`engine.py:1082-1090`): a repair certified in the trusted-local mode says
+so.
 
 ---
 
@@ -108,6 +122,10 @@ check that is `failed` rejects the attempt, and a required check that is
 | The baseline is measured once per (repository, base commit) | `engine.py:408`, `engine.py:1489-1499` |
 | Baseline and candidate detail reach the report | `engine.py:128-151`, `engine.py:1627` |
 | The scanner rescan runs inside the sandbox seam scope | `engine.py:69` (the import), `engine.py:1093-1104` (`_run_scanner`) |
+| The pinned collection patterns, shared by the judging argv and the inventory | `engine.py:113-115` |
+| The static test inventory: the test functions each collected file defines | `engine.py:328-375` (`_count_defined_tests`, `_static_test_inventory`) |
+| The silence check: the files that define tests the run did not collect | `engine.py:379-391` (`_silenced_files`), `engine.py:890` (the baseline), `engine.py:1052` (the candidate) |
+| The runtime the judging suite ran under, named in the check details | `engine.py:1082-1090` (`_runtime_note`) |
 
 ---
 
@@ -140,6 +158,14 @@ check that is `failed` rejects the attempt, and a required check that is
 | 23 | A test skipped in both runs is not the candidate's doing | `tests/unit/test_collected_test_ids.py::test_a_test_skipped_in_both_runs_is_not_a_regression` | unit | PASS | `python -m pytest tests/unit/test_collected_test_ids.py` |
 | 24 | A test that is new in the candidate is fine | `tests/unit/test_collected_test_ids.py::test_a_new_test_in_the_candidate_is_fine` | unit | PASS | `python -m pytest tests/unit/test_collected_test_ids.py` |
 | 25 | The scanner rescan runs inside the sandbox seam scope | `tests/unit/test_verification_integrity.py::test_the_scanner_rescan_runs_inside_the_sandbox_seam_scope` | unit | PASS | `python -m pytest tests/unit/test_verification_integrity.py` |
+| 26 | A suite that collects only part of itself is inconclusive - the baseline proves nothing | `tests/unit/test_silenced_suite.py::test_a_suite_that_collects_only_part_of_itself_is_inconclusive` | unit | PASS | `python -m pytest tests/unit/test_silenced_suite.py` |
+| 27 | A suite that collects nothing at all is inconclusive | `tests/unit/test_silenced_suite.py::test_a_suite_that_collects_nothing_at_all_is_inconclusive` | unit | PASS | `python -m pytest tests/unit/test_silenced_suite.py` |
+| 28 | A suite that collects its own tests is not flagged | `tests/unit/test_silenced_suite.py::test_a_suite_that_collects_its_tests_is_not_flagged` | unit | PASS | `python -m pytest tests/unit/test_silenced_suite.py` |
+| 29 | An individually skipped test still counts as collected | `tests/unit/test_silenced_suite.py::test_an_individually_skipped_test_still_counts_as_collected` | unit | PASS | `python -m pytest tests/unit/test_silenced_suite.py` |
+| 30 | A class that opts out of collection (`__test__ = False`) is not counted | `tests/unit/test_silenced_suite.py::test_a_class_that_opts_out_of_collection_is_not_counted` | unit | PASS | `python -m pytest tests/unit/test_silenced_suite.py` |
+| 31 | A version-guarded test nested in a conditional is not counted | `tests/unit/test_silenced_suite.py::test_a_version_guarded_test_is_not_counted` | unit | PASS | `python -m pytest tests/unit/test_silenced_suite.py` |
+| 32 | A parametrized test collects more ids than it defines and is not flagged | `tests/unit/test_silenced_suite.py::test_a_parametrized_test_collects_more_ids_than_it_defines` | unit | PASS | `python -m pytest tests/unit/test_silenced_suite.py` |
+| 33 | The judging runtime is surfaced in the check details | `tests/unit/test_silenced_suite.py::test_the_judging_runtime_is_surfaced_in_the_check_details` | unit | PASS | `python -m pytest tests/unit/test_silenced_suite.py` |
 
 ---
 
@@ -189,6 +215,30 @@ $ python -m pytest tests/integration/test_verification_engine.py -q
 10 passed in 137.21s (0:02:17)
 ```
 
+**Third wave - the static test inventory and the judging runtime (RED -> GREEN):**
+
+```
+$ python -m pytest tests/unit/test_silenced_suite.py -q
+FAILED tests/unit/test_silenced_suite.py::test_a_suite_that_collects_only_part_of_itself_is_inconclusive
+FAILED tests/unit/test_silenced_suite.py::test_a_suite_that_collects_nothing_at_all_is_inconclusive
+FAILED tests/unit/test_silenced_suite.py::test_the_judging_runtime_is_surfaced_in_the_check_details
+3 failed, 5 passed in 13.77s
+```
+
+```
+$ python -m pytest tests/unit/test_silenced_suite.py -q
+........                                                                 [100%]
+8 passed in 15.73s
+
+$ python -m pytest tests/unit/test_collected_test_ids.py tests/unit/test_baseline_comparison.py tests/unit/test_verification_integrity.py tests/unit/test_silenced_suite.py -q
+...................................                                      [100%]
+35 passed in 3.45s
+
+$ python -m pytest tests/integration/test_verification_engine.py -q
+..........                                                               [100%]
+10 passed in 90.77s (0:01:30)
+```
+
 Per behaviour - what the RED was, and what closed it:
 
 | # | Behaviour | RED (before) | GREEN (after) |
@@ -203,6 +253,7 @@ Per behaviour - what the RED was, and what closed it:
 | 8 | The candidate timeout is reduced by the baseline cost | Observed assertion: `AssertionError: 900` / `assert 900 == (900 - 120)` - the candidate got the full budget even though the baseline had already spent 120 s of it. | The candidate's timeout is the budget minus the baseline's duration (`engine.py:825-831`). `test_candidate_timeout_is_reduced_by_the_baseline_cost` PASS. |
 | 9 | The comparison uses the collected test map | The run kept only the *failing* ids and a count, so a test the candidate skipped or dropped was either invisible or read as "newly passing" (a baseline failure that vanished looked like an improvement). | Both runs record `{test id -> outcome}` (`engine.py:227-229`, `engine.py:289-306`); `dropped` (`engine.py:980`), `silenced` (`engine.py:983-987`) and `vanished` (`engine.py:988`) are named in the report and fail the gate (`engine.py:1039`), and a vanished test is no longer counted as newly passing (`engine.py:991`). `tests/unit/test_collected_test_ids.py` - 6 tests PASS. |
 | 10 | The scanner rescan runs inside the sandbox seam scope | Observed assertion: `assert [] == [<executor>]` - the rescan ran the operator's scanner binary outside any scope, so a container runtime was not applied to it. | Every scanner run goes through `_run_scanner` (`engine.py:1093-1104`), which opens `scanner_seam_scope(self.executor)` (`engine.py:69`, `engine.py:1100`). `test_the_scanner_rescan_runs_inside_the_sandbox_seam_scope` PASS. |
+| 11 | A suite that does not collect its own tests is inconclusive | Observed assertion: `assert 'tests/test_calc.py' in 'The baseline suite could not be established: the baseline suite executed no test...'` - a conftest that silences a module made the baseline prove nothing, and the check said nothing about the file. | The tests a file *defines* are computed from the AST (`engine.py:328-375`) and compared with the ids the run collected (`engine.py:379-391`); a file that defines 3 tests and contributes 1 is named in the reason, and the check is `inconclusive` (`engine.py:890`, `engine.py:1052`). `tests/unit/test_silenced_suite.py` - 8 tests PASS. |
 
 ---
 
@@ -217,18 +268,21 @@ Per behaviour - what the RED was, and what closed it:
    attempts, and the first failure is never suppressed
    (`RepoFixOS.md` §9.3, lines 493-494). A genuinely flaky test therefore
    remains a pre-existing failure, not a candidate regression.
-2. **A pre-existing hostile `conftest.py` can still silence a test in *both*
-   runs.** The collected-id rule closes the candidate side: a test the base
-   commit collected and the candidate drops, or collects but skips, is a named
-   regression that fails the gate (`engine.py:980-988`, `engine.py:1039`). What
-   remains open is the repository side: when the conftest skips the test in
-   the baseline as well, both runs report it as skipped, there is nothing to
-   compare, and the gate cannot see that the suite was silenced from the
-   start. The upgrade path is a signal outside the base-vs-candidate
-   comparison - report the tests that are skipped in *both* runs as a coverage
-   gap, so the operator sees the gap instead of a silent pass.
-3. **A test that neither run collects is invisible to both sides.** The
-   comparison only sees what pytest reported; the collection rules are pinned
+2. **A conftest that silences a test in *both* runs is caught only when the
+   static inventory can see the test.** The collected-id rule closes the
+   candidate side - a test the base commit collected and the candidate drops,
+   or collects but skips, is a named regression (`engine.py:980-988`) - and the
+   static inventory closes the base side: the tests a file *defines* are
+   computed from the AST (`engine.py:328-375`) and compared with the ids the
+   run collected, so a suite that silences a third of itself is
+   `inconclusive` (`engine.py:890`). What remains open is the case the
+   inventory cannot see: a test that is *generated at runtime* (a
+   `pytest_generate_tests` hook, a test factory) is not a statically defined
+   test, so a conftest that silences exactly those stays invisible to both
+   the comparison and the inventory.
+3. **A test that neither run collects and no file defines is invisible to
+   both sides.** The comparison only sees what pytest reported, and the
+   inventory only sees what the files define; the collection rules are pinned
    by the judging argv (`-o python_files=test_*.py *_test.py`,
    `engine.py:673`) so a patch cannot narrow them, but the repository's own
    layout decides which files exist at all.
@@ -253,8 +307,8 @@ Per behaviour - what the RED was, and what closed it:
 ## 8. Overall Suite Validation Result
 
 - **Targeted files:**
-  `python -m pytest tests/unit/test_collected_test_ids.py tests/unit/test_baseline_comparison.py tests/unit/test_verification_integrity.py tests/integration/test_verification_engine.py -q`
-  -> **37 passed**, exit code `0` (27 unit + 10 integration).
+  `python -m pytest tests/unit/test_collected_test_ids.py tests/unit/test_baseline_comparison.py tests/unit/test_verification_integrity.py tests/unit/test_silenced_suite.py tests/integration/test_verification_engine.py -q`
+  -> **45 passed**, exit code `0` (35 unit + 10 integration).
 - **Full repository suite** (run by the lead over the whole checkout):
   **664 passed, 13 skipped**.
 - **No new dependencies, no commits.** The implementation change this report
