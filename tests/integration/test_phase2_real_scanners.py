@@ -77,16 +77,17 @@ NETWORK_TESTS_ENABLED: bool = (
 pytestmark = pytest.mark.skipif(
     bool(MISSING_TOOLS) or not NETWORK_TESTS_ENABLED,
     reason=(
-        "Phase 2 acceptance requires the real scanner binaries; missing: "
-        + ", ".join(MISSING_TOOLS)
-        + ". Install with: pip install 'autofix-os[phase2]'."
-        + (
-            ""
-            if NETWORK_TESTS_ENABLED
-            else (
-                " Network tests are disabled; set AUTOFIX_NETWORK_TESTS=1 or "
-                "AUTOFIX_WHEELHOUSE=/path/to/wheelhouse to enable."
-            )
+        (
+            "Phase 2 acceptance requires the real scanner binaries; missing: "
+            + (", ".join(MISSING_TOOLS) or "none")
+            + ". Install with: pip install 'autofix-os[phase2]'."
+        )
+        if MISSING_TOOLS
+        else (
+            "The real scanner binaries are installed, but the Phase 2 acceptance"
+            " gate needs network access (pip-audit reads an advisory database)."
+            " Set AUTOFIX_NETWORK_TESTS=1 or AUTOFIX_WHEELHOUSE=/path/to/wheelhouse"
+            " to enable it."
         )
     ),
 )
@@ -149,6 +150,24 @@ def _hermetic_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
     return data_dir, config_dir
 
 
+def _host_config() -> AutoFixConfig:
+    """The configuration this acceptance gate runs with.
+
+    This module proves the *host's* installed scanner matrix: the tools the
+    operator installed, run through the real ScanService and the real CLI. The
+    containerised matrix is a different gate -- the image must carry the tools
+    -- and it lives in ``test_sandbox_container_real.py`` and
+    ``test_sandbox_prove_real.py``.
+
+    The runtime is therefore pinned to the host. Inside the container the image
+    denies network, so ``pip-audit`` cannot reach its advisory database and the
+    scan would be (correctly) "incomplete" -- which is not what this gate is
+    about, and would make a passing matrix look like a failing one.
+    """
+    config = AutoFixConfig()
+    config.sandbox.runtime = "process"
+    return config
+
 def _run_scan(
     tmp_path: Path,
     target: Path,
@@ -162,7 +181,7 @@ def _run_scan(
     repository" case, including repository-row reuse (which is what makes
     fingerprints comparable between runs).
     """
-    active_config = config or AutoFixConfig()
+    active_config = config or _host_config()
     db_path = tmp_path / db_name
     artifacts_dir = tmp_path / "artifacts"
     service = ScanService(config=active_config, artifacts_dir=artifacts_dir)
@@ -209,7 +228,20 @@ def _run_cli(
     env = dict(os.environ)
     env["PYTHONPATH"] = str(SRC_DIR)
     env["AUTOFIX_DATA_DIR"] = str(tmp_path / "cli-state")
-    env["AUTOFIX_CONFIG_DIR"] = str(tmp_path / "cli-config")
+    # The CLI must run the same matrix as the in-process gate: the host's
+    # installed tools. The runtime is pinned for the same reason as in
+    # ``_host_config`` -- the container denies network, so pip-audit could not
+    # reach its advisory database there.
+    config_dir = tmp_path / "cli-config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    config_file = config_dir / "config.toml"
+    if not config_file.exists():
+        # Only when the caller did not write its own: a test that needs a
+        # specific configuration (an unknown scanner id, for instance) owns it.
+        config_file.write_text(
+            '[sandbox]\nruntime = "process"\n', encoding="utf-8"
+        )
+    env["AUTOFIX_CONFIG_DIR"] = str(config_dir)
     env["NO_COLOR"] = "1"
     # Explicitly clear any developer-supplied cache override so the CLI is
     # tested with its own defaults.
@@ -390,7 +422,7 @@ def test_missing_executable_is_not_installed_and_exit_four(
     target = _copy_fixture(CLEAN_FIXTURE, tmp_path)
     missing = tmp_path / "definitely-not-bandit" / "bandit"
 
-    config = AutoFixConfig()
+    config = _host_config()
     config.scanners.tool_paths = {"bandit": str(missing)}
     result = _run_scan(tmp_path, target, config=config)
 
@@ -424,7 +456,7 @@ def test_threshold_violation_precedes_missing_scanner(
     target = _copy_fixture(SEEDED_FIXTURE, tmp_path)
     missing = tmp_path / "definitely-not-bandit" / "bandit"
 
-    config = AutoFixConfig()
+    config = _host_config()
     config.scanners.tool_paths = {"bandit": str(missing)}
     result = _run_scan(tmp_path, target, config=config)
 
@@ -455,7 +487,7 @@ def test_timed_out_scanner_is_distinct_and_exit_four(tmp_path: Path, monkeypatch
     _hermetic_env(tmp_path, monkeypatch)
     target = _copy_fixture(SEEDED_FIXTURE, tmp_path)
 
-    config = AutoFixConfig()
+    config = _host_config()
     config.scanners.enabled = ["bandit"]
     config.scanners.timeout_seconds = 0
     result = _run_scan(tmp_path, target, config=config)
@@ -482,7 +514,7 @@ def test_alias_resolves_and_unknown_scanner_id_is_invalid(tmp_path: Path, monkey
     target = _copy_fixture(SEEDED_FIXTURE, tmp_path)
 
     # The historical `osv` id must not be treated as unknown any more.
-    alias_config = AutoFixConfig()
+    alias_config = _host_config()
     alias_config.scanners.enabled = ["osv"]
     alias_result = _run_scan(tmp_path, target, config=alias_config)
     osv = _scanner(alias_result, "osv-scanner")
@@ -491,7 +523,7 @@ def test_alias_resolves_and_unknown_scanner_id_is_invalid(tmp_path: Path, monkey
     assert osv["status"] in ("not_installed", "completed", "failed", "unsupported"), osv
 
     # A truly unknown id is invalid configuration, not a silent no-op.
-    bad_config = AutoFixConfig()
+    bad_config = _host_config()
     bad_config.scanners.enabled = ["nope"]
     with pytest.raises(ConfigurationError) as excinfo:
         _run_scan(tmp_path, target, config=bad_config)
@@ -527,7 +559,7 @@ def test_findings_are_backed_by_stored_checksummed_evidence(
     target = _copy_fixture(SEEDED_FIXTURE, tmp_path)
 
     db_path = tmp_path / "evidence.db"
-    service = ScanService(config=AutoFixConfig(), artifacts_dir=tmp_path / "artifacts")
+    service = ScanService(config=_host_config(), artifacts_dir=tmp_path / "artifacts")
     checked_artifact_ids: set[str] = set()
     checked_findings = 0
 

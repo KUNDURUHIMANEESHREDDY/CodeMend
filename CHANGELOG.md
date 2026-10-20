@@ -117,6 +117,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The Phase 2 acceptance gate skipped for the wrong reason.** Its message
+  said the scanner binaries were missing when every one of them was installed;
+  the real condition is the network gate (pip-audit reads an advisory
+  database). The message now names the condition that actually applies, and
+  the gate pins the host runtime -- the container denies network, so pip-audit
+  cannot do its job in there, and the containerised matrix is a different gate
+  (the real-container tests).
 - **The scanner output cap was inert, and a cut report was blamed on the tool.**
   The runner cut a child's output at a hard-coded 1,000,000 bytes -- in the
   middle of a JSON document -- and the adapter reported "malformed-output": the
