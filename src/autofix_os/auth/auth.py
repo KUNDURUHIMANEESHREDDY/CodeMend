@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import Depends, HTTPException, Request, status
@@ -17,49 +18,62 @@ ROLES: dict[str, int] = {
     "admin": 3,
 }
 
+#: Opt-in for the local development posture. Without it the API refuses every
+#: request: an unauthenticated caller used to receive the ``admin`` role, and
+#: the role names doubled as passwords (``Bearer admin``).
+DEV_AUTH_ENV = "AUTOFIX_DEV_AUTH"
+
+#: Opt-in that lets a client choose its own role. Test-only: in production the
+#: role comes from the API key alone.
+TEST_ROLE_HEADER_ENV = "AUTOFIX_ALLOW_TEST_ROLE_HEADER"
+
 
 def _api_key() -> str | None:
     return os.getenv("AUTOFIX_API_KEY")
+
+
+def _dev_mode() -> bool:
+    return os.getenv(DEV_AUTH_ENV) == "1"
 
 
 async def get_current_user(
     request: Request, creds: HTTPAuthorizationCredentials | None = Depends(bearer)
 ) -> dict[str, Any]:
     key = _api_key()
+    dev_mode = _dev_mode()
+    if key is None and not dev_mode:
+        # Default deny. The API is disabled unless the operator configured a
+        # key or explicitly opted into the development posture.
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=(
+                "API is disabled. Set AUTOFIX_API_KEY to enable it, or "
+                f"{DEV_AUTH_ENV}=1 for local development only."
+            ),
+        )
+
     role: str = "admin"
     subject: str = "local"
-    org_id: str | None = request.headers.get("X-Organization-Id")
-    allowed_repos_raw = request.headers.get("X-Allowed-Repositories")
-    allowed_repos: list[str] | None = (
-        [r.strip() for r in allowed_repos_raw.split(",") if r.strip()]
-        if allowed_repos_raw is not None
-        else None
-    )
+    org_id: str | None = None
+    allowed_repos: list[str] | None = None
 
     if key is not None:
-        # Authenticated production mode
+        # Authenticated mode: the API key is the only accepted credential.
         provided_token = creds.credentials if creds else request.headers.get("X-API-Key")
-        if not provided_token:
+        if not provided_token or provided_token != key:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="unauthorized")
-
-        # Check against API key or role-based test tokens
-        if provided_token == key:
-            subject = "api-key"
-            role = "admin"
-        elif provided_token in ROLES:
-            subject = f"token-{provided_token}"
-            role = provided_token
-        else:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="unauthorized")
-
-        # Allow header override for role testing under auth mode
-        if "X-User-Role" in request.headers:
+        subject = "api-key"
+        role = "admin"
+        if os.getenv(TEST_ROLE_HEADER_ENV) == "1" and "X-User-Role" in request.headers:
             r_hdr = request.headers["X-User-Role"].lower()
             if r_hdr not in ROLES:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"invalid role: {r_hdr}")
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST, detail=f"invalid role: {r_hdr}"
+                )
             role = r_hdr
     else:
-        # Local development / test mode
+        # Explicit local-development mode: the role may be claimed by a token
+        # or a header. This is opt-in and must never be the default.
         if creds and creds.credentials:
             token_lower = creds.credentials.lower()
             if token_lower in ROLES:
@@ -71,16 +85,26 @@ async def get_current_user(
                         role = r
                         subject = f"token-{r}"
                         break
-
         if "X-User-Role" in request.headers:
             r_hdr = request.headers["X-User-Role"].lower()
             if r_hdr not in ROLES:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"invalid role: {r_hdr}")
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST, detail=f"invalid role: {r_hdr}"
+                )
             role = r_hdr
 
-    custom_sub = request.headers.get("X-User-Subject") or request.headers.get("X-User-Id")
-    if custom_sub:
-        subject = custom_sub
+        # The organisation and repository scope are client-declared, so they
+        # are only honoured in the explicit development posture.
+        org_id = request.headers.get("X-Organization-Id")
+        allowed_repos_raw = request.headers.get("X-Allowed-Repositories")
+        allowed_repos = (
+            [r.strip() for r in allowed_repos_raw.split(",") if r.strip()]
+            if allowed_repos_raw is not None
+            else None
+        )
+        custom_sub = request.headers.get("X-User-Subject") or request.headers.get("X-User-Id")
+        if custom_sub:
+            subject = custom_sub
 
     return {
         "subject": subject,
@@ -90,7 +114,7 @@ async def get_current_user(
     }
 
 
-def require_role(min_role: str):
+def require_role(min_role: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
     """Enforce minimum role required for endpoint access."""
 
     def dep(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
@@ -135,4 +159,3 @@ def check_repository_access(repo: Any, user: dict[str, Any]) -> Any:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="forbidden: access to this repository is not permitted",
         )
-    return repo

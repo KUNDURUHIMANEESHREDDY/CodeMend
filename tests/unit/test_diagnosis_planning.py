@@ -4,9 +4,6 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
-from unittest.mock import MagicMock
-
-import pytest
 
 from autofix_os.diagnosis.engine import DiagnosisEngine
 from autofix_os.findings.models import Finding
@@ -16,7 +13,6 @@ from autofix_os.schemas.diagnosis import DiagnosisReport, FindingAssessment, Roo
 from autofix_os.schemas.outcome import OutcomeSummary
 from autofix_os.schemas.planning import PlannedFileChange, RepairPlan, VerificationStep
 from autofix_os.schemas.tools import (
-    InspectDiffRequest,
     ProposePatchRequest,
     ReadFileRequest,
     RunApprovedCheckRequest,

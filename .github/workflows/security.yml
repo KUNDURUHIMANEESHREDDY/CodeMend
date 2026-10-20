@@ -1,0 +1,77 @@
+name: Security
+
+# Supply-chain checks for AutoFix OS itself (spec section 14.3).
+#
+# These jobs scan the PROJECT's own dependencies and source. They are not a
+# substitute for the sandboxed scanning of target repositories that the CLI
+# performs at runtime.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secret-scan:
+    name: secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  dependency-audit:
+    name: dependency audit (pip-audit + OSV)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install project and audit tooling
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+          python -m pip install pip-audit
+      # Advisory until Phase 7 hardening. A red result here means one of our
+      # own dependencies has a published advisory; it does not block the
+      # Phase 0 gate, but it is reported on every run.
+      - name: Audit installed dependencies
+        continue-on-error: true
+        run: python -m pip_audit --progress-spinner off
+
+      - name: Audit the locked runtime set
+        continue-on-error: true
+        run: python -m pip_audit --progress-spinner off -r lockfile
+
+  sbom:
+    name: SBOM (CycloneDX)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Generate SBOM for the locked runtime set
+        run: |
+          python -m pip install --upgrade pip cyclonedx-bom
+          python -m cyclonedx_py requirements lockfile --output-file sbom.cdx.json
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: autofix-os-sbom
+          path: sbom.cdx.json
+          if-no-files-found: warn

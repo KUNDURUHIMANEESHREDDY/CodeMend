@@ -1,4 +1,17 @@
-﻿"""Bandit scanner adapter (Python security)."""
+"""Bandit adapter -- real Python security scanner (Phase 2 matrix).
+
+Verified against ``bandit 1.9.4``:
+
+* ``bandit -r . -f json -q``
+* exit ``0`` = clean, ``1`` = findings, anything else = failure
+* JSON shape ``{errors, generated_at, metrics, results[]}`` where each result
+  carries ``test_id``, ``issue_text``, ``issue_severity``, ``issue_confidence``,
+  ``filename`` (relative, backslash-separated), ``line_number``, ``line_range``,
+  ``issue_cwe``, ``more_info`` and the offending source in ``code``.
+
+``issue_text`` for a hardcoded-credential finding embeds the credential, so the
+title/description/evidence produced here are redacted before they are stored.
+"""
 
 from __future__ import annotations
 
@@ -6,68 +19,175 @@ import json
 from pathlib import Path
 from typing import Any
 
-from autofix_os.scanners.adapter import ScannerResult
-from autofix_os.scanners.broker import run_command as _default_run
+from autofix_os.scanners.adapter import (
+    PARSER_CONTRACT_VERSION,
+    ScannerResult,
+    ScannerSpec,
+    ScannerStatus,
+    failure_result,
+    first_line,
+    normalize_confidence,
+    normalize_severity,
+    to_repo_relative,
+)
+from autofix_os.scanners.broker import BrokerLike, ExecutionResult, run_via_broker
+from autofix_os.scanners.matrix import applicability_reason
+
+SPEC = ScannerSpec(
+    scanner_id="bandit",
+    display_name="Bandit",
+    category="security",
+    capabilities=("security", "static_analysis", "python_ast"),
+    languages=frozenset({"python"}),
+    executable="bandit",
+    version_args=("--version",),
+    requires_network=False,
+    severity_map=(("HIGH", "high"), ("MEDIUM", "medium"), ("LOW", "low")),
+    doc_url="https://bandit.readthedocs.io/",
+    notes="Bandit issue_severity/issue_confidence are mapped 1:1 (HIGH/MEDIUM/LOW).",
+)
 
 
-def _run(broker, command, cwd, timeout):
-    if callable(broker):
-        return broker(command, cwd=cwd, timeout=timeout)
-    if broker is None:
-        return _default_run(command, cwd=cwd, timeout=timeout)
-    if hasattr(broker, "run_command"):
-        return broker.run_command(command, cwd=cwd, timeout=timeout)
-    if hasattr(broker, "run"):
-        return broker.run(command, cwd=cwd, timeout=timeout)
-    return _default_run(command, cwd=cwd, timeout=timeout)
+def _run(broker: BrokerLike, command: list[str], cwd: Path, timeout: int) -> ExecutionResult:
+    """Dispatch *command* through the injected broker, else the default runner."""
+    return run_via_broker(broker, command, cwd, timeout)
 
 
 class BanditAdapter:
-    name = "bandit"
+    name = SPEC.scanner_id
+    spec = SPEC
 
-    def __init__(self, bandit_bin: str = "bandit", broker: Any = None):
+    def __init__(self, bandit_bin: str = "bandit", broker: BrokerLike = None):
         self.bandit_bin = bandit_bin
         self.broker = broker
         self.version: str | None = None
 
     def is_available(self) -> bool:
-        res = _run(self.broker, [self.bandit_bin, "--version"], Path("."), 10)
+        res = _run(self.broker, [self.bandit_bin, "--version"], Path("."), 60)
         if res.exit_code != 0:
             return False
-        self.version = (res.stdout or res.stderr).strip()
+        # bandit --version prints several lines (tool + python version); only the
+        # first is the tool version and only the first belongs in stored metadata.
+        self.version = first_line(res.stdout or res.stderr) or None
         return True
 
-    def run(self, repo_path: str, timeout: int = 300) -> ScannerResult:
+    def version_command(self) -> list[str]:
+        return [self.bandit_bin, *SPEC.version_args]
+
+    def scan_command(self) -> list[str]:
+        return [self.bandit_bin, "-r", ".", "-f", "json", "-q"]
+
+    def run(
+        self,
+        repo_path: str,
+        timeout: int = 300,
+        *,
+        languages: dict[str, float] | None = None,
+    ) -> ScannerResult:
+        command = self.scan_command()
+        reason = applicability_reason(SPEC, repo_path, languages)
+        if reason is not None:
+            return failure_result(
+                self.name, status=ScannerStatus.UNSUPPORTED, error=reason, reason=reason, command=command
+            )
         if not self.is_available():
-            return ScannerResult(scanner_name=self.name, scanner_version=None, status="not_installed", findings=[], error="bandit not installed")
+            msg = f"{self.name} executable not found"
+            return failure_result(
+                self.name, status=ScannerStatus.NOT_INSTALLED, error=msg, reason=msg, command=command
+            )
+
         cwd = Path(repo_path)
-        res = _run(self.broker, [self.bandit_bin, "-r", ".", "-f", "json", "-q"], cwd, timeout)
+        res = _run(self.broker, command, cwd, timeout)
+        common: dict[str, Any] = {
+            "version": self.version,
+            "duration_seconds": res.duration_seconds,
+            "exit_code": res.exit_code,
+            "command": command,
+            "raw_stdout": res.stdout or "",
+            "raw_stderr": res.stderr or "",
+        }
         if res.timed_out:
-            return ScannerResult(scanner_name=self.name, scanner_version=self.version, status="timed_out", findings=[], error="timeout", duration_seconds=res.duration_seconds)
+            return failure_result(
+                self.name,
+                status=ScannerStatus.TIMED_OUT,
+                error=f"bandit exceeded the {timeout}s budget",
+                reason="timeout",
+                **common,
+            )
         if res.exit_code not in (0, 1):
-            return ScannerResult(scanner_name=self.name, scanner_version=self.version, status="failed", findings=[], error=res.stderr.strip() or f"exit {res.exit_code}", duration_seconds=res.duration_seconds)
-        findings: list[dict[str, Any]] = []
+            return failure_result(
+                self.name,
+                status=ScannerStatus.FAILED,
+                error=first_line(res.stderr) or f"bandit exited with code {res.exit_code}",
+                reason="nonzero-exit",
+                **common,
+            )
+
+        text = (res.stdout or "").strip()
         try:
-            data = json.loads(res.stdout) if res.stdout.strip() else {}
-        except json.JSONDecodeError:
-            return ScannerResult(scanner_name=self.name, scanner_version=self.version, status="failed", findings=[], error="malformed output", duration_seconds=res.duration_seconds)
-        for item in data.get("results", []) or []:
-            sev = (item.get("issue_severity") or "MEDIUM").lower()
-            severity = {"high": "high", "medium": "medium", "low": "low"}.get(sev, "medium")
-            findings.append({
-                "category": "security",
-                "rule_id": item.get("test_id", "BANDIT"),
-                "title": item.get("issue_text", "bandit finding"),
-                "description": item.get("issue_text"),
-                "severity": severity,
-                "confidence": (item.get("issue_confidence") or "medium").lower(),
-                "file_path": item.get("filename"),
-                "start_line": item.get("line_number"),
-                "end_line": item.get("line_number"),
-                "evidence": {"bandit": item},
-            })
-        return ScannerResult(scanner_name=self.name, scanner_version=self.version, status="completed", findings=findings, duration_seconds=res.duration_seconds)
+            data = json.loads(text) if text else {}
+        except json.JSONDecodeError as exc:
+            return failure_result(
+                self.name,
+                status=ScannerStatus.FAILED,
+                error=f"unparsable bandit JSON output: {exc}",
+                reason="malformed-output",
+                **common,
+            )
+        if not isinstance(data, dict):
+            return failure_result(
+                self.name,
+                status=ScannerStatus.FAILED,
+                error="unexpected bandit output shape (expected a JSON object)",
+                reason="malformed-output",
+                **common,
+            )
+
+        findings: list[dict[str, Any]] = []
+        for item in data.get("results") or []:
+            if not isinstance(item, dict):
+                continue
+            rule_id = str(item.get("test_id") or "BANDIT")
+            text_msg = str(item.get("issue_text") or rule_id)
+            relative = to_repo_relative(item.get("filename"), repo_path)
+            line = item.get("line_number")
+            line_range = item.get("line_range") or []
+            end_line = line_range[-1] if line_range else line
+            cwe = item.get("issue_cwe") or {}
+            findings.append(
+                {
+                    "category": "security",
+                    "rule_id": rule_id,
+                    "title": text_msg[:400],
+                    "description": f"{text_msg} (bandit {rule_id})"[:2000],
+                    "severity": normalize_severity(item.get("issue_severity"), default="medium"),
+                    "confidence": normalize_confidence(item.get("issue_confidence"), default="medium"),
+                    "file_path": relative,
+                    "start_line": line,
+                    "end_line": end_line,
+                    "symbol": item.get("test_name"),
+                    "remediation": item.get("more_info"),
+                    "evidence": {
+                        "locator": {"path": relative, "line": line},
+                        "cwe": cwe.get("id") if isinstance(cwe, dict) else None,
+                        "raw": item,
+                    },
+                }
+            )
+        return ScannerResult(
+            scanner_name=self.name,
+            scanner_version=self.version,
+            status=ScannerStatus.COMPLETED.value,
+            findings=findings,
+            duration_seconds=res.duration_seconds,
+            exit_code=res.exit_code,
+            command=command,
+            raw_stdout=res.stdout or "",
+            raw_stderr=res.stderr or "",
+            parser_version=PARSER_CONTRACT_VERSION,
+            capabilities=SPEC.capabilities,
+        )
 
 
-# aliases
+# aliases kept for existing imports
 BanditScanner = BanditAdapter

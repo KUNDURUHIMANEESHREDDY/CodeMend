@@ -63,11 +63,29 @@ def search_code(worktree: Path, query: str, path: str | None = None) -> list[dic
 
 
 def propose_patch(
-    worktree: Path, diff_text: str, policy: DiffPolicy | None = None
+    worktree: Path,
+    diff_text: str,
+    policy: DiffPolicy | None = None,
+    *,
+    protected_patterns: list[str] | None = None,
 ) -> tuple[bool, str]:
-    """Validate diff policy and apply patch in worktree."""
+    """Validate diff policy and apply patch in worktree.
+
+    The always-protected core (the test tree, the runner configuration, the
+    policy files) is enforced by
+    :class:`~autofix_os.patching.diff_policy.DiffPolicy` itself, so a patch
+    that would grade itself is refused even when the caller passes no policy
+    at all. ``protected_patterns`` adds the operator's own entries on top of
+    the ones the policy already carries.
+    """
     if policy is None:
         policy = DiffPolicy()
+    if protected_patterns:
+        merged = list(policy.protected_patterns)
+        for entry in protected_patterns:
+            if entry not in merged:
+                merged.append(entry)
+        policy.protected_patterns = merged
 
     policy.validate_patch(diff_text, worktree=worktree)
     applied = apply_unified_diff(worktree, diff_text)

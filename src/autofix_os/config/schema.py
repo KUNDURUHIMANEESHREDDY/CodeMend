@@ -1,0 +1,265 @@
+"""Configuration schemas for AutoFix OS / RepoFixOS.
+
+Every section named in the proposal's example configuration is implemented
+here, and unknown keys are rejected rather than ignored. Silently dropping a
+key such as ``protected_paths`` would let an operator believe a safety
+control is enforced when nothing enforces it, so the models forbid extras.
+
+The proposal's example uses ``[provider]``; this implementation has always
+used ``[llm]``. Both are accepted: the loader maps a configured ``[provider]``
+section onto the ``[llm]`` fields so the documented example works without two
+sources of truth.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from autofix_os.security.path_safety import (
+    PathSafetyError,
+    normalize_protected_patterns,
+)
+
+#: The configuration schema version this build understands.
+SUPPORTED_SCHEMA_VERSION = 1
+
+
+def _default_enabled_scanners() -> list[str]:
+    """The declared Phase 2 support matrix, resolved lazily to avoid an import cycle."""
+    from autofix_os.scanners.matrix import SUPPORTED_SCANNER_IDS
+
+    return list(SUPPORTED_SCANNER_IDS)
+
+
+class _StrictModel(BaseModel):
+    """Base model that rejects unknown keys instead of dropping them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class GeneralConfig(_StrictModel):
+    """Run-level defaults from the proposal's ``[general]`` section."""
+
+    mode: Literal["audit", "assist", "safe-auto", "security"] = "audit"
+    default_profile: Literal["minimal", "standard", "production", "security"] = "production"
+    max_attempts: int = 3
+    time_budget_seconds: int = 1800
+    max_changed_files: int = 8
+    max_diff_lines: int = 400
+    retain_worktrees: bool = True
+    retain_days: int = 14
+    telemetry: Literal["off", "on"] = "off"
+
+
+class GitConfig(_StrictModel):
+    """Git safety switches from the proposal's ``[git]`` section."""
+
+    repair_branch_prefix: str = "repofix/"
+    allow_push: bool = False
+    allow_force_push: bool = False
+    allow_protected_branch_write: bool = False
+    require_clean_source_worktree: bool = True
+
+
+class ApprovalConfig(_StrictModel):
+    """Approval policy from the proposal's ``[approval]`` section.
+
+    Every protected action defaults to ``required``: it may only be performed
+    by an explicit, human-initiated command. ``allow`` removes the gate,
+    ``deny`` blocks the action outright. A repository-local policy may only
+    make a gate stricter -- never looser.
+    """
+
+    accept_repairs: Literal["required", "allow", "deny"] = "required"
+    push_branch: Literal["required", "allow", "deny"] = "required"
+    create_pull_request: Literal["required", "allow", "deny"] = "required"
+    security_sensitive_changes: Literal["required", "allow", "deny"] = "required"
+    package_install: Literal["required", "allow", "deny"] = "required"
+
+
+class ProviderConfig(_StrictModel):
+    """The proposal's ``[provider]`` section, mapped onto :class:`LLMConfig`."""
+
+    #: ``none`` (no model) is the default: the deterministic test double is an
+    #: explicit opt-in, never something a configuration inherits by accident.
+    name: str = "none"
+    enabled: bool = False
+    send_repository_context: bool = False
+    max_context_chars: int = 30000
+    request_timeout_seconds: int = 120
+
+
+class ScannersConfig(_StrictModel):
+    #: Scanner ids to run. Defaults to the validated Phase 2 matrix.
+    enabled: list[str] = Field(default_factory=_default_enabled_scanners)
+    #: Scanners whose failure/timeout/absence is reported but does not make the
+    #: run fail (exit 4). Everything else in ``enabled`` is required.
+    optional: list[str] = Field(default_factory=list)
+    timeout_seconds: int = 300
+    tool_paths: dict[str, str] = Field(default_factory=dict)
+    max_output_bytes: int = 10_000_000
+
+
+class ResourceLimitsConfig(_StrictModel):
+    wall_clock_timeout_seconds: int = 1800
+    memory_limit: str = "2g"
+    cpu_limit: str = "2"
+    pids_limit: int = 256
+    max_files_inspected: int = 10_000
+    max_repository_size_mb: int = 500
+    max_changed_files_per_repair: int = 10
+    max_changed_lines_per_repair: int = 300
+    max_attempts_per_finding: int = 3
+    total_findings_cap: int = 20
+
+
+class LLMConfig(_StrictModel):
+    #: The runtime default is "no model" (``none``). The deterministic test
+    #: double (``mock``) stays available, but only when it is asked for.
+    provider: str = "none"  # none, mock, openai, anthropic, ollama, custom, opencode
+    model: str = "gpt-4o"
+    api_key: str | None = None
+    endpoint: str | None = None
+    request_timeout_seconds: int = 60
+    cost_ceiling_cents: float = 500.0  # $5.00 default cap
+    token_budget_per_run: int = 100_000
+    data_sharing_consent: bool = False
+    #: Upper bound on the characters of repository context sent to a provider.
+    max_context_chars: int = 30000
+
+
+class SandboxConfig(_StrictModel):
+    runtime: Literal["docker", "process"] = "docker"
+    docker_image: str = "autofix-sandbox:scanner-tools"
+    deny_network: bool = True
+    read_only_root: bool = True
+    drop_capabilities: list[str] = Field(default_factory=lambda: ["ALL"])
+    #: When true, unattended execution requires a real isolation backend.
+    required_for_code_execution: bool = True
+    #: Network posture. ``disabled`` is equivalent to ``deny_network = true``.
+    network: Literal["disabled", "enabled", "allowlist"] = "disabled"
+    allow_host_home_mount: bool = False
+    allow_credential_mounts: bool = False
+    cpu_limit: int = 2
+    memory_limit_mb: int = 4096
+    process_limit: int = 128
+    command_timeout_seconds: int = 300
+
+    @model_validator(mode="before")
+    @classmethod
+    def _sync_network_switches(cls, data: Any) -> Any:
+        """Keep ``network`` and the legacy ``deny_network`` switch consistent."""
+        if not isinstance(data, dict):
+            return data
+        values = dict(data)
+        if "network" in values:
+            values["deny_network"] = values["network"] == "disabled"
+        elif "deny_network" in values:
+            values["network"] = "disabled" if values["deny_network"] else "enabled"
+        return values
+
+
+class PolicyConfig(_StrictModel):
+    mode: Literal["report", "propose", "autofix"] = "report"
+    allowed_repair_categories: list[str] = Field(
+        default_factory=lambda: ["code_quality", "lint", "formatting", "type_error"]
+    )
+    risk_tier_allowlist: list[str] = Field(default_factory=lambda: ["A"])  # Tier A by default
+    require_regression_test: bool = True
+    forbid_protected_path_edits: bool = True
+    failure_severity_threshold: Literal["critical", "high", "medium", "low", "info", "none"] = "high"
+    #: Paths a repair may never touch.
+    blocked_paths: list[str] = Field(
+        default_factory=lambda: [".git/**", ".ssh/**", "**/.env", "**/*.pem", "**/*.key"]
+    )
+    #: Paths a repair may only change with a separate, explicit approval.
+    protected_paths: list[str] = Field(
+        default_factory=lambda: ["repofix.toml", ".github/workflows/**", "infra/production/**"]
+    )
+    allow_binary_changes: bool = False
+    #: Extensions (``".png"``, not ``"png"``) a binary change may touch when
+    #: ``allow_binary_changes`` is true. Empty by default: enabling binary
+    #: changes without naming an extension still rejects every binary, because
+    #: "any binary" is what the policy used to allow implicitly by not looking.
+    allowed_binary_extensions: list[str] = Field(default_factory=list)
+    allow_dependency_changes: bool = False
+    allow_test_deletions: bool = False
+    allow_security_policy_changes: bool = False
+
+    @field_validator("protected_paths")
+    @classmethod
+    def _normalize_protected_paths(cls, value: list[str]) -> list[str]:
+        """Reject absolute/traversing entries; keep POSIX-ish repository globs."""
+        try:
+            return normalize_protected_patterns(value)
+        except PathSafetyError as err:
+            raise ValueError(str(err)) from err
+
+    @field_validator("allowed_binary_extensions")
+    @classmethod
+    def _normalize_binary_extensions(cls, value: list[str]) -> list[str]:
+        normalized: list[str] = []
+        for item in value:
+            if not isinstance(item, str) or not re.fullmatch(r"\.[A-Za-z0-9]+", item.strip()):
+                raise ValueError(
+                    f"allowed_binary_extensions entries must be one extension like '.png': {item!r}"
+                )
+            extension = item.strip().lower()
+            if extension not in normalized:
+                normalized.append(extension)
+        return normalized
+
+
+class GitHubConfig(_StrictModel):
+    enabled: bool = True
+    use_gh_cli: bool = True
+    token: str | None = None
+    default_draft_pr: bool = True
+    allowed_repositories: list[str] = Field(default_factory=list)
+
+
+class LoggingConfig(_StrictModel):
+    level: str = "INFO"
+    json_format: bool = False
+    no_color: bool = False
+    verbose: bool = False
+    debug: bool = False
+
+
+class StorageConfig(_StrictModel):
+    db_path: Path | None = None
+    artifacts_dir: Path | None = None
+    worktrees_dir: Path | None = None
+    artifact_retention_days: int = 30
+    audit_retention_days: int = 90
+
+
+class AutoFixConfig(_StrictModel):
+    #: Persisted schema version. A configuration declaring a different version
+    #: is rejected instead of being interpreted under the wrong rules.
+    schema_version: int = SUPPORTED_SCHEMA_VERSION
+    general: GeneralConfig = Field(default_factory=GeneralConfig)
+    git: GitConfig = Field(default_factory=GitConfig)
+    approval: ApprovalConfig = Field(default_factory=ApprovalConfig)
+    provider: ProviderConfig = Field(default_factory=ProviderConfig)
+    scanners: ScannersConfig = Field(default_factory=ScannersConfig)
+    resources: ResourceLimitsConfig = Field(default_factory=ResourceLimitsConfig)
+    llm: LLMConfig = Field(default_factory=LLMConfig)
+    sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
+    policy: PolicyConfig = Field(default_factory=PolicyConfig)
+    github: GitHubConfig = Field(default_factory=GitHubConfig)
+    logging: LoggingConfig = Field(default_factory=LoggingConfig)
+    storage: StorageConfig = Field(default_factory=StorageConfig)
+
+    @model_validator(mode="after")
+    def _check_schema_version(self) -> AutoFixConfig:
+        if self.schema_version != SUPPORTED_SCHEMA_VERSION:
+            raise ValueError(
+                f"Unsupported configuration schema_version {self.schema_version}. "
+                f"This build supports schema_version {SUPPORTED_SCHEMA_VERSION}."
+            )
+        return self

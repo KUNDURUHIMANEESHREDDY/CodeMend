@@ -2,8 +2,9 @@
 
 This module provides a trusted broker that wraps a container runtime (Docker by
 default) and enforces network isolation, resource limits, non-root execution, and
-environment scrubbing. It mirrors the :func:`autofix_os.scanners.broker.run_command`
-contract so scanners can use either implementation interchangeably.
+environment scrubbing. It is the isolation layer behind
+:class:`autofix_os.sandbox.executor.ContainerExecutor`, so every repository test
+run, compiler invocation and formatter call on the repair path goes through it.
 """
 
 from __future__ import annotations
@@ -17,10 +18,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from autofix_os.scanners.broker import ExecutionResult
+from autofix_os.scanners.broker import ExecutionResult as ExecutionResult
 from autofix_os.security.path_safety import PathSafetyError
 from autofix_os.security.redaction import redact_text
 
+#: Mount path components that must never be exposed to a container: they hold
+#: credentials or grant control of the container runtime itself if mounted.
+FORBIDDEN_MOUNT_PARTS = frozenset({".ssh", ".aws", ".azure", ".kube", ".gnupg", ".docker"})
+
+#: Mount basenames for runtime control sockets and Windows named pipes.
+FORBIDDEN_MOUNT_NAMES = frozenset({"docker.sock", "podman.sock", "docker_engine"})
+
+#: Backwards-compatible substring patterns (used only by the docstring check).
 FORBIDDEN_MOUNT_PATTERNS = (
     "docker.sock",
     "podman.sock",
@@ -56,7 +65,7 @@ class ContainerSandboxBroker:
     def __init__(
         self,
         docker_bin: str = "docker",
-        image: str = "python:3.11-slim",
+        image: str = "autofix-sandbox:scanner-tools",
         workdir: str = "/workspace",
         policy: ContainerPolicy | None = None,
         default_timeout: int = 300,
@@ -70,6 +79,26 @@ class ContainerSandboxBroker:
     # ------------------------------------------------------------------ #
     # availability
     # ------------------------------------------------------------------ #
+    def binary_available(self) -> bool:
+        """True when the container CLI resolves on PATH (daemon not required)."""
+        return shutil.which(self.docker_bin) is not None
+
+    def image_present(self, image: str | None = None) -> bool:
+        """True when *image* exists locally, so a run cannot silently pull one."""
+        img = image or self.image
+        bin_path = shutil.which(self.docker_bin) or self.docker_bin
+        try:
+            proc = subprocess.run(
+                [bin_path, "image", "inspect", img],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+        except Exception:  # noqa: BLE001 - an unavailable runtime is "not present"
+            return False
+        return proc.returncode == 0
+
     def is_available(self) -> bool:
         bin_path = shutil.which(self.docker_bin) or self.docker_bin
         try:
@@ -82,6 +111,53 @@ class ContainerSandboxBroker:
             return proc.returncode == 0
         except Exception:
             return False
+
+    def runtime_ready(self) -> tuple[bool, str]:
+        """Whether the docker CLI and the daemon are usable, and why not."""
+        if not self.binary_available():
+            return False, f"Docker CLI '{self.docker_bin}' was not found on PATH."
+        if not self.is_available():
+            return False, "The Docker daemon is not responding."
+        return True, "Docker runtime ready."
+
+    def runtime_remediation(self) -> str:
+        """What the operator can do about an unusable container runtime."""
+        return (
+            "Start Docker and ensure the configured sandbox image is present, or -- for "
+            'a trusted local repository only -- explicitly set sandbox.runtime = "process" '
+            "and accept host execution."
+        )
+
+    # ------------------------------------------------------------------ #
+    # image build
+    # ------------------------------------------------------------------ #
+    def build_image(
+        self,
+        context: Path,
+        image: str | None = None,
+        timeout: int = 1800,
+    ) -> tuple[int, str]:
+        """Build *image* from the Dockerfile in *context* with the docker CLI.
+
+        Returns ``(returncode, output)``; the caller decides what a failure
+        means. Nothing is ever built on the host and no other runtime is
+        tried: the point of the image is that the container path can be
+        exercised for real.
+        """
+        img = image or self.image
+        bin_path = shutil.which(self.docker_bin) or self.docker_bin
+        cmd = [bin_path, "build", "-t", img, str(context)]
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return 126, f"{type(exc).__name__}: {exc}"
+        return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
     # ------------------------------------------------------------------ #
     # core execution
@@ -181,10 +257,29 @@ class ContainerSandboxBroker:
         return out
 
     def _validate_mount(self, src: str) -> None:
-        src_normalized = src.replace("\\", "/").lower()
-        for forbidden in FORBIDDEN_MOUNT_PATTERNS:
-            if forbidden in src_normalized:
+        """Reject mounts that would leak credentials or the container runtime.
+
+        Validation is component-wise on the *resolved* path, so it cannot be
+        walked around with ``..``, an NT short name, or a different separator.
+        Windows named-pipe forms (``//./pipe/docker_engine``) are rejected
+        before resolution, because they do not resolve to a usable path.
+        """
+        raw = str(src).replace("\\", "/").strip().lower()
+        if raw.startswith("//./pipe") or raw.startswith("//?/pipe") or raw.startswith("pipe:"):
+            raise PathSafetyError(f"forbidden container mount (named pipe): {src}")
+        try:
+            resolved = Path(src).expanduser().resolve()
+        except OSError as exc:
+            raise PathSafetyError(f"cannot resolve container mount: {src}") from exc
+        parts = [part.lower() for part in resolved.parts if part not in ("", "/", "\\")]
+        for part in parts:
+            if part in FORBIDDEN_MOUNT_PARTS:
                 raise PathSafetyError(f"forbidden container mount: {src}")
+        name = resolved.name.lower()
+        if name in FORBIDDEN_MOUNT_NAMES or name.endswith(".sock"):
+            raise PathSafetyError(f"forbidden container mount: {src}")
+        if len(parts) >= 2 and parts[-2:] == [".config", "gcloud"]:
+            raise PathSafetyError(f"forbidden container mount: {src}")
 
     def build_docker_command(
         self,
@@ -234,13 +329,14 @@ class ContainerSandboxBroker:
         args += ["-w", self.workdir]
 
         # extra mounts
-        for src, dst, m in (mounts or []):
+        for src, dst, m in mounts or []:
             self._validate_mount(src)
             args += ["-v", f"{src}:{dst}:{m}"]
 
-        # env: minimal, scrubbed
+        # env: minimal, scrubbed (host env AND caller-supplied overrides)
         env = self._scrub_env(dict(os.environ))
-        env.update(env_overrides or {})
+        overrides = self._scrub_env({str(k): str(v) for k, v in (env_overrides or {}).items()})
+        env.update(overrides)
         env.setdefault("NO_PROXY", "*")
         env.setdefault("HTTP_PROXY", "")
         env.setdefault("HTTPS_PROXY", "")
@@ -248,7 +344,7 @@ class ContainerSandboxBroker:
         for key in ("PATH", "LANG", "LC_ALL", "PYTHONUNBUFFERED", "NO_PROXY", "HTTP_PROXY", "HTTPS_PROXY"):
             if key in env:
                 args += ["-e", f"{key}={env[key]}"]
-        for k, v in (env_overrides or {}).items():
+        for k, v in overrides.items():
             args += ["-e", f"{k}={v}"]
 
         args += pol.extra_args
@@ -270,7 +366,5 @@ ContainerSandbox = ContainerSandboxBroker
 Sandbox = ContainerSandboxBroker
 
 
-def get_broker(**kwargs) -> ContainerSandboxBroker:
+def get_broker(**kwargs: Any) -> ContainerSandboxBroker:
     return ContainerSandboxBroker(**kwargs)
-
-

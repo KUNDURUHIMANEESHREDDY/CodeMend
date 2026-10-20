@@ -3,6 +3,7 @@ __pycache__/
 *.pyo
 .venv/
 venv/
+.locked-venv/
 *.db
 *.sqlite
 worktrees/
@@ -11,3 +12,23 @@ worktrees/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+build/
+dist/
+*.egg-info/
+.eggs/
+.coverage
+htmlcov/
+doctor-output.txt
+sbom.cdx.json
+# local dev scratch (DSH session artifacts, asar spelunking)
+.dsh-*
+dsh-extract/
+lockfile
+lockfile.dev
+asar_full_list.txt
+parse-asar*.cjs
+extract-asar.cjs
+list-tree.cjs
+hex-head.cjs
+_patch_inventory.py
+_map_cites.py

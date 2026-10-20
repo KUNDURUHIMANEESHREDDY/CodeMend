@@ -102,3 +102,10 @@ def discover(path: Path) -> DiscoveryResult:
         result.notes.append("no supported languages or manifests detected")
 
     return result
+
+
+def detect_languages(path: Path) -> dict[str, float]:
+    res = discover(path)
+    if not res.languages:
+        return {}
+    return {lang: round(1.0 / len(res.languages), 2) for lang in res.languages}

@@ -1,58 +1,639 @@
-# AutoFix OS (Phase 1, 2 & 3 — Repository Foundation, Execution Plane, Auth & Dashboard)
+# AutoFix OS / RepoFixOS
 
-Autonomous codebase analysis and repair platform. This repository implements:
-- **Phase 1: Repository Foundation**
-- **Phase 2: Container Sandbox Broker + Additional Scanners**
-- **Phase 3: Resource-Level Authorization & Web Dashboard**
-per the project specification in `autofix_os_production_spec.md`.
+**Terminal-first, local-first code analysis and independently verified repair.**
 
-## Prerequisites
+AutoFix OS is a command-line tool that scans a repository for defects,
+vulnerabilities and secrets, records what it found in a durable local state
+store, and - in repair modes - attempts a bounded, policy-controlled fix inside
+a disposable Git worktree. There is no server and no browser UI: the product is
+the command, its output, its exit codes, and the state it keeps.
 
-- Python 3.11+
-- Git
-- (Optional) Docker Desktop for PostgreSQL/Redis and Container Sandbox execution
+> **RepoFixOS audits a repository, prioritizes evidence-backed findings, and
+> can prepare candidate fixes in an isolated workspace. It verifies proposed
+> changes using configured checks and provides a reviewable report. It does not
+> guarantee detection of every defect, and it will not push, merge, deploy, or
+> perform destructive operations without explicit authorization.**
+
+The command is installed as both `repofix` (the canonical name) and
+`autofix`. They are the same program.
+
+This README describes what the code **actually does today**. Where a capability
+is incomplete, it says so next to the feature because spec section 19 item 5
+forbids claiming that a command, scanner, sandbox, or publication step works
+unless it was run and tested.
+
+> **Project status: phased implementation, not yet production-ready.** The
+> validated Python scanner matrix, durable SQLite state, isolated worktrees, an
+> independent verification gate, real GitHub publication (tested against a local
+> bare remote), a real OpenAI-compatible provider, backups and process-tree
+> termination are implemented. Repository tests, `py_compile` and the
+> patch-generation tools run through one execution seam: a disposable Docker
+> container by default, or the host under the explicit trusted-local `process`
+> runtime. The container path is unit-tested - routing, fail-closed
+> preconditions and the docker argv - but no Docker daemon was available here,
+> so a live container run was not exercised. Read
+> [Limitations and known gaps](#limitations-and-known-gaps) before using it on
+> anything you care about.
+
+---
+
+## Contents
+
+- [Install](#install)
+- [Prerequisites](#prerequisites)
+- [First run](#first-run)
+- [What a scan does](#what-a-scan-does)
+- [Repair and independent verification](#repair-and-independent-verification)
+- [Supported scanners and languages](#supported-scanners-and-languages)
+- [Data sharing and LLM providers](#data-sharing-and-llm-providers)
+- [GitHub publication](#github-publication)
+- [Security model](#security-model)
+- [Limitations and known gaps](#limitations-and-known-gaps)
+- [Backup and restore](#backup-and-restore)
+- [Troubleshooting](#troubleshooting)
+- [Documentation](#documentation)
+- [Legacy web code (unsupported)](#legacy-web-code-unsupported)
+- [License](#license)
+
+---
 
 ## Install
 
-```powershell
+Requires **Python 3.11 or newer** and **Git**.
+
+```bash
 python -m pip install -e ".[dev]"
 ```
 
-## Run (SQLite default)
+The `[dev]` extra adds pytest, Ruff and mypy. Runtime-only install:
 
-```powershell
-$env:PYTHONPATH = "src"
-uvicorn autofix_os.main:app --reload --host 127.0.0.1 --port 8000
+```bash
+python -m pip install -e .
 ```
 
-Open http://127.0.0.1:8000/dashboard (or http://127.0.0.1:8000/) for the interactive web dashboard, and http://127.0.0.1:8000/docs for API documentation.
+Either installs the `autofix` console script, declared in `pyproject.toml` as:
 
-## Database migrations
-
-```powershell
-$env:PYTHONPATH = "src"
-alembic upgrade head
+```toml
+[project.scripts]
+autofix = "autofix_os.cli.main:main"
 ```
 
-To use PostgreSQL, set `AUTOFIX_DATABASE_URL=postgresql+psycopg2://autofix:autofix@localhost:5432/autofix`
-and start services with `docker compose up -d`.
+Without an install, run the module directly:
 
-## Test
-
-```powershell
+```bash
+# Windows PowerShell
 $env:PYTHONPATH = "src"
-python -m pytest -q
-python -m ruff check src tests
+python -m autofix_os.cli.main --help
+
+# POSIX
+PYTHONPATH=src python -m autofix_os.cli.main --help
 ```
 
-## Scope & Capabilities
+Verify the install:
 
-- **Repository Foundation (Phase 1):** Typed data models (`Repository`, `AnalysisRun`, `Finding`, `RepairAttempt`, `Patch`, `VerificationCheck`, `AuditEvent`), migrations, FastAPI control plane, safe local Git worktree lifecycle.
-- **Container Sandbox Broker (Phase 2):** Disposable Docker container execution (`ContainerSandboxBroker`, `ContainerPolicy`) with CPU, memory, PIDs, and file descriptor limits, network isolation (`none`), non-root execution (`1000:1000`), read-only rootfs, tmpfs scratch spaces, scrubbed environment variables, forbidden mount rejection, and secret redaction.
-- **Scanner Suite (Phase 2):** Pluggable adapters for Ruff, Secrets regex, Bandit, Semgrep, Mypy, Pyright, OSV-Scanner, Gitleaks, Checkov, and Trivy, wired into a centralized scanner registry with finding deduplication and normalization.
-- **Resource-Level Authorization (Phase 3):**
-  - Role-based access control with four permission tiers: `viewer` (read-only), `developer` (scans & repairs), `maintainer` (patch acceptance), and `admin` (repository management).
-  - Multi-tenant organization isolation (`organization_id`) and repository access allowlists (`allowed_repositories`).
-  - Production `AUTOFIX_API_KEY` enforcement preventing unauthorized access.
-  - Granular audit trail tracking repository registration, scan executions, repair tasks, and patch approvals.
-- **Web Dashboard (Phase 3):** Usable, self-contained interactive web interface at `/dashboard` supporting repository registration, scan execution, scanner outcome visibility, finding exploration with full traceability (finding -> evidence -> commit SHA), repair task triggering, diff review, and audit trail inspection.
+```text
+$ autofix version
+AutoFix OS version 0.1.0
+```
+
+---
+
+## Prerequisites
+
+| Component | Required? | Notes |
+|---|---|---|
+| Python 3.11+ | **Required** | `doctor` fails below 3.11 |
+| Git | **Required** | Base SHA capture, worktrees, apply and publication |
+| Scanner binaries | **Required for the validated matrix** | `ruff`, `mypy`, `bandit`, `pip-audit`, `detect-secrets`; a missing scanner is exit `4`, never clean |
+| Docker | Required for the default `sandbox.runtime = "docker"` | The CLI, a running daemon and the configured image must all be present, or repair refuses before any side effect. `process` is an explicit trusted-local opt-in |
+| GitHub CLI (`gh`) | Optional | Only for `autofix github ...`; auth is owned by `gh` |
+| LLM provider | Optional | No model by default (`none`); `openai`, `custom` and `ollama` require consent; `mock` is an explicit opt-in for tests |
+
+The authoritative matrix is in
+[`docs/supported-matrix.md`](docs/supported-matrix.md).
+
+---
+
+## First run
+
+```bash
+# 1. Check prerequisites. Exit non-zero when a required control is unavailable.
+autofix doctor
+
+# 2. Create config, directories and the SQLite schema.
+autofix init
+
+# 3. See where state lives.
+autofix config show --paths
+
+# 4. Report-only scan of the current repository (never modifies files).
+autofix scan .
+
+# 5. Inspect the run.
+autofix runs --limit 10
+autofix status <RUN_ID>
+autofix findings <RUN_ID> --severity high
+autofix findings <RUN_ID> --evidence
+
+# 6. Inspect stored audit events (or stream new ones).
+autofix logs <RUN_ID>
+autofix logs <RUN_ID> --follow
+```
+
+`scan` prints a run ID and a summary, and exits `3` if a finding met the
+configured severity threshold (default `high`), `4` if a required scanner
+failed, timed out or was missing, and `0` otherwise. A scanner that is not
+applicable is `unsupported`: it is a gap, not a pass. Exit `0` does **not**
+mean the repository is secure or bug-free.
+
+### Repairing a finding
+
+```bash
+# The default docker runtime must be usable (CLI, daemon, image) or repair
+# refuses before touching anything. That runs tests, py_compile and patch tools
+# in a disposable container. For a TRUSTED local repository only, you can
+# explicitly accept host execution instead:
+#   [sandbox]
+#   runtime = "process"
+
+autofix repair <RUN_ID> --finding <FINDING_ID>
+autofix verify <RUN_ID>                 # independent re-check from persisted state
+autofix diff <RUN_ID> --finding <FINDING_ID>
+
+# Export the stored patch. This does not re-run verification, so the file
+# may be unverified. `apply` is the command that enforces verification: it
+# refuses unless persisted evidence says the patch was verified.
+autofix export patch <RUN_ID> --output fix.patch
+autofix apply <RUN_ID> --branch autofix/fix-<FINDING_ID> --approver <you>
+```
+
+`apply` records an approval for the exact patch digest (the same SHA-256 the
+verifier uses for patch integrity) and refuses when an approved digest no longer
+matches the patch being applied; `--approver <id>` (or `$AUTOFIX_APPROVER`) records
+who accepted it. A run's audit trail is durable: one `plans` row per plan version
+(a replan appends version+1 with its reason and never deletes the failed plan),
+one `approvals` row per decision, and one `commands` row per non-scanner
+subprocess (argv as a JSON list, bounded redacted output).
+
+Repair eligibility is constrained by policy: `allowed_repair_categories`
+defaults to `code_quality`, `lint`, `formatting`, `type_error`; confidence must
+be `high`; and categories such as `auth`, `crypto`, `secrets`, `migration`,
+`ci`, `deploy` and `infra` are treated as high risk and are not auto-repaired.
+`autofix run --mode autofix` attempts only policy-eligible findings, at most
+`resources.total_findings_cap` per run.
+
+Every command is documented in [`docs/cli-reference.md`](docs/cli-reference.md).
+
+---
+
+## The RepoFixOS command contract
+
+The proposal in [`RepoFixOS.md`](RepoFixOS.md) names a command contract. It is
+implemented and additive - the older commands still work.
+
+```bash
+# Read-only audit under a named profile
+repofix audit . --profile production
+
+# What would be repaired, in what order, at what risk tier
+repofix plan latest
+
+# Generate candidate patches in an isolated worktree (nothing is accepted)
+repofix fix . --mode assist --max-attempts 3 --time-budget 30m
+
+# Inspect, re-verify, and accept explicitly
+repofix diff latest
+repofix verify latest
+repofix accept latest --branch repofix/fix-2026-10-20 --yes
+
+# Or reject the candidate
+repofix reject latest
+
+# Reports: markdown, json and SARIF
+repofix report latest --format markdown
+
+# History and retention
+repofix history
+repofix purge --dry-run
+
+# Remote repository, without any remote write
+repofix github audit owner/repository --ref main
+repofix github fix owner/repository --ref main
+repofix github pr latest --base main          # preview only
+```
+
+Modes are `audit` (read-only), `assist` (candidates, no acceptance),
+`safe-auto` (unattended acceptance of R0/R1 repairs only) and `security`.
+The global options `--config`, `--provider`, `--model`, `--no-model`,
+`--offline`, `--yes` and `--json` apply to every command.
+
+See [`docs/cli-reference.md`](docs/cli-reference.md) for the full surface and
+[`docs/policy-reference.md`](docs/policy-reference.md) for the effective
+policy, the risk tiers and the approval gates.
+
+---
+
+## What a scan does
+
+1. Resolves the target path and reads Git status; captures the exact base commit
+   SHA (all zeros for a non-Git directory in `report` mode).
+2. Creates or reuses the `Repository` row and creates an `AnalysisRun` with
+   status `running` and the SHA-256 of the effective, secrets-redacted policy;
+   a `scan_started` audit event is recorded.
+3. Runs each enabled scanner adapter through the validated matrix. Each adapter
+   returns `completed`, `not_installed`, `unsupported`, `skipped`, `timed_out`
+   or `failed`.
+4. Stores redacted raw scanner output as an artifact with a SHA-256 checksum and
+   records a `ScannerExecution` row.
+5. Normalizes findings, preserves every source observation as
+   `FindingEvidence`, and deduplicates by stable fingerprint without losing
+   provenance.
+6. Computes the exit code from the policy threshold and scanner failures,
+   records `scan_completed`, and prints a summary.
+
+Findings land in SQLite and are inspectable with `autofix runs`, `status`,
+`findings`, `logs`, `report`, and `diff`.
+
+---
+
+## Repair and independent verification
+
+A repair is **not** "verified" because a model or the repair process says so.
+`VerificationEngine` (`src/autofix_os/verification/engine.py`):
+
+1. loads the persisted patch and re-checks its SHA-256;
+2. checks that the recorded base commit is still the repository HEAD;
+3. creates a **fresh** AutoFix-owned worktree at the base commit;
+4. applies the patch with `git apply --check` and `git apply`;
+5. enforces the diff policy (file/line limits, protected paths, symlinks,
+   unexpected files, whitespace errors); deleting tests, CI workflows,
+   `SECURITY.md`, `.autofix.toml`, lint/type configuration or
+   `.pre-commit-config.yaml` is always refused, and modifying them is refused
+   too: the test-runner configurations and the pytest-shadowing files are a
+   floor that `policy.forbid_protected_path_edits` (default true) can only
+   tighten for the operator's own `policy.protected_paths`;
+6. compiles changed Python files;
+7. runs the repository's existing tests on the pristine base commit *and* on
+   the candidate when present, classifies the outcome per test id, and names
+   pre-existing failures instead of failing the gate on them; records a
+   required `inconclusive` check when a behavioral repair has no tests or the
+   baseline cannot run;
+8. rescans with the originating scanner and with a secret scanner;
+9. rejects newly introduced high/critical findings;
+10. records every check and a checksummed verification-report artifact;
+11. only then may the attempt become `verified`.
+
+Required checks that are skipped or inconclusive can never yield `verified`.
+Three further integrity rules hold: an originating rule that reappears after
+the patch is rejected unless it is *less frequent* than the recorded baseline
+(moving the same rule into another file is not a fix); an unknown id in
+`scanners.enabled` makes the new-findings check `inconclusive`, never
+`not_applicable`; and a task already in a terminal state (`cancelled`,
+`timed_out`) is not forced out of it by a later verification outcome.
+`autofix verify` re-runs this gate from persisted state alone; it is not a
+prettier `diff` viewer.
+
+The user's active working tree is never edited. Patch export only writes the
+stored diff; `apply` materialises it on a new explicit branch and refuses to
+overwrite an existing branch or a dirty worktree.
+
+A rejected candidate is not discarded. When attempt budget remains, the run-level
+walk records `rejected -> replan -> plan` and adds a second `plans` row whose
+`replan_reason` names the failed attempt; the rejected attempt, its verification
+checks and the first plan stay. Patch generation in the repair flow is
+deterministic `ruff`, so a replan is recorded rather than re-executed against the
+same evidence.
+
+---
+
+## Supported scanners and languages
+
+Twelve adapters are registered. The validated default matrix is the five
+Python tools below; the rest are registered as experimental and run only when
+named in `scanners.enabled`.
+
+| Adapter | Registry name | Category | Default matrix |
+|---|---|---|---|
+| Ruff | `ruff` | Lint / static analysis | Yes |
+| mypy | `mypy` | Type checking | Yes |
+| Bandit | `bandit` | Python security | Yes |
+| pip-audit | `pip-audit` | Dependency vulnerabilities | Yes |
+| detect-secrets | `detect-secrets` | Secrets | Yes |
+| Secrets (regex) | `secrets-regex` | Secrets | No (experimental) |
+| Semgrep | `semgrep` | Static analysis | No (experimental) |
+| OSV-Scanner | `osv-scanner` | Dependency vulnerabilities | No (experimental) |
+| Gitleaks | `gitleaks` | Secrets | No (experimental) |
+| Checkov | `checkov` | Infrastructure as code | No (experimental) |
+| Trivy | `trivy` | Dependencies / misconfiguration | No (experimental) |
+| pyright | `pyright` | Type checking | No (experimental) |
+
+The matrix parsers were validated end-to-end against the real installed
+binaries in `tests/integration/test_phase2_real_scanners.py` (seeded defects,
+clean fixture, unsupported project, missing tool, timeout, evidence checksums
+and immutable scan tree). The experimental adapters have parser unit tests but
+are not part of the validated matrix.
+
+Language *detection* covers Python, JavaScript, TypeScript, Java, Kotlin, Go,
+Rust, C#, Ruby, PHP, C and C++. Language *analysis* depends on the enabled
+adapters; only Python has a validated multi-tool matrix - see
+[`docs/supported-matrix.md`](docs/supported-matrix.md#language-support).
+
+---
+
+## Data sharing and LLM providers
+
+AutoFix OS ships three LLM modes:
+
+- **`none` (default)** - no model is contacted. Scanning, the deterministic
+  fixers and the verification gate work fully without a model, and a repair that
+  no deterministic fixer can cover ends `unresolved` with a named reason (exit
+  code `5`) instead of being patched. `--no-model` selects this mode for a run.
+- **`mock` (explicit opt-in)** - `MockLLMProvider` returns deterministic canned
+  diagnosis and plan objects. No network, no API key, no consent. It is never the
+  default and never a silent fallback, so a run can never mistake a canned answer
+  for a model's.
+- **OpenAI-compatible HTTP providers** - `openai`, `custom` and `ollama` use
+  `OpenAICompatibleProvider` (`src/autofix_os/llm/openai_compat.py`), which
+  calls `POST {endpoint}/chat/completions` with `temperature: 0` and JSON-mode
+  responses. `anthropic` is explicitly unsupported and fails at build time.
+
+```toml
+[llm]
+provider = "openai"          # none | openai | custom | ollama | mock (tests only)
+model = "gpt-4o-mini"
+endpoint = "https://api.openai.com/v1"  # optional for openai/ollama, required for custom
+api_key = "..."              # or AUTOFIX_LLM_API_KEY / OPENAI_API_KEY
+request_timeout_seconds = 60
+token_budget_per_run = 100000
+data_sharing_consent = true  # mandatory for every provider that talks to a network
+```
+
+Safety and limits:
+
+- `build_llm_provider(config)` raises `PolicyViolationError` (exit 3) when a
+  non-mock provider is configured without consent, before any network call. It
+  never silently falls back to the mock provider.
+- Prompts and context are redacted with the existing redactors; excluded paths
+  are honoured before anything is sent.
+- Responses are byte-bounded, retried zero times by default, and validated
+  against `DiagnosisReport` / `RepairPlan`. 401/403 -> `AuthenticationError`
+  (exit 7); 429/5xx -> `ProviderFailureError` (exit 7); timeout ->
+  `ProviderTimeoutError`; malformed output -> `MalformedResponseError`.
+- Provider metadata exposes only provider, model, endpoint, latency and token
+  counts - never prompts or API keys.
+- **No repository content is sent anywhere unless an operator configures a real
+  provider and sets `data_sharing_consent = true`.**
+
+Full contract and residual gaps: [`docs/llm.md`](docs/llm.md).
+
+---
+
+## GitHub publication
+
+```bash
+autofix github auth status
+autofix github repos
+autofix github scan OWNER/REPO --ref main --mode report
+autofix github publish RUN_ID --draft-pr
+```
+
+`github publish` now performs a real publication after all gates pass:
+
+1. the repair attempt must be `verified`, with a verified patch artifact;
+2. the base SHA must be exact and match the patch/attempt base;
+3. the destination must be a dedicated `autofix/...` branch, never the
+   default/protected branch;
+4. `github.enabled` must be true and the repository must be in
+   `github.allowed_repositories` when that allowlist is non-empty;
+5. the verified patch is materialized in an isolated AutoFix-owned clone;
+6. only that branch is pushed, without force;
+7. `gh pr create` opens one draft PR with base SHA, changed files, verification
+   matrix, checks not run and residual risk.
+
+It never merges, deploys, force-pushes, reads a token, or prints one. Durable
+idempotency plus `gh pr list` prevent duplicate PRs. The code is tested against
+a local bare `origin` and a fake `gh`; a live github.com publication was not
+exercised. Details: [`docs/github.md`](docs/github.md).
+
+---
+
+## Security model
+
+What is implemented and tested:
+
+- **Secret redaction** of config output, logs, artifacts and rendered errors
+  (`config/redaction.py`, `security/redaction.py`).
+- **Terminal-escape sanitisation** - ANSI sequences and control characters are
+  stripped from untrusted text before rendering (`telemetry/logging.py`).
+- **Path containment** - absolute paths and `..` traversal are rejected; patch
+  tools cannot escape the isolated worktree (`security/path_safety.py`).
+- **Subprocess hygiene** - argument arrays (no shell), a positive child-
+  environment allowlist (`security/env.py`), bounded output/timeouts, and
+  process-tree termination on timeout/cancellation (`scanners/broker.py`).
+- **Fail-closed repair sandbox preflight** - `docker` is accepted only when
+  the CLI resolves, the daemon answers and the configured image is present;
+  otherwise repair refuses before creating a worktree and names the missing
+  precondition. Repository tests, `py_compile` and the patch-generation tools
+  then run in a disposable container (no network, non-root, read-only root,
+  capabilities dropped, mount and env validation). `process` remains an
+  explicit trusted-local opt-in and is reported as not being isolation.
+- **Independent verification** - the patch producer cannot mark a finding
+  fixed; only the verification gate can (`verification/engine.py`).
+- **Working-tree safety** - repairs and verification use disposable Git
+  worktrees; `apply` targets a new branch and refuses to overwrite one.
+- **Repository policy files cannot escalate privileges** - only three
+  `[policy]` keys survive the merge; categories are intersected with the
+  operator's list and the two audit gates are tighten-only. `scanners.tool_paths`,
+  `policy.mode`, the risk/severity bar, and sandbox, LLM, GitHub, resources,
+  logging and storage keys are operator-only.
+- **Positive child-environment allowlist** - children get 27 named variables
+  plus forced `NO_PROXY=*` / `NO_COLOR=1`; `PYTHONPATH`, `AWS_PROFILE`,
+  `SSH_AUTH_SOCK`, `GIT_SSH_COMMAND`, `KUBECONFIG` and `DOCKER_CONFIG` are
+  dropped (`security/env.py`).
+- **Protected-file invariant** - a repair patch cannot modify or delete the
+  tests, CI workflows, security policy or lint/type configuration that grade it
+  (`verification/engine.py`).
+- **Apply requires evidence** - `autofix apply` refuses unless the patch
+  artifact and attempt are recorded `verified` and the finding `repaired`.
+
+Read the full detail and gaps in [`docs/security.md`](docs/security.md) and
+[`docs/threat-model.md`](docs/threat-model.md). Report vulnerabilities per
+[`SECURITY.md`](SECURITY.md).
+
+---
+
+## Limitations and known gaps
+
+This is the honest capability statement. Each item was verified against the
+code and tests.
+
+1. **Container execution was not exercised against a live Docker daemon.**
+   The path is implemented and unit-tested: `require_repair_sandbox` checks the
+   CLI, daemon and image fail-closed; `VerificationEngine` and `RepairService`
+   route tests, `py_compile`, the patch-generation tools and the scanner tools
+   through `ContainerExecutor`; and the docker argv (network, user, limits,
+   mounts, env) is asserted. The image that carries the tools is built from
+   `docker/sandbox-image/Dockerfile` (`autofix-sandbox:scanner-tools`), and a tool
+   the image lacks is reported as unavailable, never as clean. No daemon was
+   running in this environment, so the real-container test skipped with that
+   reason instead of passing silently. `runtime = "process"` remains a
+   trusted-local opt-in and is **not** a hostile-code boundary.
+2. **No live github.com publication was tested.** The push is a real push to a
+   local bare remote -- the branch really lands, the push is not forced, the
+   default branch is refused and a moved base is refused as stale. Only the `gh`
+   CLI boundary is stubbed, so the GitHub API, the PR step and the real `gh`
+   behaviour (auth, rate limits, output) remain unproven.
+3. **LLM providers are not live-vendor validated.** The transport itself is
+   exercised over real HTTP against a loopback OpenAI-compatible server, but no
+   vendor account was used. Anthropic is unsupported; JSON mode is not a
+   provider-enforced schema; cost ceilings are not enforced; token accounting
+   relies on server-reported usage. Redaction is pattern-based.
+4. **Local state is not encrypted.** The SQLite database and artifacts can
+   contain source excerpts and patch diffs.
+5. **No standalone binary packaging.** Install as a Python package; spec
+   section 14.1 forbids claiming standalone packaging until it is tested per OS.
+6. **The validated scanner matrix is Python-only.** Other languages are
+   detected; only language-agnostic or file-based scanners apply.
+7. **Resume is lifecycle plumbing, not a full replay engine.** It records a
+   resumed checkpoint and releases/refuses work; it does not re-run a complete
+   multi-finding queue automatically.
+8. **No dynamic security testing or performance profiling.**
+9. **Legacy web code remains in the tree** (see below) and is unsupported.
+   It is now **closed by default**: without `AUTOFIX_API_KEY` the API refuses
+   every request, and the old "any caller is admin" behaviour only exists
+   behind the explicit `AUTOFIX_DEV_AUTH=1` development opt-in.
+10. **Multi-user/hosted execution, PostgreSQL, billing and a browser dashboard
+    are out of scope.**
+11. **Both repair paths are sandboxed (updated).**
+    The terminal workflow (`repair`, `fix`, `verify`) goes through
+    `RepairService`, and the older `orchestration/repair_executor.py` pipeline -
+    reachable from the legacy HTTP API - now routes its repository test run
+    through the same `sandbox/executor.py` seam under the same fail-closed
+    `require_repair_sandbox` preflight. Both refuse to run repository code when
+    the configured runtime is unusable; `process` remains the explicit
+    trusted-local opt-in. The legacy web layer itself is still out of scope for
+    the terminal-first release.
+12. **The CI "real scanner" acceptance gate has never executed.** The 13
+    integration tests that prove the real scanner matrix works are skipped
+    unless `AUTOFIX_NETWORK_TESTS=1` is set, and CI does not set it. The
+    scanner matrix is therefore unit-tested against recorded output, not
+    proven against the live tools in CI.
+
+Also true, and easy to misread: exit code `0` from a scan means "no
+policy-defined blocking condition among the scanners that ran". It is not a
+statement that the repository is secure or bug-free.
+
+---
+
+## Backup and restore
+
+State lives outside the repository, in a `platformdirs`-resolved data directory:
+
+```bash
+autofix config show --paths
+```
+
+The SQLite database runs in **WAL mode**, so the database and its WAL/SHM files
+belong together. Use the built-in, checksummed backup rather than copying the
+live DB file:
+
+```bash
+autofix backup create ./backup-2026-10-19
+autofix backup restore ./backup-2026-10-19 --force
+autofix db check
+```
+
+`backup create` uses `VACUUM INTO` for a WAL-consistent snapshot, copies
+artifacts, and writes a manifest with SHA-256/size/schema/tool version.
+`backup restore` verifies the manifest and every checksum into a temporary
+location before atomically replacing live state; a bad backup leaves the
+original database intact. `db check` runs SQLite integrity/foreign-key checks,
+verifies WAL mode, and re-hashes artifacts. Per-platform paths and the full
+restore checklist are in [`docs/backup-restore.md`](docs/backup-restore.md).
+
+---
+
+## Troubleshooting
+
+**`doctor` reports "repair is refused".** The default `sandbox.runtime =
+"docker"` is usable only when the CLI resolves, the daemon answers and the
+configured image is present; the Sandbox / Repair Execution row names the
+missing precondition. Report-only scanning still works. Start Docker and pull
+the image, or - for a trusted local repository only - set `sandbox.runtime =
+"process"`; that runs tests, the compiler and patch tools on the host and is not
+isolation.
+
+**A `RuntimeWarning` about `autofix_os.cli.main` appears when using
+`python -m autofix_os.cli.main`.** Harmless `runpy` warning; the command runs.
+Prefer the installed `autofix` entry point.
+
+**`doctor` reports a scanner is not found.** That adapter is
+`not_installed`; the scan is exit `4` and never clean. Install the tool or
+remove its name from `scanners.enabled`.
+
+**Scan exits `3`.** A finding met `policy.failure_severity_threshold` (default
+`high`). Inspect with `autofix findings <RUN_ID>` or raise the threshold.
+
+**Scan exits `4`.** At least one required scanner failed, timed out or was
+unavailable. Read the printed gaps and the run's `error_summary`.
+
+**`autofix verify` exits `5`.** At least one required check failed or was
+inconclusive. Run it without `--json` to see the check table; do not treat the
+patch as verified.
+
+**`github publish` is refused.** Read the gate message. Publication requires a
+verified attempt, an exact/current base SHA, a dedicated `autofix/...` branch,
+and publication enabled for the repository.
+
+**Worktree/artifact directories grow.** Worktrees are removed after each
+attempt. `autofix clean` (dry-run by default) removes leftovers and expired
+artifacts; add `--no-dry-run` to actually delete.
+
+More operational detail: [`docs/operations.md`](docs/operations.md).
+
+---
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [`docs/supported-matrix.md`](docs/supported-matrix.md) | Exactly what is supported: platforms, Python, scanners, languages, repair |
+| [`docs/architecture.md`](docs/architecture.md) | Module map, scan/repair/verification flows |
+| [`docs/cli-reference.md`](docs/cli-reference.md) | Every command that exists, its options and implementation status |
+| [`docs/operations.md`](docs/operations.md) | Install, doctor, init, config precedence, exit codes, troubleshooting |
+| [`docs/security.md`](docs/security.md) | Redaction, sanitisation, path safety, credentials, subprocess safety |
+| [`docs/threat-model.md`](docs/threat-model.md) | Assets, trust boundaries, threats, per-threat control status |
+| [`docs/backup-restore.md`](docs/backup-restore.md) | State locations, backup, restore, retention |
+| [`docs/github.md`](docs/github.md) | Publication gates, idempotency, PR contents, residual risk |
+| [`docs/llm.md`](docs/llm.md) | Provider contract, consent, redaction, error mapping, gaps |
+| [`SECURITY.md`](SECURITY.md) | How to report a vulnerability and what is in scope |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Dev setup, gate commands, PR expectations |
+| [`CHANGELOG.md`](CHANGELOG.md) | Release history and the known-gaps list |
+
+The authoritative specification is `autofix_os_terminal_production_spec.md` in
+the repository root. Where code and spec disagree, this README describes the
+code as it is and records the disagreement as a gap.
+
+---
+
+## Legacy web code (unsupported)
+
+An earlier product specification produced a FastAPI web API, an HTML dashboard,
+and role-based authorization. That code is still in the tree:
+
+- `src/autofix_os/api/`
+- `src/autofix_os/dashboard/`
+- `src/autofix_os/auth/`
+- `src/autofix_os/main.py` (the FastAPI application object)
+
+The terminal-first specification says not to add a web dashboard or require an
+HTTP API for the initial release. The web code is not a supported entry point,
+has no security guarantee, and should not receive new work. It has not been
+deleted because its removal (and the dependent legacy tests) is a separate
+decision.
+
+---
+
+## License
+
+MIT. See [`LICENSE`](LICENSE).

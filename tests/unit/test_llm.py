@@ -10,13 +10,9 @@ from autofix_os.llm.llm import (
     BudgetExceededError,
     DataPolicyViolationError,
     DataSharingPolicy,
-    FallbackLLMProvider,
     FakeLLMProvider,
-    LLMError,
-    LLMMetadata,
-    LLMProvider,
+    FallbackLLMProvider,
     LLMResponse,
-    LLMUsage,
     OutputValidationError,
     RateLimitError,
     sanitize_context_for_prompt,
@@ -176,4 +172,4 @@ def test_sanitize_context_for_prompt_path_exclusions_and_secrets():
     assert "src/utils.py" in sanitized
     # Secret pattern in app.py is redacted
     assert "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890" not in sanitized["src/app.py"]
-    assert "[REDACTED_SECRET]" in sanitized["src/app.py"]
+    assert "[REDACTED]" in sanitized["src/app.py"]

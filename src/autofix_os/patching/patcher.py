@@ -9,12 +9,15 @@ from pathlib import Path
 def apply_unified_diff(worktree: Path, diff_text: str) -> bool:
     """Apply a unified diff in the worktree. Returns True on success."""
     try:
+        # Pass bytes: text-mode stdin translates "\n" to "\r\n" on Windows,
+        # which makes git apply see CR in every context line and reject the
+        # patch. The diff is UTF-8 by construction (surrogateescape preserves
+        # non-UTF-8 source bytes captured by generate_diff).
         proc = subprocess.run(
             ["git", "apply", "--whitespace=nowarn", "-"],
             cwd=str(worktree),
-            input=diff_text,
+            input=diff_text.encode("utf-8", "surrogateescape"),
             capture_output=True,
-            text=True,
             timeout=60,
         )
     except Exception:
@@ -29,6 +32,8 @@ def generate_diff(worktree: Path, base_sha: str) -> str:
             cwd=str(worktree),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
             timeout=60,
         )
     except Exception:

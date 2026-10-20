@@ -4,9 +4,16 @@ from __future__ import annotations
 
 import tempfile
 
+import pytest
 from fastapi.testclient import TestClient
 
 from autofix_os.main import app
+
+
+@pytest.fixture(autouse=True)
+def _dev_auth(monkeypatch):
+    """The legacy HTTP API is closed by default; these tests opt in explicitly."""
+    monkeypatch.setenv("AUTOFIX_DEV_AUTH", "1")
 
 
 def test_health():

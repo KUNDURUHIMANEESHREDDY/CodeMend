@@ -5,11 +5,34 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "autofix-os"
 version = "0.1.0"
-description = "Autonomous codebase analysis and repair platform (local-first, GitHub-supported)."
+description = "Terminal-first autonomous repository analysis and independently verified code repair."
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [{ name = "AutoFix OS" }]
 license = { text = "MIT" }
+keywords = ["security", "static-analysis", "code-repair", "cli", "sast", "sbom"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Security",
+    "Typing :: Typed",
+]
+
+# NOTE (Phase 0 known gap): fastapi/uvicorn currently ship as *runtime*
+# dependencies only because the legacy web control plane (autofix_os/api,
+# autofix_os/dashboard, autofix_os/main.py) and its tests still live in this
+# repository. The authoritative terminal-first specification excludes a web
+# dashboard and HTTP API from the initial release. These two dependencies are
+# scheduled to move into an optional extra when the legacy web layer is removed.
 dependencies = [
     "fastapi>=0.110",
     "uvicorn[standard]>=0.27",
@@ -19,7 +42,17 @@ dependencies = [
     "pydantic-settings>=2.2",
     "httpx>=0.27",
     "gitpython>=3.1",
+    "typer>=0.12.0",
+    "rich>=13.0",
+    "platformdirs>=4.0",
+    "tomlkit>=0.12",
 ]
+
+[project.scripts]
+autofix = "autofix_os.cli.main:main"
+# The proposal's canonical CLI name (spec section 5.1). Both entry points run
+# the same program; ``repofix`` is the name the documentation uses.
+repofix = "autofix_os.cli.main:main"
 
 [project.optional-dependencies]
 dev = [
@@ -30,6 +63,20 @@ dev = [
     "httpx>=0.27",
 ]
 
+# Phase 2 validated scanner matrix. These are external tools, not importable
+# libraries: bandit, pip-audit and detect-secrets all install console scripts.
+# `autofix doctor` reports which are actually installed, and a scanner that is
+# missing is reported as a gap -- never as a clean result.
+scanners = [
+    "bandit>=1.7",
+    "pip-audit>=2.7",
+    "detect-secrets>=1.5",
+]
+# Everything needed to reproduce the Phase 2 acceptance gate end to end.
+phase2 = [
+    "autofix-os[dev,scanners]",
+]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
@@ -37,6 +84,11 @@ where = ["src"]
 line-length = 100
 target-version = "py311"
 src = ["src", "tests"]
+# Phase 2 fixture repositories deliberately contain seeded defects (unused
+# imports, mutable defaults, insecure calls) so the real scanners have
+# something to find. They are test data, not project source, so they are
+# exempt from the project's own lint gate.
+extend-exclude = ["tests/fixtures"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]
@@ -46,10 +98,17 @@ ignore = ["E501", "B008"]
 python_version = "3.11"
 strict = true
 packages = ["autofix_os"]
+# The Phase 0 type gate covers the ENTIRE autofix_os package. There is
+# deliberately no `exclude` carve-out: an earlier revision excluded the legacy
+# web layer (api/, dashboard/, main.py), which was hiding 44 real strict errors.
+# Those are now fixed and typed like everything else.
 mypy_path = "src"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
 asyncio_mode = "auto"
-addopts = "-q"
+# Quiet belongs to the invocation (CI already passes -q), never to addopts: a
+# second -q hides the final "N passed, M skipped" totals line. -ra keeps skip
+# reasons visible at every verbosity.
+addopts = "-ra"

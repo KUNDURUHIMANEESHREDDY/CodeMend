@@ -1,0 +1,79 @@
+# RepoFixOS example configuration.
+#
+# Copy to the configuration directory (see `repofix config show` for the path)
+# and edit. Unknown keys are rejected: a typo fails with exit code 2 instead
+# of silently running with a weaker policy than you believe.
+
+schema_version = 1
+
+[general]
+mode = "audit"
+default_profile = "production"
+max_attempts = 3
+time_budget_seconds = 1800
+max_changed_files = 8
+max_diff_lines = 400
+retain_worktrees = true
+retain_days = 14
+telemetry = "off"
+
+[git]
+repair_branch_prefix = "repofix/"
+allow_push = false
+allow_force_push = false
+allow_protected_branch_write = false
+require_clean_source_worktree = true
+
+[sandbox]
+runtime = "docker"
+required_for_code_execution = true
+network = "disabled"
+allow_host_home_mount = false
+allow_credential_mounts = false
+cpu_limit = 2
+memory_limit_mb = 4096
+process_limit = 128
+command_timeout_seconds = 300
+
+[provider]
+name = "opencode"
+enabled = false
+send_repository_context = false
+max_context_chars = 30000
+request_timeout_seconds = 120
+
+[approval]
+accept_repairs = "required"
+push_branch = "required"
+create_pull_request = "required"
+security_sensitive_changes = "required"
+package_install = "required"
+
+[scanners]
+enabled = ["ruff", "mypy", "bandit", "detect-secrets"]
+optional = ["pip-audit"]
+timeout_seconds = 300
+
+[resources]
+wall_clock_timeout_seconds = 1800
+max_attempts_per_finding = 3
+max_changed_files_per_repair = 8
+max_changed_lines_per_repair = 400
+total_findings_cap = 20
+
+[policy]
+mode = "audit"
+allowed_repair_categories = ["code_quality", "lint", "formatting", "type_error"]
+require_regression_test = true
+forbid_protected_path_edits = true
+failure_severity_threshold = "high"
+blocked_paths = [".git/**", ".ssh/**", "**/.env", "**/*.pem", "**/*.key"]
+protected_paths = ["repofix.toml", ".github/workflows/**", "infra/production/**"]
+allow_binary_changes = false
+allow_dependency_changes = false
+allow_test_deletions = false
+allow_security_policy_changes = false
+
+[storage]
+artifact_retention_days = 30
+audit_retention_days = 90

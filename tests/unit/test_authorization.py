@@ -95,7 +95,20 @@ def test_check_repository_access_raises_403():
 
 
 @pytest.mark.asyncio
-async def test_get_current_user_local_mode_defaults():
+async def test_get_current_user_local_mode_is_closed_by_default(monkeypatch):
+    """Without a key and without the explicit dev opt-in, the API refuses."""
+    monkeypatch.delenv("AUTOFIX_API_KEY", raising=False)
+    monkeypatch.delenv("AUTOFIX_DEV_AUTH", raising=False)
+    req = MagicMock(headers={})
+    with pytest.raises(HTTPException) as exc:
+        await get_current_user(req, creds=None)
+    assert exc.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_get_current_user_dev_mode_is_opt_in(monkeypatch):
+    monkeypatch.delenv("AUTOFIX_API_KEY", raising=False)
+    monkeypatch.setenv("AUTOFIX_DEV_AUTH", "1")
     req = MagicMock(headers={})
     user = await get_current_user(req, creds=None)
     assert user["role"] == "admin"
@@ -103,7 +116,9 @@ async def test_get_current_user_local_mode_defaults():
 
 
 @pytest.mark.asyncio
-async def test_get_current_user_headers_parsed():
+async def test_get_current_user_headers_parsed(monkeypatch):
+    monkeypatch.delenv("AUTOFIX_API_KEY", raising=False)
+    monkeypatch.setenv("AUTOFIX_DEV_AUTH", "1")
     req = MagicMock(
         headers={
             "X-User-Role": "developer",
@@ -120,7 +135,9 @@ async def test_get_current_user_headers_parsed():
 
 
 @pytest.mark.asyncio
-async def test_get_current_user_invalid_role():
+async def test_get_current_user_invalid_role(monkeypatch):
+    monkeypatch.delenv("AUTOFIX_API_KEY", raising=False)
+    monkeypatch.setenv("AUTOFIX_DEV_AUTH", "1")
     req = MagicMock(headers={"X-User-Role": "super-hacker"})
     with pytest.raises(HTTPException) as exc:
         await get_current_user(req, creds=None)

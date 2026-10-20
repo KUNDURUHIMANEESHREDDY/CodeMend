@@ -23,9 +23,12 @@ def parse_pyproject(path: Path) -> dict[str, Any]:
 def parse_package_json(path: Path) -> dict[str, Any]:
     try:
         with path.open("r", encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
     except Exception:
         return {}
+    if not isinstance(data, dict):
+        return {}
+    return data
 
 
 def discover_test_commands(repo_path: Path) -> list[str]:

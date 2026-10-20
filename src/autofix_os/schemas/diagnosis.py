@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from enum import Enum
+from enum import StrEnum
+
 from pydantic import BaseModel, Field
 
 
-class FindingAssessment(str, Enum):
+class FindingAssessment(StrEnum):
     VALID = "valid"
     FALSE_POSITIVE = "false_positive"
     INSUFFICIENT_EVIDENCE = "insufficient_evidence"

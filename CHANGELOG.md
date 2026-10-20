@@ -1,0 +1,545 @@
+# Changelog
+
+All notable changes to AutoFix OS are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- **Baseline-vs-candidate test comparison** (`RepoFixOS.md` section 6.6 step 7
+  and section 9.3). The judging pytest run now happens twice -- against the
+  pristine base tree and against the candidate -- and the verdict is decided from
+  per-test ids, not a single exit code. Only *candidate-introduced* failures
+  reject a patch; pre-existing failures are named in the check output and
+  persisted in `verification_checks.baseline_result`, instead of each of them
+  silently making every repair impossible. An unavailable baseline is
+  `inconclusive`, never `verified`. No retries: a failure is reported once.
+  The comparison keys on the test *file* (not the rootdir module path), a test
+  that is present in the baseline but missing from the candidate is named and
+  fails the gate, a pytest collection error (exit `2`) counts as a pre-existing
+  base failure rather than a candidate regression, the baseline is computed
+  once per base commit, and the report now surfaces the baseline and candidate
+  detail next to the verdict.
+- **Run-level records** (`RepoFixOS.md` section 14.1): `analysis_runs.policy_digest`
+  (SHA-256 of the effective redacted policy, also in every report format), and the
+  `plans`, `approvals` and `commands` tables with a single writer
+  (`persistence/run_records.py`). A replan *appends* a plan version and never
+  edits the failed one; an approval is bound to the digest of the exact patch it
+  covers and a mismatching patch is refused (exit `8`); executed commands are
+  stored as a normalized argv list with a bounded, redacted excerpt. The
+  refusal is now proven end to end (library and console entry point), the SARIF
+  report carries the run's policy digest, and a verified patch that belongs to
+  a different repair attempt is refused instead of applied.
+- **REPLAN is wired into the live flow.** `RunStateTracker` was dead code; the
+  repair flow now drives it (`triage -> plan -> apply_candidate -> verify ->
+  rejected -> replan -> plan`) and resumes at the state the scan already
+  reached rather than replaying stages it never performs. Stages the flow does
+  not implement (`approval_required`, `report`) are absent rather than faked.
+  The scan records the states it really performs (`created`, `precheck`,
+  `discover`, `baseline_scan`) and the repair continues that walk. The whole
+  walk is persisted as an audit event, and `attempt_cap` is a real stopping
+  rule: at the cap the walk ends `rejected` with a named reason and appends no
+  further plan version.
+- **`--no-model` is a real deterministic path.** It now sets `llm.provider =
+  none` and constructs a `NullLLMProvider` that refuses to answer, instead of
+  standing the `FakeLLMProvider` test double in as if it were a model. A finding
+  with no applicable deterministic fixer ends `unresolved` with a named reason
+  and exit code `5`. `FakeLLMProvider` stays importable for tests and is
+  unreachable from the runtime path. The same semantics now hold on the CLI
+  flow: no model call, no fabricated diagnosis (`assessment = "not_run"`,
+  `model_assistance = "disabled"`), the deterministic fixers still run, and no
+  plan row is written because nothing was planned. `llm.provider` now defaults
+  to `none`, so a run without a configured provider never fabricates one, and
+  `[provider] enabled = false` resolves to `none` rather than to a test
+  double.
+- **`repair_executor` uses the sandbox execution seam.** The legacy repair slice
+  ran the repository's test suite as a bare host subprocess; it now resolves the
+  operator's configuration, runs the fail-closed preflight *before* creating a
+  worktree, and executes tests through `sandbox/executor.py` with the same
+  hardened argv as the verification engine.
+- **Audit hash chain.** `audit_events.prev_hash` / `entry_hash` form a
+  tamper-evident chain per repository; `autofix doctor` reports the first broken
+  link. An anchor row (event count + head hash) is written in the same
+  transaction as each event, so a deleted tail or a wiped table is now reported
+  as not-ok instead of as an intact chain. Tamper-*evident*, not signed -- a
+  database writer can recompute the chain and the anchor. That limit is stated
+  in `SECURITY.md`.
+- **`policy.protected_paths` and `policy.allow_binary_changes` are enforced.**
+  Both were parsed and silently ignored. The configured protected list now applies
+  in addition to the built-in core set (configuration can only tighten), and a
+  malformed entry is rejected at load. Binary additions are rejected unless the
+  operator sets `allow_binary_changes` *and* names the extension in the new
+  `policy.allowed_binary_extensions`; the binary decision is made from the
+  changed files' bytes, not from git's textual rendering. The core set is a
+  floor: the test-runner configurations and the pytest-shadowing files can
+  never be modified by a repair patch, whatever the operator sets.
+- **Prompt-injection framing.** Repository and tool content is emitted inside a
+  nonce-delimited untrusted-data block, with trusted policy before it and the
+  task after it, instead of being concatenated into an instruction position.
+- **Remote base revalidation before publication.** Publishing now re-checks the
+  remote base ref with `git ls-remote`; if the base advanced the patch is marked
+  stale and publication is refused (exit `5`). An unverifiable remote refuses
+  too. The remote and push URLs are validated (a URL starting with `-` is
+  refused) and passed after a `--` separator. The revalidation is covered
+  against a local bare remote; no live GitHub account was used.
+- **RepoFixOS command contract** (proposal `RepoFixOS.md` section 5.1):
+  `audit`, `plan`, `fix`, `accept`, `reject`, `history`, `purge`, and the
+  `github audit` / `github fix` / `github pr` trio. The older commands still
+  work and now honour the same global options.
+  See [`docs/cli-reference.md`](docs/cli-reference.md).
+- Operator-facing mode vocabulary `audit | assist | safe-auto | security`
+  and the named audit profiles `minimal | standard | production | security`.
+  The former spellings `report`, `propose` and `autofix` remain accepted.
+- Risk tiers `R0`-`R4` with an explicit unattended-acceptance rule: only
+  `R0` and `R1` may be accepted without a human.
+- Run-level lifecycle state machine
+  (`src/autofix_os/orchestration/run_state_machine.py`) with illegal-transition
+  rejection, and a replan that preserves earlier failures.
+- Global options `--config`, `--provider`, `--model`, `--no-model`,
+  `--offline` and `--yes`; per-command `--profile`, `--max-attempts`,
+  `--time-budget`, `--file-budget`, `--diff-budget`, `--include` and
+  `--exclude`.
+- `repofix` console script (the canonical name; `autofix` still works).
+- Markdown reports (`--format markdown`) and the `latest` run alias for
+  `report`, `diff` and `verify`.
+- `[approval]` configuration section and the `accept` / `github pr --create`
+  approval gates, with exit code `8` when an approval is missing.
+- `OpenCode` CLI provider adapter (`src/autofix_os/llm/opencode.py`):
+  argument-array invocation, prompt redaction, timeout and output caps, and
+  no silent fallback to a mock provider.
+- Configuration sections from the proposal: `[general]`, `[git]`,
+  `[approval]`, `[provider]`, `schema_version`, and the protected/blocked
+  path lists. See [`docs/policy-reference.md`](docs/policy-reference.md) and
+  [`examples/repofix.toml`](examples/repofix.toml).
+
+### Fixed
+
+- **A repository's own conftest could silence the suite.** The judging
+  comparison used the failing set only, so a candidate that made a test vanish
+  (skip, xfail, or a collection drop) read as "newly passing". The comparison
+  now uses the collected test map (id -> outcome): a test the baseline ran that
+  the candidate does not collect, or that the candidate skips where the
+  baseline had it pass or fail, is a named regression that fails the gate.
+- **The provider transport was only exercised with a mock.** A loopback
+  OpenAI-compatible server now proves the real HTTP path: the redacted context
+  and the schema instruction in the request, the response parsed and
+  schema-validated, the typed errors for a malformed body, the consent gate
+  sending no request at all, and no key in the audit metadata.
+- **The publication push was only exercised through the gate methods.** The
+  real publish flow now runs against a local bare remote: the branch really
+  lands with the expected commit, the push is not forced, the default branch is
+  refused, and a moved remote base is refused as stale.
+- **A repair could be graded by the patch under review.** The judging pytest run
+  inherited the repository's own `pytest` module path: a patch that added a
+  root-level `pytest.py` shadowed the real runner, and the fake wrote a passing
+  JUnit report that the verifier read as "all green". The judging argv now runs
+  with `-P` (no implicit cwd on `sys.path`), pins `--rootdir` to the worktree,
+  sets `pythonpath=.` explicitly and drops `PYTHONPATH` from the child
+  environment.
+- **A pre-existing collection error made every repair impossible.** pytest exit
+  code `2` was outside the usable-exit set, so one unimportable module in the
+  base tree made the baseline unreadable (`inconclusive` forever) and a
+  candidate-side collection error was treated as a candidate regression. Exit
+  `2` with a readable report is now a usable baseline and the collection error
+  is attributed to the base, not to the patch.
+- **A test that disappeared from the candidate read as a pass.** The comparison
+  compared failing sets only, so a candidate that made a failing test vanish
+  (skip, xfail or removal) looked "newly passing". Test ids now key on the test
+  file, the executed id sets are compared, and a test present in the baseline
+  but missing from the candidate is named and fails the gate.
+- **The baseline run polluted the tree it graded.** Artifacts the suite wrote
+  (`coverage.xml`, `.hypothesis`) tripped the "unexpected files changed" check
+  and the patch-apply check. The graded worktree is cleaned after the baseline
+  run, a stale baseline worktree is removed before one is created, and the
+  baseline is computed once per base commit per run instead of once per
+  attempt.
+- **The verification report hid the comparison.** `baseline_result` was stored
+  but never surfaced. The attempt payload and the repair result now expose the
+  baseline and candidate detail (sanitized and truncated) next to the verdict.
+- **The no-model path had two meanings.** The CLI flow refused to repair at all
+  under `--no-model` while the legacy executor ran the deterministic fixers.
+  `--no-model` is now one behaviour on both flows: no model call, no fabricated
+  diagnosis, the deterministic fixers run, and a finding no fixer covers ends
+  `unresolved` with the named reason and exit code `5`.
+- **The test double was the runtime default.** `llm.provider` defaulted to
+  `mock`, so a run without a configured provider fabricated a 0.95-confidence
+  diagnosis. The default is now `none` (no model) and the test double is
+  reachable only by asking for it.
+- **A refused sandbox exited `1`.** `SandboxError` carried the internal-error
+  code, leaving the dedicated sandbox code unreachable. It is now exit `9`.
+- **`attempt_cap` never stopped anything.** The attempt number was a literal
+  `1`, so the cap comparison always passed and a rejected attempt could append
+  plan versions without bound. The attempt number now follows the persisted
+  attempts, and at the cap the walk ends `rejected` with a named reason and
+  without a new plan version.
+- **A verified patch from another attempt could be applied.** The approval is
+  bound to a patch digest, but the apply path looked up "the newest verified
+  artifact" and "the newest plan" independently. The patch must belong to the
+  plan's own repair attempt now; a mismatch is refused with exit `8`.
+- **The migration could not be applied to a real database.** The application
+  builds its schema with `ensure_schema`, not alembic, so a database may be
+  partially self-healed; the head revision called `add_column`/`create_table`
+  unguarded and `alembic upgrade head` raised `duplicate column`. Every step is
+  guarded now, the newest revision adds the three foreign keys the ORM
+  declares (with the ORM's `ondelete` actions), and an alembic-built database
+  matches the ORM metadata exactly.
+
+- `RepairService` attempted two transitions the state machine forbids:
+  `patching -> unresolved` (no patch could be generated) and `patching ->
+  rejected` (the diff policy refused the patch). Both crashed the run with a raw
+  `ValueError` instead of returning the non-repair or raising the policy error.
+  Both edges are now legal and commented.
+- `RepairService`'s diff pre-check built a bare `DiffPolicy()`, so the operator's
+  `policy.protected_paths` were ignored on that path; it now builds the policy
+  from the effective configuration.
+- A repair under `--no-model` crashed in the CLI: the flow asked the null
+  provider for a diagnosis and the provider raised. It now stops as an explicit
+  `unresolved` result before any model call, writing no plan row.
+- A repository whose base already has failing tests can now be repaired: the
+  comparison distinguishes its pre-existing failures from ones the candidate
+  introduced, instead of treating every red test as a candidate regression.
+- `git_adapter.get_head_sha` returned `bytes`, which broke JSON
+  serialisation of every run record and made the verification engine compare
+  a bytes SHA against a str base commit -- so every candidate patch was
+  judged stale and the system could never produce a verified repair. Git
+  helpers now always return text.
+- The provider prompt path used a private five-pattern secret list while the
+  artifact path used the canonical fourteen, so seven of nine canary secrets
+  reached the provider in the clear. There is now one shared pattern list and
+  one redaction marker (`[REDACTED]`).
+- The diagnosis engine joined a finding path onto the repository root, so an
+  absolute path or a symlink could copy a host file into the provider prompt.
+  Paths are now validated with `safe_relative_path`.
+- The legacy repair executor ran the repository's pytest without overriding
+  the repository's own pytest configuration, so `addopts = --collect-only`
+  could produce a "verified" repair with no test executed. It now uses the
+  same collection overrides as the verification engine and fails when no test
+  ran.
+- The legacy HTTP API granted the `admin` role to any unauthenticated caller
+  and accepted role names as passwords. It is now closed by default and the
+  development posture requires `AUTOFIX_DEV_AUTH=1`.
+- Unknown configuration keys were silently dropped, so a `protected_paths`
+  entry looked enforced while doing nothing. Unknown keys are now rejected.
+
+### Added
+
+- Terminal-first CLI (`autofix`) with `version`, `init`, `doctor`, `scan`,
+  `run`, `status`, `runs`, `findings`, `repair`, `resume`, `cancel`, `diff`,
+  `verify`, `report`, `apply`, `logs`, `clean`, `export patch`,
+  `backup create`, `backup restore`, `db check`, `github auth status`,
+  `github repos`, `github scan`, `github publish`, `config show`,
+  `config validate`, `policy show` and `policy validate`.
+  See [`docs/cli-reference.md`](docs/cli-reference.md).
+- Global options `--no-color`, `-q/--quiet`, `-v/--verbose`, `--debug`,
+  `--json`.
+- Validated Phase 2 scanner matrix (`phase2.python.v1`): ruff, mypy, bandit,
+  pip-audit, detect-secrets, proved end to end against the real installed
+  binaries by `tests/integration/test_phase2_real_scanners.py`.
+- Seven additional experimental adapters (secrets-regex, Semgrep, Gitleaks,
+  Trivy, Checkov, Pyright, OSV-Scanner) behind the same adapter contract, with
+  aliases and capability-based reporting.
+- Independent `VerificationEngine`
+  (`src/autofix_os/verification/engine.py`): patch integrity (SHA-256), base
+  freshness, patch apply, diff policy, workspace check, syntax, tests,
+  originating-scanner rescan, secret rescan and new high/critical findings.
+  A generated patch is not `verified` until the gate passes.
+- Real `autofix verify` command that re-runs verification from a fresh
+  worktree against the stored patch artifact (exit `5` unless verified).
+- One execution seam for repository-controlled commands
+  (`src/autofix_os/sandbox/executor.py`): `ProcessExecutor` (host, explicit
+  trusted-local opt-in) and `ContainerExecutor` (disposable Docker container).
+  Repository tests, `py_compile` and the patch-generation `ruff` calls run
+  through it; `RepairService` no longer imports `subprocess`.
+- Fail-closed repair sandbox preflight
+  (`src/autofix_os/sandbox/preflight.py`): `docker` is accepted only when the
+  CLI resolves, the daemon answers and the configured image is present;
+  otherwise repair refuses before any side effect and names the missing
+  precondition. `"process"` remains an explicit trusted-local opt-in.
+- Real OpenAI-compatible LLM provider
+  (`src/autofix_os/llm/openai_compat.py`) with consent gate, redacted context,
+  JSON schema validation, typed errors and bounded retries. Provider is built
+  lazily, so a bad `[llm]` section does not block scan-only runs.
+- Real GitHub publication (`github/publish.py`, `github/runner.py`): isolated
+  clone, dedicated `autofix/...` branch, non-force push, draft PR by default,
+  durable + remote idempotency, redacted output, no auto-merge or deploy.
+- Backup and restore (`src/autofix_os/application/backup_service.py`): WAL-safe
+  `VACUUM INTO` snapshot, checksummed manifest, atomic verified restore, and
+  `db check` for integrity/foreign keys/WAL/artifact checksums.
+- `logs --follow` polling of durable audit events; scanner subprocesses now run
+  in a new process group/session and are killed as a tree on timeout.
+- Git worktree isolation for repair attempts; the user's active working tree is
+  never modified by a repair attempt.
+- Diff policy, patch application, checksummed artifacts, audit events and
+  idempotency keys.
+- Documentation set: `README.md`, `docs/supported-matrix.md`,
+  `docs/architecture.md`, `docs/threat-model.md`, `docs/security.md`,
+  `docs/operations.md`, `docs/backup-restore.md`, `docs/cli-reference.md`,
+  `docs/github.md`, `docs/llm.md`, `SECURITY.md`, `CONTRIBUTING.md`, `LICENSE`.
+
+### Security
+
+- **The scanner tools follow the sandbox runtime.** They used to run on the host
+  whatever `sandbox.runtime` said. A context-local seam
+  (`src/autofix_os/sandbox/seam.py`) routes the scanner choke point
+  (`scanners/broker.py::run_command`) through the executor when a sandbox
+  runtime is in force and refuses (exit `9`) instead of falling back to the
+  host. The seam resets on exit, including on an exception, so a scan that
+  follows a repair in the same process is never captured by it. The sandbox
+  image (`docker/sandbox-image/Dockerfile`, `autofix-sandbox:scanner-tools`)
+  carries ruff, mypy, bandit, detect-secrets, pip-audit and pytest, and a tool
+  the image lacks is reported as unavailable, never as clean.
+- **The audit chain is keyed.** `entry_hash` is HMAC-SHA256 under a key that
+  lives outside the database (`<config dir>/audit-chain.key`, or the
+  `AUTOFIX_AUDIT_KEY` override), and the anchor is keyed too, so a writer with
+  database access but no key can forge neither. A missing key is reported as
+  "unverifiable" with a named reason, never as a pass; rotation is "prepend the
+  new key, keep the old one". The chain shows *that* the rows were written by
+  someone who held the key, not *who* wrote them.
+- **Protected paths are now a floor, not a suggestion.** `tests/**`,
+  `conftest.py`, `.github/workflows/**`, the test-runner configurations
+  (`pyproject.toml`, `pytest.ini`, `tox.ini`, `setup.cfg`) and the
+  pytest-shadowing files (`pytest.py`, `pytest/`, `sitecustomize.py`,
+  `usercustomize.py`) can never be modified by a repair patch; only the
+  operator's own `policy.protected_paths` can be relaxed by
+  `policy.forbid_protected_path_edits = false`. Matching is case-folded on both
+  sides (`SECURITY.md` was never matched before), and a malformed configured
+  entry is still rejected at load.
+- **A path the parser could not see was a path the rules could not protect.**
+  `extract_affected_files` only understood a literal `+++ b/`, so git's
+  C-quoted form (`+++ "b/tests/x.py"`) and a tab-separated timestamp hid the
+  new path, and a rename visible only in the `diff --git` header was invisible.
+  One shared parser now handles every shape, and the diff policy and the binary
+  policy both use it.
+- **Binary detection trusted git's rendering.** Git prints a file without a NUL
+  byte as text, so a blob of high bytes behind a `.py` name passed
+  `allow_binary_changes = false`. The changed files' bytes are inspected now
+  (NUL, invalid UTF-8, printable ratio).
+- **Truncating the audit log was invisible.** The chain verified the links it
+  could still see, so deleting the newest events - or every event - reported an
+  intact chain. An anchor row (event count + head hash) is written in the same
+  transaction as each event, and `autofix doctor` reports a mismatch as
+  not-ok. The chain stays tamper-*evident*, not signed.
+- **Publication accepted a hostile remote URL.** The push/remote URL was passed
+  to git without validation. A URL that starts with `-` is refused, and the
+  remote URLs are passed after a `--` separator.
+- **Extended-length paths bypassed the system-path guard.** `\\?\` and `//?/`
+  prefixes are refused by `validate_repo_path`.
+- **The `opencode` provider inherited the operator's environment.** Its child
+  processes run with the positive environment allowlist and a neutral working
+  directory now, so the model CLI cannot read the operator's credentials.
+- **Known limit, unchanged and now stated in the code as well as the docs:** the
+  scanner rescan still runs the operator's own scanner binaries as host
+  subprocesses, because the sandbox image does not carry them and dropping a
+  check silently would be worse. The upgrade path is an image with the tools
+  plus a seam scoped to the verification.
+
+- Repository policy files are now an allowlist, not a denylist, and can only
+  narrow the operator's posture: `policy.allowed_repair_categories` is
+  intersected, `policy.require_regression_test` and
+  `policy.forbid_protected_path_edits` are tighten-only, and every other key -
+  including `scanners.tool_paths`, `policy.mode`, `risk_tier_allowlist`,
+  `failure_severity_threshold` and all `sandbox.*`, `llm.*`, `github.*`,
+  `resources.*`, `logging.*` and `storage.*` settings - is dropped. The
+  caller's dict is no longer mutated. `autofix run --policy PATH` is filtered
+  through the same allowlist.
+- Subprocess children now receive a positive environment allowlist (27 names)
+  plus `NO_PROXY=*` and `NO_COLOR=1` instead of a filtered copy of the parent
+  environment. `PYTHONPATH` is deliberately dropped, and credential carriers
+  (`AWS_PROFILE`, `SSH_AUTH_SOCK`, `GIT_SSH_COMMAND`, `KUBECONFIG`,
+  `DOCKER_CONFIG`) no longer reach scanner or tool children.
+- The config and runtime redactors share one pattern list, extended to cover
+  AWS secret access keys, Google `AIza...` keys, `npm_...` tokens, Azure SAS
+  `sig=`, JWTs, database-URI userinfo, `github_pat_...` and `Bearer` tokens.
+- Container mounts are validated component-wise on the resolved path: `.ssh`,
+  `.aws`, `.azure`, `.kube`, `.gnupg`, `.docker`, any `*.sock`, Windows named
+  pipes and `.config/gcloud` are refused, and caller `env_overrides` are
+  scrubbed like the host environment before being passed with `-e`.
+- A repair patch may no longer *modify* a protected path (tests, CI workflows,
+  `SECURITY.md`, lint/type config, `.autofix.toml`) when
+  `policy.forbid_protected_path_edits` is true; previously only deletion was
+  guarded, so a patch could rewrite the tests that graded it.
+- `autofix apply` refuses unless persisted evidence says verified: the patch
+  artifact and attempt are `verified` and the finding is `repaired`.
+- `validate_repo_path` refuses protected system locations (Windows directory,
+  System32, Program Files, ProgramData, drive roots, `/etc`, `/usr`, `/bin`,
+  `/sbin`, `/lib`, `/boot`, `/dev`, `/sys`, `/proc`, `/root`, `/var`, the user
+  home root and the AutoFix state/config directories) by resolved,
+  component-wise comparison; an ordinary nested checkout is still accepted.
+- **The run lifecycle is a guarded state machine** (`RepoFixOS.md` section 6).
+  Every edge declares the actor roles and operating modes allowed to cross it
+  and the evidence that must be re-verified at the instant of the crossing: the
+  effective policy digest, version and summary, the sandbox probe, and the base
+  commit. A missing or changed value refuses the transition, records a
+  `run_transition_refused` event in the audit chain, and stops the run; an edge
+  without a declared guard is a start-up error, so a new edge cannot be walked
+  without naming who may walk it. The acceptance path (`accept`, `apply`) now
+  crosses the guarded edge before the repository is touched: a policy revoked
+  between the repair and the acceptance, a second operator accepting a patch
+  somebody else approved, and a base commit that moved are all refusals, not
+  branches.
+- **Provider output is validated at the adapter boundary** (`RepoFixOS.md`
+  section 8.1). The completion must be one JSON object that matches the
+  expected model exactly: unknown fields are rejected instead of dropped, a
+  value that only validates after a coercion is a rejection, and a payload that
+  tries to approve or verify its own patch, choose a filesystem root or
+  worktree, change policy or configuration, or run a shell command is rejected
+  wherever it appears. The output is bounded in bytes and tokens before it is
+  parsed, transport failures are retried with backoff, and a health check
+  reports readiness. A contract violation degrades to the deterministic
+  `--no-model` path with the reason reported with the run, never partially.
+- **Scanner plug-ins have a runtime contract** (`RepoFixOS.md` section 9). A
+  plug-in is checked when it is loaded -- a name, a parser contract version, a
+  version (a method, a string or none), an applicability check
+  (`is_applicable()` or `is_available()`), `run()`, and a `ScannerSpec` whose
+  `scanner_id` matches that name -- and a contract-version mismatch is refused
+  with both versions named. Every result is validated again on arrival: a
+  malformed result is an explicit scanner error, never an empty finding list
+  that reads as clean, and one broken plug-in no longer aborts the scan or
+  suppresses another plug-in's findings.
+- **Scanner tools follow the operator's runtime, scoped to the operation.**
+  See *Known gaps and limitations*.
+- **The repair flow crosses the guarded edges too** (`RepoFixOS.md` section 6).
+  `PLAN -> APPLY_CANDIDATE`, `APPLY_CANDIDATE -> VERIFY` and
+  `VERIFY -> ACCEPTED_CANDIDATE` now carry a transition context, so a policy
+  revoked mid-run, a base commit that moved and an unusable sandbox stop the
+  repair with their own exit code and a `run_transition_refused` event in the
+  audit chain -- instead of being discovered later, at the acceptance.
+  `PLAN -> APPLY_CANDIDATE` is the candidate edge (it produces the patch in a
+  disposable worktree and does not touch the operator's branch), so `assist`
+  may cross it; the acceptance edge stays operator-only.
+- **The CLI repair path degrades visibly on a provider contract violation.**
+  It now catches the violation, names the reason and falls back to the
+  deterministic path, exactly like the HTTP repair path; the plan row is still
+  written and the run-state walk still advances.
+- **`repofix doctor` asks the provider for its health.** The adapter's
+  `health_check()` is consulted instead of only the configuration, so a
+  provider that is configured but not usable (a missing CLI, a missing key, no
+  consent) is reported as a warning rather than `ok`.
+- **The legacy secret rescan cannot report a failed scan as a pass.** The
+  adapter is built through the registry, so the plug-in contract applies, and
+  the verdict follows the result status: a scan that did not complete is
+  inconclusive, a failed scan is a failure, and only a completed scan without
+  a secret finding passes. An adapter that raises is a failed check, not a
+  crash.
+- **The acceptance path fails closed without a configuration.** A service
+  built without the effective policy refuses the acceptance with a named
+  error and an audit event, before the repository is touched; there is no
+  adjacency-only acceptance and no silent opt-out.
+
+### Fixed
+
+- Verification integrity: a patch that rewrites the tests that grade it is now
+  rejected; a terminal task state (`cancelled`, `timed_out`) is no longer
+  overwritten by a verification outcome; the origin-scanner rescan requires the
+  rule to be less frequent than the recorded baseline, so moving it to another
+  file is not a fix; and unknown ids in `scanners.enabled` make the
+  new-findings check inconclusive instead of not-applicable.
+- Patch generation is scoped to the finding's own file (`ruff check --fix
+  <file>` / `ruff format <file>`), so a repair cannot reformat unrelated files;
+  `evaluate_diff_policy` receives the worktree and enforces path containment.
+- Windows patch application no longer corrupts line endings: `git apply`
+  receives bytes, the worktree is checked out with
+  `core.autocrlf=false`/`core.eol=lf`, and an existing branch is never
+  overwritten.
+- Worktree creation no longer deletes a branch unconditionally: only an
+  `autofix/*` branch at the same base that is not checked out is reclaimed, and
+  `remove_worktree` refuses directories AutoFix did not create.
+- `doctor`'s Sandbox / Repair Execution row reports PASS (image name in
+  `details`) when the container runtime is usable, ERROR naming the missing
+  precondition when it is not, and WARNING for the explicit `process` runtime.
+
+### Known gaps and limitations
+
+This section is deliberately explicit. Spec section 19 item 5 forbids
+describing a capability as working when it was not run and tested.
+
+- **Container execution is still not exercised against a live daemon on every**
+  **host.** The executor seam and the fail-closed preflight are unit-tested with
+  an injected broker, the docker argv is asserted, and
+  `tests/integration/test_sandbox_container_real.py` builds
+  `autofix-sandbox:scanner-tools` and runs a real suite *when a daemon answers*.
+  Where no daemon answers, that test skips with the reason (it never passes
+  silently), so the container path stays unproven on such a host. `"process"`
+  remains trusted-local execution, not isolation.
+- **The scanner matrix follows the operator's runtime.** The seam that carries
+  the runtime into the scanner broker is context-local: installed for the
+  scanner run, removed again on the way out, so a later scan in the same
+  process is never captured by it (the earlier process-wide seam made a scan
+  that followed a repair silently lose its checks, and was reverted). A runtime
+  that cannot run a tool reports it as a coverage gap rather than a clean
+  result. The default image is now `autofix-sandbox:scanner-tools`
+  (`docker/sandbox-image/Dockerfile`), which carries ruff, mypy, bandit,
+  detect-secrets, pip-audit and pytest; an operator who wants the matrix inside
+  the container builds that image, and a runtime that cannot be honoured at all
+  refuses with exit `9` instead of falling back silently.
+- **Live GitHub publication was still not exercised.** The push is now proven
+  over a real transport against a local bare remote
+  (`tests/integration/test_github_publish_local_push.py`: the branch really
+  lands, the push is not forced, the default branch is refused, a moved base is
+  refused as stale), and only the `gh` CLI boundary is stubbed. The GitHub API,
+  the PR step and the real `gh` behaviour (auth, rate limits, output) remain
+  unproven; no live repository or PR was created.
+- **The real LLM provider is now exercised over real HTTP.** A loopback
+  OpenAI-compatible server proves the transport, the redaction, the schema
+  validation, the typed errors and the consent gate
+  (`tests/integration/test_llm_provider_live_loopback.py`). No live vendor
+  account was used, so vendor-specific behaviour is still unverified and
+  prompt-injection resistance is structural, not empirically tested.
+- **POSIX process-group kill was executed through WSL, not native POSIX CI.**
+  The Windows `taskkill /T /F` branch is tested natively; a WSL-hosted POSIX
+  Python exercises the `killpg` SIGTERM -> SIGKILL escalation. Hosts without
+  WSL skip that test with an explicit reason.
+- **No encryption or signing.** The SQLite database and artifacts may contain
+  source excerpts and patch diffs in plaintext; backups are checksummed but not
+  signed or encrypted.
+- **Retention is global, not per category.** `artifact_retention_days` and
+  `audit_retention_days` exist; scheduled cleanup is not implemented.
+- **Alembic is present but unused by the CLI.** Schema migration is the
+  additive, idempotent `ensure_schema()` pass. The alembic revisions are
+  guarded for that reason, and `alembic upgrade head` over an `ensure_schema`
+  database no longer raises; the alembic-built schema now matches the ORM
+  metadata exactly, but the CLI still does not run migrations for you.
+- **A hostile `conftest.py` can still silence the suite in *both* runs.** The
+  judging comparison now uses the collected test map (id -> passed / failed /
+  error / skipped): a test the baseline ran that the candidate does not
+  collect, or that the candidate skips or xfails where the baseline had it pass
+  or fail, is a named regression that fails the gate, and a test that is new in
+  the candidate is fine. A conftest that silences a test in the base *and* in
+  the candidate is still a repository that proves nothing, and no comparison can
+  detect that.
+- **The audit chain is keyed, so a database writer alone cannot forge it.** The
+  entry hashes and the anchor are HMAC-SHA256 under a key that lives outside
+  the database (`<config dir>/audit-chain.key`, or `AUTOFIX_AUDIT_KEY`); a
+  writer with database access but no key can neither forge a link nor the
+  anchor, and a missing key is reported as "unverifiable" with a named reason
+  rather than as a pass. The limit that remains: a writer on the same OS
+  account who can read the key file can still forge the chain -- the key is a
+  secret, not a signature.
+- **No standalone packaging or SBOM.** Install as a Python package; no signed
+  binary, container image pinning, or SBOM generation.
+- **`config show` human output loses TOML section headers** because Rich
+  interprets `[section]` as markup. Use `--json` for machine-readable output.
+- **Legacy web code remains in the tree and is unsupported.**
+  `src/autofix_os/api/`, `src/autofix_os/dashboard/`,
+  `src/autofix_os/auth/` and `src/autofix_os/main.py` come from an earlier
+  product spec. They are excluded from the mypy gate and are not advertised or
+  documented. They are not part of the terminal-first release.
+
+[Unreleased]: https://example.invalid/autofix-os/compare/v0.1.0...HEAD
+
+## [0.1.0] - 2026-10-18
+
+Initial Phase 0 foundation. Version string reported by
+`autofix version` and declared in `pyproject.toml` is `0.1.0`.
+
+### Added
+
+- Package metadata, `autofix` console entry point, Python 3.11+ requirement.
+- CLI skeleton, error taxonomy, exit-code mapping and the `doctor` command.
+- The documentation set listed above.
+
+This release is **not** production-ready under spec section 17. Treat the
+"Known gaps and limitations" list above as part of the release contract.

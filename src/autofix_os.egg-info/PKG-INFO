@@ -1,11 +1,26 @@
 Metadata-Version: 2.4
 Name: autofix-os
 Version: 0.1.0
-Summary: Autonomous codebase analysis and repair platform (local-first, GitHub-supported).
+Summary: Terminal-first autonomous repository analysis and independently verified code repair.
 Author: AutoFix OS
 License: MIT
+Keywords: security,static-analysis,code-repair,cli,sast,sbom
+Classifier: Development Status :: 3 - Alpha
+Classifier: Environment :: Console
+Classifier: Intended Audience :: Developers
+Classifier: License :: OSI Approved :: MIT License
+Classifier: Operating System :: MacOS
+Classifier: Operating System :: Microsoft :: Windows
+Classifier: Operating System :: POSIX :: Linux
+Classifier: Programming Language :: Python :: 3
+Classifier: Programming Language :: Python :: 3.11
+Classifier: Programming Language :: Python :: 3.12
+Classifier: Topic :: Software Development :: Quality Assurance
+Classifier: Topic :: Security
+Classifier: Typing :: Typed
 Requires-Python: >=3.11
 Description-Content-Type: text/markdown
+License-File: LICENSE
 Requires-Dist: fastapi>=0.110
 Requires-Dist: uvicorn[standard]>=0.27
 Requires-Dist: sqlalchemy>=2.0
@@ -14,68 +29,438 @@ Requires-Dist: pydantic>=2.6
 Requires-Dist: pydantic-settings>=2.2
 Requires-Dist: httpx>=0.27
 Requires-Dist: gitpython>=3.1
+Requires-Dist: typer>=0.12.0
+Requires-Dist: rich>=13.0
+Requires-Dist: platformdirs>=4.0
+Requires-Dist: tomlkit>=0.12
 Provides-Extra: dev
 Requires-Dist: pytest>=8.0; extra == "dev"
 Requires-Dist: pytest-asyncio>=0.23; extra == "dev"
 Requires-Dist: ruff>=0.4; extra == "dev"
 Requires-Dist: mypy>=1.9; extra == "dev"
 Requires-Dist: httpx>=0.27; extra == "dev"
+Provides-Extra: scanners
+Requires-Dist: bandit>=1.7; extra == "scanners"
+Requires-Dist: pip-audit>=2.7; extra == "scanners"
+Requires-Dist: detect-secrets>=1.5; extra == "scanners"
+Provides-Extra: phase2
+Requires-Dist: autofix-os[dev,scanners]; extra == "phase2"
+Dynamic: license-file
 
-# AutoFix OS (Phase 1, 2 & 3 — Repository Foundation, Execution Plane, Auth & Dashboard)
+# AutoFix OS
 
-Autonomous codebase analysis and repair platform. This repository implements:
-- **Phase 1: Repository Foundation**
-- **Phase 2: Container Sandbox Broker + Additional Scanners**
-- **Phase 3: Resource-Level Authorization & Web Dashboard**
-per the project specification in `autofix_os_production_spec.md`.
+**Terminal-first, local-first code analysis and verified repair.**
 
-## Prerequisites
+AutoFix OS is a command-line tool that scans a repository for defects,
+vulnerabilities and secrets, records what it found in a durable local state
+store, and - in repair modes - attempts a bounded, policy-controlled fix inside
+a disposable Git worktree. There is no server and no browser UI: the product is
+the `autofix` command, its output, its exit codes, and the state it keeps.
 
-- Python 3.11+
-- Git
-- (Optional) Docker Desktop for PostgreSQL/Redis and Container Sandbox execution
+This README describes what the code **actually does today**. Where a capability
+is incomplete, it says so next to the feature rather than in a footnote, because
+spec section 19 item 5 forbids claiming that a command, scanner, sandbox, or
+publication step works unless it was run and tested.
+
+> **Project status: Phase 0 (foundation).** The CLI surface, configuration,
+> state store, scanner adapters, Git-worktree repair path and documentation
+> exist. It is **not** production-ready under the specification's section 17
+> definition. Read [Limitations and known gaps](#limitations-and-known-gaps)
+> before using it on anything you care about.
+
+---
+
+## Contents
+
+- [Install](#install)
+- [Prerequisites](#prerequisites)
+- [First run](#first-run)
+- [What a scan does](#what-a-scan-does)
+- [Supported scanners and languages](#supported-scanners-and-languages)
+- [Data sharing and LLM providers](#data-sharing-and-llm-providers)
+- [Security model](#security-model)
+- [Limitations and known gaps](#limitations-and-known-gaps)
+- [Backup and restore](#backup-and-restore)
+- [Troubleshooting](#troubleshooting)
+- [Documentation](#documentation)
+- [Legacy web code (unsupported)](#legacy-web-code-unsupported)
+- [License](#license)
+
+---
 
 ## Install
 
-```powershell
+Requires **Python 3.11 or newer** and **Git**.
+
+```bash
 python -m pip install -e ".[dev]"
 ```
 
-## Run (SQLite default)
+The `[dev]` extra adds the test, lint and type-check tooling. For a runtime-only
+install:
 
-```powershell
-$env:PYTHONPATH = "src"
-uvicorn autofix_os.main:app --reload --host 127.0.0.1 --port 8000
+```bash
+python -m pip install -e .
 ```
 
-Open http://127.0.0.1:8000/dashboard (or http://127.0.0.1:8000/) for the interactive web dashboard, and http://127.0.0.1:8000/docs for API documentation.
+Either installs the `autofix` console script, declared in `pyproject.toml` as:
 
-## Database migrations
-
-```powershell
-$env:PYTHONPATH = "src"
-alembic upgrade head
+```toml
+[project.scripts]
+autofix = "autofix_os.cli.main:main"
 ```
 
-To use PostgreSQL, set `AUTOFIX_DATABASE_URL=postgresql+psycopg2://autofix:autofix@localhost:5432/autofix`
-and start services with `docker compose up -d`.
+Without an install, run the module directly:
 
-## Test
-
-```powershell
+```bash
+# Windows PowerShell
 $env:PYTHONPATH = "src"
-python -m pytest -q
-python -m ruff check src tests
+python -m autofix_os.cli.main --help
+
+# POSIX
+PYTHONPATH=src python -m autofix_os.cli.main --help
 ```
 
-## Scope & Capabilities
+Verify the install:
 
-- **Repository Foundation (Phase 1):** Typed data models (`Repository`, `AnalysisRun`, `Finding`, `RepairAttempt`, `Patch`, `VerificationCheck`, `AuditEvent`), migrations, FastAPI control plane, safe local Git worktree lifecycle.
-- **Container Sandbox Broker (Phase 2):** Disposable Docker container execution (`ContainerSandboxBroker`, `ContainerPolicy`) with CPU, memory, PIDs, and file descriptor limits, network isolation (`none`), non-root execution (`1000:1000`), read-only rootfs, tmpfs scratch spaces, scrubbed environment variables, forbidden mount rejection, and secret redaction.
-- **Scanner Suite (Phase 2):** Pluggable adapters for Ruff, Secrets regex, Bandit, Semgrep, Mypy, Pyright, OSV-Scanner, Gitleaks, Checkov, and Trivy, wired into a centralized scanner registry with finding deduplication and normalization.
-- **Resource-Level Authorization (Phase 3):**
-  - Role-based access control with four permission tiers: `viewer` (read-only), `developer` (scans & repairs), `maintainer` (patch acceptance), and `admin` (repository management).
-  - Multi-tenant organization isolation (`organization_id`) and repository access allowlists (`allowed_repositories`).
-  - Production `AUTOFIX_API_KEY` enforcement preventing unauthorized access.
-  - Granular audit trail tracking repository registration, scan executions, repair tasks, and patch approvals.
-- **Web Dashboard (Phase 3):** Usable, self-contained interactive web interface at `/dashboard` supporting repository registration, scan execution, scanner outcome visibility, finding exploration with full traceability (finding -> evidence -> commit SHA), repair task triggering, diff review, and audit trail inspection.
+```text
+$ autofix version
+AutoFix OS version 0.1.0
+```
+
+---
+
+## Prerequisites
+
+| Component | Required? | Notes |
+|---|---|---|
+| Python 3.11+ | **Required** | `doctor` fails below 3.11 |
+| Git | **Required** | Needed for repos, base SHA capture and repair worktrees |
+| Docker | Optional | The container sandbox exists but is **not wired into the scan/repair path** - Docker being down does not block scanning |
+| GitHub CLI (`gh`) | Optional | Only for `autofix github ...` commands |
+| Scanner binaries | Optional | Any missing scanner is reported as not installed, never as a clean result |
+
+The full, authoritative matrix is in
+[`docs/supported-matrix.md`](docs/supported-matrix.md).
+
+---
+
+## First run
+
+```bash
+# 1. Check prerequisites. Exit 0 when nothing is in error.
+autofix doctor
+
+# 2. Create config, directories and the SQLite schema.
+autofix init
+
+# 3. See where state lives.
+autofix config show --paths
+
+# 4. Report-only scan of the current repository (never modifies files).
+autofix scan .
+
+# 5. Inspect the run.
+autofix runs --limit 10
+autofix status <RUN_ID>
+autofix findings <RUN_ID> --severity high
+
+# 6. Inspect stored audit events for the run.
+autofix logs <RUN_ID>
+```
+
+`scan` prints a run ID and a summary, and exits `3` if a finding met the
+configured severity threshold (default `high`), `4` if a scanner failed or was
+unavailable, and `0` otherwise. Exit `0` does **not** mean the repository is
+clean - it means no *blocking* condition was found among the scanners that
+actually ran.
+
+### Repairing a finding
+
+```bash
+# Target one eligible finding. Runs in an isolated Git worktree; your
+# active working tree is not modified.
+autofix repair <RUN_ID> --finding <FINDING_ID>
+autofix diff <RUN_ID> --finding <FINDING_ID>
+
+# Export the patch, then apply it to a NEW branch.
+autofix export patch <RUN_ID> --output fix.patch
+autofix apply <RUN_ID> --branch autofix/fix-<FINDING_ID>
+```
+
+Repair eligibility is constrained by policy: `allowed_repair_categories`
+defaults to `code_quality`, `lint`, `formatting`, `type_error`, confidence must
+be `high`, and categories such as `auth`, `crypto`, `secrets`, `migration`,
+`ci`, `deploy` and `infra` are treated as high risk and are not auto-repaired.
+
+Every command is documented in [`docs/cli-reference.md`](docs/cli-reference.md),
+including the ones that are not fully implemented.
+
+---
+
+## What a scan does
+
+1. Resolves the target path and reads Git status; captures the exact base commit
+   SHA (all zeros for a non-Git directory in `report` mode).
+2. Creates or reuses the `Repository` row and creates an `AnalysisRun` with
+   status `running`, plus a `scan_started` audit event.
+3. Runs each enabled scanner adapter. Each adapter shells out to its tool and
+   returns a status of `completed`, `not_installed`, `failed` or `timed_out`.
+4. Stores raw scanner output as an artifact with a SHA-256 checksum, and records
+   a `ScannerExecution` row.
+5. Normalizes findings to the common schema and deduplicates by fingerprint.
+6. Computes the exit code from the policy threshold and any scanner failures,
+   records `scan_completed`, and prints a summary.
+
+Findings land in SQLite and are inspectable with `autofix runs`, `status`,
+`findings`, `logs`, `report`, and `diff`.
+
+---
+
+## Supported scanners and languages
+
+Ten adapters are registered. Only Python has multiple dedicated adapters today.
+
+| Adapter | Registry name | Category | Enabled by default |
+|---|---|---|---|
+| Ruff | `ruff` | Lint / static analysis | Yes |
+| Secrets (regex) | `secrets-regex` | Secrets | No |
+| Bandit | `bandit` | Python security | Yes |
+| mypy | `mypy` | Type checking | No |
+| pyright | `pyright` | Type checking | No |
+| Semgrep | `semgrep` | Static analysis | Yes |
+| OSV-Scanner | `osv-scanner` | Dependency vulnerabilities | No* |
+| Gitleaks | `gitleaks` | Secrets | Yes |
+| Checkov | `checkov` | Infrastructure as code | No |
+| Trivy | `trivy` | Dependencies / misconfiguration | No |
+
+\* The default `scanners.enabled` contains the string `osv`, but the OSV
+adapter's registry name is `osv-scanner`, so it is **not** selected by default.
+The same applies to every "No" row unless you add its registry name to
+`scanners.enabled`.
+
+**Adapter logic is unit-tested against a mocked broker, not against real
+installed binaries.** The tests inject canned tool-shaped output to prove the
+parsers work; they do not prove compatibility with a real version of each tool.
+No adapter has been validated end-to-end against real binaries in this
+repository's test suite. `autofix doctor` tells you what is actually installed
+on your machine.
+
+Language *detection* covers Python, JavaScript, TypeScript, Java, Kotlin, Go,
+Rust, C#, Ruby, PHP, C and C++. Language *analysis* depends entirely on which
+adapters are enabled - see
+[`docs/supported-matrix.md`](docs/supported-matrix.md#language-support).
+
+---
+
+## Data sharing and LLM providers
+
+**There is no real LLM provider.** `src/autofix_os/llm/llm.py` contains only:
+
+- `FakeLLMProvider`, with `MockLLMProvider` as an alias, which returns
+  deterministic canned diagnosis and plan objects;
+- `FallbackLLMProvider`, which wraps a list of providers and tries them in
+  order.
+
+No OpenAI, Anthropic, Azure, Ollama or custom HTTP client is implemented. The
+configuration schema accepts `llm.provider = "openai" | "anthropic" |
+"ollama" | "custom"`, and `doctor` reports API-key and consent status for those
+values, but nothing in the runtime contacts an external provider.
+`RepairService` always constructs `MockLLMProvider()`.
+
+Consequently:
+
+- Diagnosis text today is deterministic fake output, not analysis.
+- The data-governance machinery (consent flag, provider allowlist, excluded
+  paths, prompt-context secret redaction, token/cost/time budgets, schema
+  validation of model output) exists and is unit-tested, but it is exercised
+  only against the fake provider.
+- **No repository content is sent anywhere by AutoFix OS today.**
+
+When a real provider is added, the intended contract is spec section 10:
+explicit operator consent before first use, context minimisation, secret
+redaction, and typed validation of every model response.
+
+---
+
+## Security model
+
+What is implemented and tested:
+
+- **Secret redaction** of config output and logs
+  (`src/autofix_os/config/redaction.py`, `src/autofix_os/security/redaction.py`).
+- **Terminal-escape sanitisation** - ANSI sequences and control characters are
+  stripped from untrusted text before rendering
+  (`src/autofix_os/telemetry/logging.py`).
+- **Path containment** - absolute paths and `..` traversal are rejected; patch
+  tools cannot escape the isolated worktree
+  (`src/autofix_os/security/path_safety.py`).
+- **Subprocess hygiene** - argument arrays (no shell), a scrubbed child
+  environment, timeouts and bounded output
+  (`src/autofix_os/scanners/broker.py`).
+- **Working-tree safety** - repairs run in a disposable Git worktree that is
+  removed afterwards; `apply` targets a new branch and refuses to overwrite an
+  existing one.
+- **Repository policy files cannot escalate privileges** - credential, sandbox
+  and storage keys are stripped before a repo policy is merged.
+
+Read the full detail and the gaps in [`docs/security.md`](docs/security.md) and
+[`docs/threat-model.md`](docs/threat-model.md). Report vulnerabilities per
+[`SECURITY.md`](SECURITY.md).
+
+---
+
+## Limitations and known gaps
+
+This is the honest capability statement. Each item was verified against the
+code.
+
+1. **No real LLM provider.** Only `FakeLLMProvider`/`MockLLMProvider` and the
+   `FallbackLLMProvider` wrapper exist. Diagnosis is deterministic canned output.
+2. **The container sandbox is not in the execution path.**
+   `ContainerSandboxBroker` (`src/autofix_os/sandbox/container_broker.py`)
+   implements Docker isolation with network `none`, non-root user, read-only
+   root, tmpfs scratch, `--cap-drop ALL`, `no-new-privileges` and
+   forbidden-mount rejection - but it is not called by `ScanService` or
+   `RepairService`. Scanners and repair-side commands run as plain host
+   subprocesses. **Scanning and repair are not sandboxed.**
+3. **`github publish` does not publish.** It runs gate checks and builds a PR
+   title/body, then returns `{"status": "published", ...}`. It never pushes a
+   branch and never calls `gh pr create`. No pull request is created.
+4. **`autofix verify` is not a verification gate.** It only checks that a patch
+   diff string exists for the run and prints `[PASS]`. The real (partial)
+   verification happens inside `repair`.
+5. **`autofix logs --follow` does not stream.** The flag is accepted and
+   ignored; logs are printed once from stored audit events.
+6. **Scanner adapters are unit-tested against a mocked broker**, never
+   validated end-to-end against real binaries in this repository's suite.
+7. **Default scanner selection is narrower than it appears.** `osv` in
+   `scanners.enabled` matches no adapter (the registered name is
+   `osv-scanner`), and `secrets-regex`, `mypy`, `pyright`, `checkov` and
+   `trivy` are off by default.
+8. **`autofix run --policy` is accepted but ignored**; policy comes from normal
+   configuration precedence.
+9. **`config show` / `policy show` human output loses `[section]` headers**
+   because Rich treats them as markup. Use `--json` for full structure.
+10. **No automated backup, restore, or `db check` command exists** (spec
+    section 8.3 asks for them). See
+    [`docs/backup-restore.md`](docs/backup-restore.md).
+11. **Local state is not encrypted.** The SQLite database and artifact files can
+    contain source excerpts and patch diffs.
+12. **No standalone binary packaging.** Install as a Python package; spec
+    section 14.1 forbids claiming standalone packaging until it is tested per OS.
+13. **Process-group termination is not implemented.** Timeouts kill the direct
+    child; there is no verification that descendants stopped (spec section 7.3).
+
+Also true, and easy to misread: exit code `0` from a scan means "no
+policy-defined blocking condition among the scanners that ran". It is not a
+statement that the repository is secure or bug-free.
+
+---
+
+## Backup and restore
+
+State lives outside the repository, in a `platformdirs`-resolved data directory:
+
+```bash
+autofix config show --paths
+```
+
+The SQLite database runs in **WAL mode**, so `autofix.db`, `autofix.db-wal` and
+`autofix.db-shm` belong together. Do not back up `autofix.db` alone while the
+WAL file exists. Use `VACUUM INTO` or `.backup` for a consistent snapshot, and
+copy the `artifacts/` directory alongside it.
+
+There is **no `autofix backup` or `autofix restore` command**. Full procedures,
+per-platform paths, and the restore checklist are in
+[`docs/backup-restore.md`](docs/backup-restore.md).
+
+---
+
+## Troubleshooting
+
+**A `RuntimeWarning` about `autofix_os.cli.main` appears when using
+`python -m autofix_os.cli.main`.** Harmless `runpy` warning; the command runs.
+Prefer the installed `autofix` entry point.
+
+**`doctor` warns that Docker is not responding.** Expected when Docker Desktop
+is stopped. Docker is not used by the scan/repair path today, so scanning still
+works.
+
+**`doctor` warns that a scanner is not found.** That adapter reports
+`not_installed` and the scan does not treat it as clean. Install the tool or
+remove its name from `scanners.enabled`.
+
+**Scan exits `3` unexpectedly.** A finding met
+`policy.failure_severity_threshold` (default `high`). Inspect with
+`autofix findings <RUN_ID>` or raise the threshold in `config.toml`.
+
+**Scan exits `4`.** At least one scanner failed, timed out or was unavailable.
+Read the printed errors and the run's `error_summary`. A missing scanner is not
+a clean scan.
+
+**`github publish` reports success but no PR appears.** Correct - publication is
+not implemented. See gap 3 above.
+
+**`autofix logs <RUN_ID> --follow` returns immediately.** `--follow` is
+ignored; there is no streaming. See gap 5.
+
+**Worktree/artifact directories grow.** Worktrees are removed after each repair
+attempt. `autofix clean` (dry-run by default) removes leftovers and expired
+artifacts; add `--no-dry-run` to actually delete.
+
+More operational detail, including the configuration precedence order and the
+full exit-code table, is in [`docs/operations.md`](docs/operations.md).
+
+---
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [`docs/supported-matrix.md`](docs/supported-matrix.md) | Exactly what is supported: platforms, Python, scanners, languages, repair |
+| [`docs/architecture.md`](docs/architecture.md) | Module map, scan/repair flows, and the three architectural truths |
+| [`docs/cli-reference.md`](docs/cli-reference.md) | Every command that exists, its options and its implementation status |
+| [`docs/operations.md`](docs/operations.md) | Install, doctor, init, config precedence, exit codes, troubleshooting |
+| [`docs/security.md`](docs/security.md) | Redaction, sanitisation, path safety, credentials, subprocess safety |
+| [`docs/threat-model.md`](docs/threat-model.md) | Assets, trust boundaries, threats, and per-threat control status |
+| [`docs/backup-restore.md`](docs/backup-restore.md) | State locations, backup, restore, retention |
+| [`SECURITY.md`](SECURITY.md) | How to report a vulnerability and what is in scope |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Dev setup, the gate commands, PR expectations |
+| [`CHANGELOG.md`](CHANGELOG.md) | Release history and the known-gaps list |
+
+The authoritative specification for this product is
+`autofix_os_terminal_production_spec.md` in the repository root. Where code and
+spec disagree, the code is described here as it is, and the disagreement is
+recorded as a gap.
+
+---
+
+## Legacy web code (unsupported)
+
+An earlier product specification produced a FastAPI web API, an HTML dashboard,
+and role-based authorization. That code is still in the tree:
+
+- `src/autofix_os/api/`
+- `src/autofix_os/dashboard/`
+- `src/autofix_os/auth/`
+- `src/autofix_os/main.py` (the FastAPI application object)
+
+The authoritative terminal-first specification says, in section 19 item 2, to
+build the CLI-first product and **not** to add a web dashboard or require an HTTP
+API for the initial release (also section 3.2). Accordingly:
+
+- the web code is **not** part of the supported product and is not documented
+  here;
+- it is excluded from the mypy gate in `pyproject.toml`;
+- it is **not** a supported entry point, and no security guarantee is made for
+  it.
+
+It has not been deleted, because its removal is a separate decision. Do not
+build new work on it, and do not treat its presence as a supported feature.
+
+---
+
+## License
+
+MIT. See [`LICENSE`](LICENSE).

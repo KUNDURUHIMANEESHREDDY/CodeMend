@@ -4,9 +4,22 @@ from __future__ import annotations
 
 import subprocess
 
+import pytest
 from fastapi.testclient import TestClient
 
 from autofix_os.main import app
+
+
+@pytest.fixture(autouse=True)
+def _dev_auth(monkeypatch):
+    """The legacy HTTP API is closed by default; these tests opt in explicitly.
+
+    The trusted-local ``process`` runtime is declared here too: the repair
+    executor refuses to run a repository test suite on the host unless the
+    operator asked for it, and this test exercises that path deliberately.
+    """
+    monkeypatch.setenv("AUTOFIX_DEV_AUTH", "1")
+    monkeypatch.setenv("AUTOFIX_SANDBOX_RUNTIME", "process")
 
 
 def _git(repo, *args):

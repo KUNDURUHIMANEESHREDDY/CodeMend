@@ -7,6 +7,7 @@ import os
 import uuid
 from datetime import UTC
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
@@ -14,6 +15,9 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from autofix_os.audit.audit import record_event
+from autofix_os.config.loader import load_config
+from autofix_os.config.schema import AutoFixConfig
+from autofix_os.policy.policy import policy_digest
 from autofix_os.auth.auth import (
     can_access_repository,
     check_repository_access,
@@ -48,7 +52,7 @@ from autofix_os.security.path_safety import validate_repo_path
 
 router = APIRouter()
 
-def _parse_json(v):
+def _parse_json(v: Any) -> Any:
     if v is None:
         return None
     if isinstance(v, (dict, list)):
@@ -81,8 +85,8 @@ class RepositoryResponse(BaseModel):
 def register_local_repo(
     req: RegisterLocalRepoRequest,
     db: Session = Depends(get_session),
-    user: dict = Depends(require_role("admin")),
-):
+    user: dict[str, Any] = Depends(require_role("admin")),
+) -> RepositoryResponse:
     roots = [Path(r) for r in (req.allowed_roots or [])]
     try:
         resolved = validate_repo_path(req.path, roots)
@@ -126,8 +130,8 @@ def register_local_repo(
 @router.get("/repositories", response_model=list[RepositoryResponse])
 def list_repositories(
     db: Session = Depends(get_session),
-    user: dict = Depends(require_role("viewer")),
-):
+    user: dict[str, Any] = Depends(require_role("viewer")),
+) -> list[RepositoryResponse]:
     all_repos = db.query(Repository).all()
     repos = [r for r in all_repos if can_access_repository(r, user)]
     return [
@@ -148,8 +152,8 @@ def list_repositories(
 def get_repository(
     repository_id: str,
     db: Session = Depends(get_session),
-    user: dict = Depends(require_role("viewer")),
-):
+    user: dict[str, Any] = Depends(require_role("viewer")),
+) -> RepositoryResponse:
     repo = db.query(Repository).filter(Repository.id == repository_id).first()
     if repo is None:
         raise HTTPException(status_code=404, detail="repository not found")
@@ -169,8 +173,8 @@ def get_repository(
 def repository_discovery(
     repository_id: str,
     db: Session = Depends(get_session),
-    user: dict = Depends(require_role("viewer")),
-):
+    user: dict[str, Any] = Depends(require_role("viewer")),
+) -> dict[str, Any]:
     repo = db.query(Repository).filter(Repository.id == repository_id).first()
     if repo is None:
         raise HTTPException(status_code=404, detail="repository not found")
@@ -197,6 +201,20 @@ class ScanResponse(BaseModel):
     repository_id: str
     base_commit_sha: str
     status: str
+    #: SHA-256 of the effective policy the run was created under (spec 14.1).
+    policy_digest: str | None = None
+
+
+#: The API has no per-run config object: a scan runs with the deployment's
+#: effective configuration, so the digest is taken over that. A broken global
+#: config file must not break scanning, so it falls back to the defaults the
+#: scanner loop below would have used anyway.
+def _effective_policy_digest() -> str:
+    try:
+        config, _ = load_config()
+    except Exception:  # noqa: BLE001 - an invalid config must not block a scan
+        config = AutoFixConfig()
+    return policy_digest(config)
 
 
 @router.post("/repositories/{repository_id}/scans", response_model=ScanResponse)
@@ -204,8 +222,8 @@ def start_scan(
     repository_id: str,
     req: ScanRequest | None = None,
     db: Session = Depends(get_session),
-    user: dict = Depends(require_role("developer")),
-):
+    user: dict[str, Any] = Depends(require_role("developer")),
+) -> ScanResponse:
     repo = db.query(Repository).filter(Repository.id == repository_id).first()
     if repo is None:
         raise HTTPException(status_code=404, detail="repository not found")
@@ -224,9 +242,9 @@ def start_scan(
         if existing and existing.result_ref:
             run = db.query(AnalysisRun).filter(AnalysisRun.id == existing.result_ref).first()
             if run:
-                return ScanResponse(id=run.id, repository_id=repo.id, base_commit_sha=run.base_commit_sha, status=run.status)
+                return ScanResponse(id=run.id, repository_id=repo.id, base_commit_sha=run.base_commit_sha, status=run.status, policy_digest=run.policy_digest)
 
-    run = AnalysisRun(repository_id=repo.id, base_commit_sha=sha, status="running", run_type="scan")
+    run = AnalysisRun(repository_id=repo.id, base_commit_sha=sha, status="running", run_type="scan", policy_digest=_effective_policy_digest())
     db.add(run)
     db.commit()
     db.refresh(run)
@@ -319,29 +337,29 @@ def start_scan(
     )
     db.commit()
 
-    return ScanResponse(id=run.id, repository_id=repo.id, base_commit_sha=run.base_commit_sha, status=run.status)
+    return ScanResponse(id=run.id, repository_id=repo.id, base_commit_sha=run.base_commit_sha, status=run.status, policy_digest=run.policy_digest)
 
 
 @router.get("/scans/{scan_id}", response_model=ScanResponse)
 def get_scan(
     scan_id: str,
     db: Session = Depends(get_session),
-    user: dict = Depends(require_role("viewer")),
-):
+    user: dict[str, Any] = Depends(require_role("viewer")),
+) -> ScanResponse:
     run = db.query(AnalysisRun).filter(AnalysisRun.id == scan_id).first()
     if run is None:
         raise HTTPException(status_code=404, detail="scan not found")
     if run.repository:
         check_repository_access(run.repository, user)
-    return ScanResponse(id=run.id, repository_id=run.repository_id, base_commit_sha=run.base_commit_sha, status=run.status)
+    return ScanResponse(id=run.id, repository_id=run.repository_id, base_commit_sha=run.base_commit_sha, status=run.status, policy_digest=run.policy_digest)
 
 
 @router.get("/scans/{scan_id}/scanner-executions")
 def list_scanner_executions(
     scan_id: str,
     db: Session = Depends(get_session),
-    user: dict = Depends(require_role("viewer")),
-):
+    user: dict[str, Any] = Depends(require_role("viewer")),
+) -> list[dict[str, Any]]:
     run = db.query(AnalysisRun).filter(AnalysisRun.id == scan_id).first()
     if run and run.repository:
         check_repository_access(run.repository, user)
@@ -359,8 +377,8 @@ def list_findings(
     limit: int = 100,
     offset: int = 0,
     db: Session = Depends(get_session),
-    user: dict = Depends(require_role("viewer")),
-):
+    user: dict[str, Any] = Depends(require_role("viewer")),
+) -> list[dict[str, Any]]:
     repo = db.query(Repository).filter(Repository.id == repository_id).first()
     if repo is None:
         raise HTTPException(status_code=404, detail="repository not found")
@@ -401,8 +419,8 @@ def list_findings(
 def get_finding(
     finding_id: str,
     db: Session = Depends(get_session),
-    user: dict = Depends(require_role("viewer")),
-):
+    user: dict[str, Any] = Depends(require_role("viewer")),
+) -> dict[str, Any]:
     f = db.query(FindingORM).filter(FindingORM.id == finding_id).first()
     if f is None:
         raise HTTPException(status_code=404, detail="finding not found")
@@ -425,8 +443,8 @@ def create_repair_task(
     finding_id: str,
     req: RepairTaskRequest | None = None,
     db: Session = Depends(get_session),
-    user: dict = Depends(require_role("developer")),
-):
+    user: dict[str, Any] = Depends(require_role("developer")),
+) -> dict[str, Any]:
     finding = db.query(FindingORM).filter(FindingORM.id == finding_id).first()
     if finding is None:
         raise HTTPException(status_code=404, detail="finding not found")
@@ -472,8 +490,8 @@ def create_repair_task(
 def get_repair_task(
     task_id: str,
     db: Session = Depends(get_session),
-    user: dict = Depends(require_role("viewer")),
-):
+    user: dict[str, Any] = Depends(require_role("viewer")),
+) -> dict[str, Any]:
     task = db.query(RepairTask).filter(RepairTask.id == task_id).first()
     if task is None:
         raise HTTPException(status_code=404, detail="repair task not found")
@@ -483,10 +501,10 @@ def get_repair_task(
 @router.post("/repair-tasks/{task_id}/execute")
 def execute_repair_task(
     task_id: str,
-    req: ExecuteRepairRequest = None,
+    req: ExecuteRepairRequest | None = None,
     db: Session = Depends(get_session),
-    user: dict = Depends(require_role("developer")),
-):
+    user: dict[str, Any] = Depends(require_role("developer")),
+) -> dict[str, Any]:
     task = db.query(RepairTask).filter(RepairTask.id == task_id).first()
     if task is None:
         raise HTTPException(status_code=404, detail="repair task not found")
@@ -518,8 +536,8 @@ def execute_repair_task(
 def list_attempts(
     task_id: str,
     db: Session = Depends(get_session),
-    user: dict = Depends(require_role("viewer")),
-):
+    user: dict[str, Any] = Depends(require_role("viewer")),
+) -> list[dict[str, Any]]:
     attempts = db.query(RepairAttempt).filter(RepairAttempt.repair_task_id == task_id).all()
     return [{"id": a.id, "attempt_number": a.attempt_number, "status": a.status, "started_at": str(a.started_at), "finished_at": str(a.finished_at) if a.finished_at else None, "result_summary": a.result_summary} for a in attempts]
 
@@ -528,8 +546,8 @@ def list_attempts(
 def get_diff(
     attempt_id: str,
     db: Session = Depends(get_session),
-    user: dict = Depends(require_role("viewer")),
-):
+    user: dict[str, Any] = Depends(require_role("viewer")),
+) -> dict[str, Any]:
     pa = db.query(PatchArtifact).filter(PatchArtifact.repair_attempt_id == attempt_id).first()
     diff_text = ""
     if pa and pa.diff_ref:
@@ -544,8 +562,8 @@ def get_diff(
 def get_verification(
     attempt_id: str,
     db: Session = Depends(get_session),
-    user: dict = Depends(require_role("viewer")),
-):
+    user: dict[str, Any] = Depends(require_role("viewer")),
+) -> list[dict[str, Any]]:
     checks = db.query(VerificationCheck).filter(VerificationCheck.repair_attempt_id == attempt_id).all()
     return [{"id": c.id, "check_type": c.check_type, "command": c.command_or_rule, "status": c.status, "exit_code": c.exit_code, "duration": c.duration_seconds, "required": True} for c in checks]
 
@@ -554,8 +572,8 @@ def get_verification(
 def discard_attempt(
     attempt_id: str,
     db: Session = Depends(get_session),
-    user: dict = Depends(require_role("developer")),
-):
+    user: dict[str, Any] = Depends(require_role("developer")),
+) -> dict[str, Any]:
     attempt = db.query(RepairAttempt).filter(RepairAttempt.id == attempt_id).first()
     if attempt is None:
         raise HTTPException(status_code=404, detail="attempt not found")
@@ -579,8 +597,8 @@ def discard_attempt(
 def accept_attempt(
     attempt_id: str,
     db: Session = Depends(get_session),
-    user: dict = Depends(require_role("maintainer")),
-):
+    user: dict[str, Any] = Depends(require_role("maintainer")),
+) -> dict[str, Any]:
     attempt = db.query(RepairAttempt).filter(RepairAttempt.id == attempt_id).first()
     if attempt is None:
         raise HTTPException(status_code=404, detail="attempt not found")
@@ -604,8 +622,8 @@ def accept_attempt(
 def list_repository_audit_events(
     repository_id: str,
     db: Session = Depends(get_session),
-    user: dict = Depends(require_role("viewer")),
-):
+    user: dict[str, Any] = Depends(require_role("viewer")),
+) -> list[dict[str, Any]]:
     repo = db.query(Repository).filter(Repository.id == repository_id).first()
     if repo is None:
         raise HTTPException(status_code=404, detail="repository not found")
@@ -632,7 +650,7 @@ def list_repository_audit_events(
 
 
 @router.post("/github/webhook")
-async def github_webhook(request: Request, db: Session = Depends(get_session)):
+async def github_webhook(request: Request, db: Session = Depends(get_session)) -> dict[str, Any]:
     secret = os.getenv("AUTOFIX_GITHUB_WEBHOOK_SECRET", "")
     body = await request.body()
     sig = request.headers.get("X-Hub-Signature-256", "")
@@ -652,12 +670,12 @@ async def github_webhook(request: Request, db: Session = Depends(get_session)):
 
 
 @router.get("/health/live")
-def live():
+def live() -> dict[str, Any]:
     return {"status": "ok"}
 
 
 @router.get("/health/ready")
-def ready(db: Session = Depends(get_session)):
+def ready(db: Session = Depends(get_session)) -> dict[str, Any]:
     try:
         db.execute(text("SELECT 1"))
         return {"status": "ready"}

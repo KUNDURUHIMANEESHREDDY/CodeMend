@@ -1,0 +1,195 @@
+"""Sandbox execution seam.
+
+Every command that runs repository-controlled content — the repository's test
+suite, a compiler over repository source, the formatter used to generate a
+patch — goes through one of these executors. There is deliberately no bare ``subprocess`` call on the repair or
+verification path, so the operator's ``sandbox.runtime`` decision and the
+actual behaviour cannot diverge.
+
+The scanner tools follow the same decision through a context-local seam
+(:mod:`autofix_os.sandbox.seam`): the sandbox image
+(``docker/sandbox-image/Dockerfile``, image ``autofix-sandbox:scanner-tools``)
+carries the scanner tools, so a scanner run inside the container is a real run
+of the operator's tools. A tool the image does not carry is reported as
+unavailable, never as a clean result.
+    The documented trusted-local opt-in: the command runs on the host. It is
+    not a hostile-code boundary and is reported as such.
+``docker``
+    The same command runs inside a disposable container built by
+    :class:`~autofix_os.sandbox.container_broker.ContainerSandboxBroker`
+    (no network, non-root, dropped capabilities, resource limits).
+"""
+
+from __future__ import annotations
+
+import sys
+import time
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, Protocol
+
+from autofix_os.config.schema import AutoFixConfig
+from autofix_os.sandbox.container_broker import ContainerPolicy, ContainerSandboxBroker
+from autofix_os.sandbox.preflight import ContainerProbe, probe_container_sandbox
+from autofix_os.scanners.broker import ExecutionResult, run_command
+
+
+class SandboxExecutor(Protocol):
+    """Runs one command under a declared isolation guarantee."""
+
+    runtime: str
+
+    def run(
+        self,
+        command: Sequence[str],
+        cwd: Path,
+        timeout: int,
+        *,
+        writable: bool = False,
+    ) -> ExecutionResult: ...
+
+    def python_command(self, *args: str) -> list[str]:
+        """Interpreter prefix for this runtime (host path vs container ``python``)."""
+        ...
+
+
+class ProcessExecutor:
+    """Host execution. Trusted-local only; explicitly not isolation."""
+
+    runtime = "process"
+
+    def run(
+        self,
+        command: Sequence[str],
+        cwd: Path,
+        timeout: int,
+        *,
+        writable: bool = False,
+    ) -> ExecutionResult:
+        # ``writable`` is a container mount concept; the host path is already
+        # writable, so it is accepted and ignored to keep one call signature.
+        return run_command(list(command), cwd=Path(cwd), timeout=timeout)
+
+    def python_command(self, *args: str) -> list[str]:
+        return [sys.executable, *args]
+
+
+class ContainerExecutor:
+    """Container execution through the disposable container broker."""
+
+    runtime = "docker"
+
+    def __init__(self, broker: ContainerSandboxBroker) -> None:
+        self._broker = broker
+
+    def run(
+        self,
+        command: Sequence[str],
+        cwd: Path,
+        timeout: int,
+        *,
+        writable: bool = False,
+    ) -> ExecutionResult:
+        return self._broker.run_command(
+            list(command),
+            cwd=Path(cwd),
+            timeout=timeout,
+            writable=writable,
+        )
+
+    def python_command(self, *args: str) -> list[str]:
+        # The image provides the interpreter; the host's sys.executable path
+        # does not exist inside the container.
+        return ["python", *args]
+
+
+class ExecutorScannerBroker:
+    """Adapts a :class:`SandboxExecutor` to the scanner seam contract.
+
+    The seam module cannot import this one (that would be a cycle), so the
+    adapter lives here and implements the seam's ``run_command`` shape.
+    """
+
+    def __init__(self, executor: SandboxExecutor) -> None:
+        self._executor = executor
+
+    def run_command(
+        self,
+        command: list[str],
+        cwd: Path,
+        timeout: int = 300,
+        **kwargs: Any,
+    ) -> ExecutionResult:
+        """Run *command* under the executor's isolation guarantee.
+
+        The host-only knobs (environment overrides, output cap) belong to the
+        host runner; the container applies its own environment policy and
+        output cap, so they are not forwarded.
+        """
+        return self._executor.run(list(command), Path(cwd), timeout)
+
+
+def container_policy(config: AutoFixConfig) -> ContainerPolicy:
+    """Translate the operator's ``[sandbox]`` settings into a container policy."""
+    return ContainerPolicy(
+        network_mode="none" if config.sandbox.deny_network else "bridge",
+        read_only_root=bool(config.sandbox.read_only_root),
+        cap_drop=list(config.sandbox.drop_capabilities) or ["ALL"],
+    )
+
+
+def build_executor(config: AutoFixConfig) -> SandboxExecutor:
+    """Build the executor for the configured runtime.
+
+    Callers must run :func:`~autofix_os.sandbox.preflight.require_repair_sandbox`
+    first: it is the fail-closed precondition check (Docker reachable, image
+    present) that this factory relies on.
+    """
+    if str(config.sandbox.runtime) == ProcessExecutor.runtime:
+        return ProcessExecutor()
+    return ContainerExecutor(
+        ContainerSandboxBroker(
+            image=config.sandbox.docker_image, policy=container_policy(config)
+        )
+    )
+
+
+def scanner_executor_for(config: AutoFixConfig) -> tuple[SandboxExecutor | None, str | None]:
+    """The executor the scanner tools must run under, and why there is none.
+
+    The trusted-local runtime has no executor: the host path *is* its
+    documented behaviour, so ``(None, None)`` is returned. A container
+    runtime is used when it can be honoured; when it cannot, the reason is
+    returned so the caller can say so instead of pretending the tools ran
+    under the isolation the operator asked for.
+
+    The probe result is cached for a minute: asking the container runtime
+    costs a ``docker info`` round trip, and a scan must not pay it on every
+    run. A runtime that starts while the cache is warm is picked up when the
+    entry expires.
+    """
+    if str(config.sandbox.runtime) == ProcessExecutor.runtime:
+        return None, None
+    probe = _cached_probe(config)
+    if not probe.available:
+        return None, probe.detail
+    return build_executor(config), None
+
+
+#: How long a container probe stays valid.
+_PROBE_TTL_SECONDS = 60.0
+
+#: Cached probes, keyed by (runtime, image).
+_probe_cache: dict[tuple[str, str], tuple[float, ContainerProbe]] = {}
+
+
+def _cached_probe(config: AutoFixConfig) -> ContainerProbe:
+    """The container probe for *config*, cached for a short while."""
+    key = (str(config.sandbox.runtime), str(config.sandbox.docker_image))
+    now = time.monotonic()
+    cached = _probe_cache.get(key)
+    if cached is not None and now - cached[0] < _PROBE_TTL_SECONDS:
+        return cached[1]
+    probe = probe_container_sandbox(config)
+    _probe_cache[key] = (now, probe)
+    return probe
