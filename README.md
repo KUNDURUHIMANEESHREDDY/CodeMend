@@ -474,10 +474,14 @@ code and tests.
    through `ContainerExecutor`; and the docker argv (network, user, limits,
    mounts, env) is asserted. The image that carries the tools is built from
    `docker/sandbox-image/Dockerfile` (`autofix-sandbox:scanner-tools`), and a tool
-   the image lacks is reported as unavailable, never as clean. No daemon was
-   running in this environment, so the real-container test skipped with that
-   reason instead of passing silently. `runtime = "process"` remains a
-   trusted-local opt-in and is **not** a hostile-code boundary.
+   the image lacks is reported as unavailable, never as clean.
+   The path is provable on demand: `autofix sandbox build` builds the image and
+   `autofix sandbox prove --repo PATH` runs a repository's own suite inside the
+   container through the same preflight and executor the repair uses (exit `0`
+   only when it really ran there). No daemon was running in this environment, so
+   the real-container tests skipped with that reason instead of passing silently.
+   `runtime = "process"` remains a trusted-local opt-in and is **not** a
+   hostile-code boundary.
 2. **No live github.com publication was tested.** The push is a real push to a
    local bare remote -- the branch really lands, the push is not forced, the
    default branch is refused and a moved base is refused as stale. Only the `gh`

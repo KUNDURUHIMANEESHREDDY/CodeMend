@@ -164,6 +164,14 @@ def prove_sandbox(
     not a tooling error.
     """
     target = validated_repo(repo)
+    if str(config.sandbox.runtime) == "process":
+        # The proof is about the *container* path. Host execution is not a
+        # proof of it, and reporting one as the other would be a lie.
+        raise SandboxError(
+            "The sandbox proof runs the container path, but sandbox.runtime is "
+            "'process' (trusted-local host execution). Set sandbox.runtime = 'docker' "
+            "to prove the container path."
+        )
     directories = test_directories(target)
     if not directories:
         raise RepositoryError(

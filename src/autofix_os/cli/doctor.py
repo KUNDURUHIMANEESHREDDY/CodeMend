@@ -172,13 +172,21 @@ def check_sandbox_image(config: AutoFixConfig) -> DiagnosticResult:
                 else "The configured runtime is 'process', so the image is not required "
                 "for the current configuration."
             ),
-            remediation=f"Build it with: docker build -t {image} docker/sandbox-image",
+            remediation=(
+                f"Build it with: autofix sandbox build (or: docker build -t {image} "
+                "docker/sandbox-image), then prove the path with: autofix sandbox "
+                "prove --repo <path>"
+            ),
         )
     return DiagnosticResult(
         category="Sandbox",
         name="Sandbox Image",
         status="ok",
         message=f"The configured sandbox image '{image}' is present.",
+        details=(
+            "The image is present; the container path itself is proven on demand "
+            "with: autofix sandbox prove --repo <path>"
+        ),
     )
 
 

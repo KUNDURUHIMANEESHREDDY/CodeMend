@@ -1,6 +1,0 @@
-....sss.........................                                         [100%]
-=========================== short test summary info ===========================
-SKIPPED [1] tests\integration\test_sandbox_prove_real.py:46: no usable Docker runtime: the docker daemon is not responding
-SKIPPED [1] tests\integration\test_sandbox_container_real.py:69: no usable Docker runtime: the docker daemon is not responding
-SKIPPED [1] tests\integration\test_sandbox_container_real.py:82: no usable Docker runtime: the docker daemon is not responding
-29 passed, 3 skipped in 9.29s

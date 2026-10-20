@@ -76,3 +76,18 @@ def test_sandbox_prove_refuses_a_protected_path(
 
     assert result.exit_code == 2, result.output
     assert "refus" in result.output.lower()
+
+
+def test_sandbox_prove_refuses_the_trusted_local_runtime(
+    cli_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A proof of the *container* path cannot be given by host execution."""
+    config_dir = cli_env.parent / "config"
+    (config_dir / "config.toml").write_text(
+        '[sandbox]\nruntime = "process"\n', encoding="utf-8"
+    )
+
+    result = CliRunner().invoke(APP, ["sandbox", "prove", "--repo", str(cli_env)])
+
+    assert result.exit_code == 9, result.output
+    assert "process" in result.output.lower()

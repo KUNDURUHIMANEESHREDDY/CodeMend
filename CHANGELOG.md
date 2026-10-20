@@ -117,6 +117,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The container path had no operator-facing proof.** `autofix sandbox build`
+  builds `autofix-sandbox:scanner-tools` from `docker/sandbox-image/Dockerfile`
+  (a missing CLI or daemon is a named failure with exit `9`, never a silent
+  success), and `autofix sandbox prove --repo PATH` runs a repository's own
+  suite inside the container through the same preflight and the same executor
+  the repair uses, reporting image, runtime, command, exit code and verdict.
+  The doctor names both commands.
 - **A repository's own conftest could silence the suite.** The judging
   comparison used the failing set only, so a candidate that made a test vanish
   (skip, xfail, or a collection drop) read as "newly passing". The comparison
@@ -281,6 +288,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **A suite that proves nothing can no longer be certified.** The judging run
+  pins the collection patterns (`-o python_files=... -o python_classes=... -o
+  python_functions=...`), so the set of tests the suite should contain is
+  computable statically. A test file that defines tests but contributes fewer
+  collected ids than it defines -- the signature of a `conftest.py` that skips
+  or drops part of the suite -- makes the verdict `inconclusive` with a named
+  reason (the file and the counts), never `verified`. The candidate may not
+  collect fewer than the baseline did.
 - **The scanner tools follow the sandbox runtime.** They used to run on the host
   whatever `sandbox.runtime` said. A context-local seam
   (`src/autofix_os/sandbox/seam.py`) routes the scanner choke point
@@ -456,14 +471,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 This section is deliberately explicit. Spec section 19 item 5 forbids
 describing a capability as working when it was not run and tested.
 
-- **Container execution is still not exercised against a live daemon on every**
-  **host.** The executor seam and the fail-closed preflight are unit-tested with
-  an injected broker, the docker argv is asserted, and
-  `tests/integration/test_sandbox_container_real.py` builds
-  `autofix-sandbox:scanner-tools` and runs a real suite *when a daemon answers*.
-  Where no daemon answers, that test skips with the reason (it never passes
-  silently), so the container path stays unproven on such a host. `"process"`
-  remains trusted-local execution, not isolation.
+- **Container execution is provable on demand, but it is still unproven on a**
+  **host without a daemon.** The executor seam and the fail-closed preflight are
+  unit-tested with an injected broker, the docker argv is asserted, and
+  `autofix sandbox build` / `autofix sandbox prove --repo PATH` run the real
+  thing: the proof goes through the same preflight and the same executor the
+  repair uses, and exits `0` only when the suite really ran inside the
+  container. `tests/integration/test_sandbox_container_real.py` and
+  `tests/integration/test_sandbox_prove_real.py` do this automatically *when a
+  daemon answers*; where none answers they skip with the reason (they never
+  pass silently) and the proof command fails with exit `9` naming the missing
+  precondition. `"process"` remains trusted-local execution, not isolation.
 - **The scanner matrix follows the operator's runtime.** The seam that carries
   the runtime into the scanner broker is context-local: installed for the
   scanner run, removed again on the way out, so a later scan in the same
@@ -502,14 +520,15 @@ describing a capability as working when it was not run and tested.
   guarded for that reason, and `alembic upgrade head` over an `ensure_schema`
   database no longer raises; the alembic-built schema now matches the ORM
   metadata exactly, but the CLI still does not run migrations for you.
-- **A hostile `conftest.py` can still silence the suite in *both* runs.** The
-  judging comparison now uses the collected test map (id -> passed / failed /
-  error / skipped): a test the baseline ran that the candidate does not
-  collect, or that the candidate skips or xfails where the baseline had it pass
-  or fail, is a named regression that fails the gate, and a test that is new in
-  the candidate is fine. A conftest that silences a test in the base *and* in
-  the candidate is still a repository that proves nothing, and no comparison can
-  detect that.
+- **A suite that is silent in *both* runs is now detected.** The judging run
+  pins the collection patterns itself, so the set of tests the suite should
+  contain is computable statically (an AST inventory of the test files the run
+  collects). A file that defines tests but contributes fewer collected ids than
+  it defines means the repository's own suite is not collecting its own tests;
+  the verdict is `inconclusive` with a named reason that names the file and the
+  counts, never `verified`. The candidate must not collect fewer than the
+  baseline did. What remains: a test *generated at runtime* is not a statically
+  defined test, so the inventory cannot see it.
 - **The audit chain is keyed, so a database writer alone cannot forge it.** The
   entry hashes and the anchor are HMAC-SHA256 under a key that lives outside
   the database (`<config dir>/audit-chain.key`, or `AUTOFIX_AUDIT_KEY`); a
