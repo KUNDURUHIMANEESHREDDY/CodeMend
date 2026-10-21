@@ -258,11 +258,17 @@ its own size:
 | Area | Size | Executes code | Why |
 |---|---|---|---|
 | `/tmp`, `/var/tmp` | 64 MB each | no (`noexec`, `nosuid`) | scratch space; the tools' caches live here |
-| `/autofix-venv` | `sandbox.prefetch_venv_mb` (256 MB) | **yes** | a prefetched environment is created here, and the interpreter has to run there |
+| `/autofix-venv` | `sandbox.prefetch_venv_mb` (256 MB) | **yes** | the writable area a prefetched environment is created in; it is the one area that may execute code |
 
 `/autofix-venv` is the one exception to `noexec`, and it is the only one: the
 virtualenv's interpreter and the C extensions of the installed packages must
 be loadable there. The scratch areas keep `noexec,nosuid` exactly as before.
+
+The environment the executor builds is created on a **host bind mount** at that
+path, not in the per-container tmpfs: every `docker run` is a new container,
+so a venv left in the tmpfs would be gone by the judging run. The tmpfs area
+is what the policy sizes and refuses; the bind mount behind it is a directory
+on the operator's disk.
 
 An area that is too small for a virtualenv is refused **before** the
 container starts, with the size in force and the smallest one that works
@@ -279,8 +285,8 @@ autofix sandbox build
 
 # 2. Resolve the repository's dependencies into a wheelhouse, on the host.
 #    (The prefetch is opt-in: sandbox.prefetch_dependencies = true and
-#    sandbox.prefetch_wheelhouse pointing at a directory the container can
-#    mount read-only.)
+#    sandbox.prefetch_wheelhouse pointing at a directory under the operator's
+#    data directory - never inside the repository.)
 autofix sandbox prefetch --repo /path/to/repository
 
 # 3. Prove the real container path: the repository's own test suite runs
@@ -289,15 +295,36 @@ autofix sandbox prefetch --repo /path/to/repository
 autofix sandbox prove --repo /path/to/repository
 ```
 
+**What the prefetch actually does.** The repository's dependency source is
+**parsed by AutoFix OS, never handed to pip**: only strict `name==version`
+pins are accepted, and an option line, an editable install, a direct URL or a
+path requirement is refused with the offending line named. The wheels are
+resolved with `--only-binary=:all:`, so no build backend runs on the host. The
+resolver runs with a positive environment allowlist - no `PIP_*` settings, no
+tokens, no cloud keys, no SSH agent - and the wheels are resolved for the
+**image's** platform, not the host's. The wheelhouse lives under the operator's
+data directory (never inside the target repository), is emptied at the start
+of every prefetch so a stale wheel cannot satisfy a requirement, and comes
+with a SHA256-locked `requirements.lock` and a `prefetch-manifest.json` audit
+record. The container installs from that lock with
+`--no-index --require-hashes` and stays network-denied.
+
+Neither the wheelhouse nor the virtualenv may live inside the target
+repository - both are refused there, because a repository that could rewrite
+its own wheelhouse would be grading itself. Put them under the operator's data
+directory.
+
 Two limits remain, and they are limits of the design:
 
+- **The resolution happens on the host**, where the network and a scrubbed
+  environment are. The host is therefore the place where a dependency is
+  fetched; the container never reaches the network and installs only the
+  hash-locked wheels it was given.
 - **The image must carry the scanner tools.** A tool the image does not have
   is reported as unavailable, never as a clean result; the versions the
-  image and the host run are pinned in `scanner-versions.toml`.
-- **The prefetch resolves on the host**, where the network and the
-  operator's own environment are. The container itself stays network-denied:
-  it installs from the wheelhouse with `--no-index` and never reaches an
-  index.
+  image and the host run are pinned in `scanner-versions.toml`. The image
+  carries the *tools*, not a project's own dependencies - the prefetch
+  covers those.
 
 ## Storage paths
 

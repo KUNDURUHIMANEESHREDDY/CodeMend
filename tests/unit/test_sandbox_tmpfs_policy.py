@@ -129,3 +129,39 @@ def test_the_manifest_pins_the_tools_and_the_image_together() -> None:
 
     assert "ruff" in pinned
     assert manifest_image(manifest_path())["python"]
+
+
+def test_the_configured_venv_size_is_the_one_the_container_gets() -> None:
+    """The operator's sandbox.prefetch_venv_mb must reach the container.
+
+    Without this the container would mount the policy's default area (256 MB)
+    and an operator who asked for more would silently get less.
+    """
+    from autofix_os.config.schema import AutoFixConfig
+    from autofix_os.sandbox.executor import container_policy
+
+    config = AutoFixConfig()
+    config.sandbox.prefetch_venv_mb = 512
+
+    policy = container_policy(config)
+
+    assert policy.venv_area is not None
+    assert policy.venv_area.size_mb == 512
+    assert policy.venv_area.noexec is False
+
+
+def test_the_doctor_row_and_the_container_agree_on_the_writable_areas() -> None:
+    """The row the operator reads must describe the container that runs."""
+    from autofix_os.cli.doctor import check_sandbox_writable_areas
+    from autofix_os.config.schema import AutoFixConfig
+    from autofix_os.sandbox.executor import container_policy
+
+    config = AutoFixConfig()
+    config.sandbox.prefetch_venv_mb = 512
+
+    policy = container_policy(config)
+    row = check_sandbox_writable_areas(config)
+
+    assert row.status == "ok"
+    assert "512MB" in row.message
+    assert row.message == writable_area_summary(policy)

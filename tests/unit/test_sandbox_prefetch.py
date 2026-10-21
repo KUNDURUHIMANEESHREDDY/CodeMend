@@ -301,9 +301,11 @@ def test_the_prefetch_is_off_by_default() -> None:
 
 def test_a_repository_with_nothing_to_resolve_says_so(tmp_path: Path) -> None:
     """No requirements and no pyproject is not an error."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
     runner = _RecordingRunner()
 
-    result = _resolve(tmp_path, tmp_path / "wheelhouse", runner)
+    result = _resolve(repo, tmp_path / "wheelhouse", runner)
 
     assert result.status == "nothing-to-prefetch"
     assert "nothing to prefetch" in result.detail.lower()
