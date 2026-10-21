@@ -141,6 +141,64 @@ def check_container_runtime(config: AutoFixConfig) -> DiagnosticResult:
         details=f"{probe.detail} Network disabled, read-only root, capabilities dropped.",
     )
 
+def check_derived_image(config: AutoFixConfig) -> DiagnosticResult:
+    """Name the derived sandbox image, when the operator configured one.
+
+    The derived image carries the repository's own dependencies next to the
+    scanner tools, so the judging run needs no virtualenv, no bind mount and
+    no writable environment area. A derived image that is not present is a
+    named precondition failure, like the base image.
+    """
+    image = config.sandbox.derived_image
+    if not image:
+        return DiagnosticResult(
+            category="Sandbox",
+            name="Derived Sandbox Image",
+            status="skipped",
+            message="No derived sandbox image is configured.",
+            details=(
+                "The base image carries the scanner tools; a derived image would "
+                "carry this repository's dependencies too."
+            ),
+            remediation="Build one with: autofix sandbox build-image --repo <path>",
+        )
+    broker = ContainerSandboxBroker(image=image)
+    if not broker.binary_available():
+        return DiagnosticResult(
+            category="Sandbox",
+            name="Derived Sandbox Image",
+            status="skipped",
+            message=(
+                f"Docker CLI not found, so the derived sandbox image '{image}' "
+                "cannot be checked."
+            ),
+            details="The Docker CLI is not on PATH; the image check needs it.",
+            remediation="Install Docker and re-run doctor.",
+        )
+    if not broker.image_present():
+        return DiagnosticResult(
+            category="Sandbox",
+            name="Derived Sandbox Image",
+            status="error" if str(config.sandbox.runtime) != "process" else "warning",
+            message=f"The derived sandbox image '{image}' is not present locally.",
+            details=(
+                "The judging run would fall back to the base image, where this "
+                "repository's dependencies are missing."
+            ),
+            remediation="Build it with: autofix sandbox build-image --repo <path>",
+        )
+    return DiagnosticResult(
+        category="Sandbox",
+        name="Derived Sandbox Image",
+        status="ok",
+        message=f"The derived sandbox image '{image}' is present.",
+        details=(
+            "The judging run uses it: the scanner tools and this repository's "
+            "dependencies travel in the image, with no virtualenv and no bind mount."
+        ),
+    )
+
+
 def check_sandbox_image(config: AutoFixConfig) -> DiagnosticResult:
     """Name the configured sandbox image and say how to build it when missing.
 
@@ -803,6 +861,7 @@ def run_all_doctor_checks(config: AutoFixConfig, paths: AppPaths) -> list[Diagno
     results.append(check_git())
     results.append(check_container_runtime(config))
     results.append(check_sandbox_image(config))
+    results.append(check_derived_image(config))
     results.append(check_sandbox_writable_areas(config))
     results.extend(check_scanners(config))
     results.extend(check_scanner_version_parity())

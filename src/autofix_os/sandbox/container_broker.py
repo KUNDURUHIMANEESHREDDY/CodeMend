@@ -10,6 +10,7 @@ run, compiler invocation and formatter call on the repair path goes through it.
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import shutil
 import subprocess
@@ -219,6 +220,36 @@ class ContainerSandboxBroker:
             [bin_path, "image", "inspect", img], timeout=IMAGE_PROBE_TIMEOUT_SECONDS
         )
         return returncode == 0
+
+    def image_labels(self, image: str | None = None) -> dict[str, str]:
+        """The labels an image carries.
+
+        A derived image records what it installed under a label, so the image
+        can be checked against what it was built from. An image that is absent
+        or carries no labels gives an empty mapping, never a guess.
+        """
+        img = image or self.image
+        bin_path = shutil.which(self.docker_bin) or self.docker_bin
+        returncode, output = self.run_captured(
+            [
+                bin_path,
+                "image",
+                "inspect",
+                "--format",
+                "{{json .Config.Labels}}",
+                img,
+            ],
+            timeout=IMAGE_PROBE_TIMEOUT_SECONDS,
+        )
+        if returncode != 0:
+            return {}
+        try:
+            data = json.loads(output.strip() or "{}")
+        except json.JSONDecodeError:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {str(key): str(value) for key, value in data.items()}
 
     def is_available(self) -> bool:
         bin_path = shutil.which(self.docker_bin) or self.docker_bin

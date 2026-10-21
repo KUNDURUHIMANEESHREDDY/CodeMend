@@ -303,9 +303,16 @@ class ExecutorScannerBroker:
 
 
 def container_policy(config: AutoFixConfig) -> ContainerPolicy:
-    """Translate the operator's ``[sandbox]`` settings into a container policy."""
+    """The policy the JUDGING run uses.
+
+    It is network-denied, always: the judging run executes the repository's
+    own test suite and must not reach the network. The one run that may reach
+    an index is the dependency prefetch, and it has its own policy
+    (:func:`autofix_os.sandbox.prefetch.prefetch_policy`) -- the two are
+    separate on purpose.
+    """
     return ContainerPolicy(
-        network_mode="none" if config.sandbox.deny_network else "bridge",
+        network_mode="none",
         read_only_root=bool(config.sandbox.read_only_root),
         cap_drop=list(config.sandbox.drop_capabilities) or ["ALL"],
         # The area a prefetched environment is created in: sized by the

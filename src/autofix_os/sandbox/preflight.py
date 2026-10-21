@@ -62,7 +62,11 @@ def probe_container_sandbox(config: AutoFixConfig) -> ContainerProbe:
     runtime = probe_docker_runtime(config)
     if not runtime.available:
         return runtime
-    broker = ContainerSandboxBroker(image=config.sandbox.docker_image)
+    # The image that will actually run the repository's code: the derived one
+    # when the operator configured it (it carries this repository's
+    # dependencies too), otherwise the base image.
+    image = config.sandbox.derived_image or config.sandbox.docker_image
+    broker = ContainerSandboxBroker(image=image)
     if not broker.image_present():
         return ContainerProbe(
             False,

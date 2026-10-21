@@ -406,12 +406,28 @@ class VerificationEngine:
         self.worktrees_dir = Path(worktrees_dir)
         self.worktrees_dir.mkdir(parents=True, exist_ok=True)
         self.artifacts = ArtifactRegistry(self.artifacts_dir)
-        # The environment the judging suite is certified in: the image default
-        # one, or the prefetched environment the operator resolved on the host.
+        # The environment the judging suite is certified in: the derived image
+        # that carries this repository's dependencies, the image default one,
+        # or the prefetched environment the operator resolved on the host.
         self._active_environment: PrefetchedEnvironment | None = None
+        # A derived image IS the environment: the judging run needs no
+        # virtualenv, no bind mount and no writable area for the packages.
+        derived = getattr(config.sandbox, "derived_image", None)
+        self.judging_image = (
+            str(derived) if derived else str(config.sandbox.docker_image)
+        )
+        judging_config = config
+        if derived:
+            judging_config = config.model_copy(
+                update={
+                    "sandbox": config.sandbox.model_copy(
+                        update={"docker_image": self.judging_image}
+                    )
+                }
+            )
         # Every repository-controlled command (test suite, compiler, patch
         # tools) runs through this seam: see autofix_os.sandbox.executor.
-        self.executor = build_executor(config)
+        self.executor = build_executor(judging_config)
         # The baseline of one (repository, base commit) is measured once per run.
         self._baseline_cache: dict[tuple[str, str], _TestRun] = {}
 
@@ -1155,9 +1171,15 @@ class VerificationEngine:
                 "in the prefetched environment (wheelhouse: "
                 f"{self._active_environment.wheelhouse})"
             )
+        if self.judging_image != str(self.config.sandbox.docker_image):
+            return (
+                f"judging suite ran under runtime={runtime} (container isolation) in "
+                f"the derived image {self.judging_image} (it carries the scanner "
+                "tools and the repository's dependencies)"
+            )
         return (
             f"judging suite ran under runtime={runtime} (container isolation) in "
-            "the image default environment"
+            f"the image default environment ({self.judging_image})"
         )
 
     def _run_scanner(self, adapter: Any, worktree: Path) -> ScannerResult:

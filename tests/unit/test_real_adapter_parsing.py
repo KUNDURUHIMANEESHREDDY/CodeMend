@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -307,39 +308,62 @@ def test_live_detect_secrets_reports_hashes_only(tmp_path: Path):
     assert key not in json.dumps(result.findings)
 
 
-def test_the_dependency_resolution_that_runs_on_the_host_never_builds_a_package(
-    tmp_path: Path,
-):
-    """The prefetch resolves dependencies on the host -- without building one.
+class _RecordingBroker:
+    """A broker that records the command the resolution container would run."""
 
-    pip resolves the requirements file, and resolving a source distribution
-    PREPARES it, which runs that package's build backend -- on the host, as the
-    operator. The prefetch is the path that resolves on the host, so it is the
-    path that must refuse to build: only pre-built wheels are resolved, and the
-    container installs exactly those, hash-locked and offline.
+    image = "autofix-sandbox:scanner-tools"
+
+    def __init__(self) -> None:
+        self.built: list[list[str]] = []
+        self.wheelhouse: Path | None = None
+
+    def runtime_ready(self) -> tuple[bool, str]:
+        return (True, "ready")
+
+    def build_docker_command(
+        self,
+        command: list[str],
+        cwd: Path,
+        env_overrides: dict[str, str],
+        writable: bool = False,
+        mounts: list[tuple[str, str, str]] | None = None,
+        policy: Any = None,
+        image: str | None = None,
+    ) -> list[str]:
+        self.built.append(list(command))
+        for host_path, _container_path, _mode in mounts or []:
+            self.wheelhouse = Path(host_path)
+        return list(command)
+
+    def run_captured(self, command: list[str], timeout: int = 0) -> tuple[int, str]:
+        # The resolution is expected to leave a wheel behind for every pin.
+        if self.wheelhouse is not None:
+            (self.wheelhouse / "ruff-0.17.0-py3-none-any.whl").write_bytes(b"wheel")
+        return (0, "")
+
+
+def test_the_dependency_resolution_never_builds_a_package(tmp_path: Path) -> None:
+    """Nothing that fetches a dependency may run a package's build backend.
+
+    pip resolves a source distribution by PREPARING it, and preparing runs that
+    package's build backend -- repository-controlled code. So the resolution
+    only ever takes pre-built wheels, and it takes them inside the disposable
+    container, not on the host.
     """
-    import contextlib
-
-    from autofix_os.sandbox.prefetch import PrefetchError, prefetch_dependencies
+    from autofix_os.sandbox.prefetch import prefetch_dependencies
 
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "requirements.txt").write_text("ruff==0.17.0" + chr(10), encoding="utf-8")
 
-    seen: list[list[str]] = []
+    broker = _RecordingBroker()
+    prefetch_dependencies(
+        repo,
+        tmp_path / "wheelhouse",
+        platform="manylinux_2_17_x86_64",
+        python_version="3.11",
+        broker=broker,
+    )
 
-    def runner(argv, cwd, env):  # type: ignore[no-untyped-def]
-        seen.append(list(argv))
-        return ExecutionResult(0, "{}", "", False, 0.1, list(argv))
-
-    with contextlib.suppress(PrefetchError):
-        prefetch_dependencies(
-            repo,
-            tmp_path / "wheelhouse",
-            platform="manylinux_2_17_x86_64",
-            python_version="3.11",
-            runner=runner,
-        )
-
-    assert seen, "the resolver must have been called"
-    assert "--only-binary=:all:" in seen[0]
+    assert broker.built, "the resolver must have run"
+    assert "--only-binary=:all:" in broker.built[0]

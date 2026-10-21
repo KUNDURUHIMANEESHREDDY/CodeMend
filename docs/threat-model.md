@@ -64,7 +64,7 @@ not implemented; do not rely on it.
 | T11 | Modification of the user's active working tree | **Controlled** | Repair runs in a disposable worktree at the base SHA; `apply` uses a temporary worktree and refuses existing branches or a dirty tree. Tests assert byte-for-byte immutability. |
 | T12 | Overwriting a user branch or the default branch | **Partial** | `apply` refuses to reuse an existing branch; `github publish` refuses the default branch, revalidates the remote base and never force-pushes. Worktree creation reclaims only an `autofix/*` branch at the same base that is not checked out, and fails closed otherwise. |
 | T13 | Pulling/creating a PR the operator did not authorize | **Partial** | Publication runs only on an explicit `github publish`, requires a `verified` attempt and a checked patch, revalidates the remote base with `git ls-remote` (a moved or unreadable base refuses publication), validates the remote URL (one starting with `-` is refused) and passes it after a `--` separator (`github/publish.py:150`, `:543`, `:565`, `:701`), uses a dedicated `autofix/...` branch and a draft PR, and honours `allowed_repositories`. The push is proven over a real transport against a local bare remote - the branch really lands, the push is not forced, the default branch is refused and a moved base is refused as stale (`tests/integration/test_github_publish_local_push.py`); only the `gh` CLI boundary is stubbed, so the GitHub API and the PR step remain unproven. |
-| T14 | Container/sandbox escape | **Partial** | Repository tests, `py_compile` and patch tools run in a disposable container with `--network none`, non-root user, read-only root, dropped capabilities, `no-new-privileges`, resource limits, component-wise mount validation and a scrubbed env, behind a fail-closed preflight. The path was proven on the machine this was built on: the image was built and a real repository suite ran inside it (`tests/integration/test_sandbox_container_real.py`, `tests/integration/test_sandbox_prove_real.py`), and `autofix sandbox prove` exercises the same preflight and executor the repair uses. What that proof does not cover: no adversarial escape attempt has been made against the container boundary. |
+| T14 | Container/sandbox escape | **Partial** | Repository tests, `py_compile` and patch tools run in a disposable container with `--network none`, non-root user, read-only root, dropped capabilities, `no-new-privileges`, resource limits, component-wise mount validation and a scrubbed env, behind a fail-closed preflight. The path was proven on the machine this was built on: the image was built and a real repository suite ran inside it (`tests/integration/test_sandbox_container_real.py`, `tests/integration/test_sandbox_prove_real.py`), and `autofix sandbox prove` exercises the same preflight and executor the repair uses. The boundary is also ATTACKED: `tests/integration/test_sandbox_escape_attempts.py` runs nine real escape attempts against the real container - reading a host file outside the mount, reaching the runtime socket, running as root, writing into the image filesystem, reaching the network, reading the operator's environment, escaping to the host, exceeding the memory limit, and leaving a container behind - and every one of them was refused. The honest remainder: a container boundary is not a proof of safety. The suite is a regression guard over the vectors it names, not a guarantee that no other vector exists, and the memory limit was observed to bite only on a clear overrun on this host. |
 | T15 | Resource exhaustion / runaway subprocess | **Partial** | Every subprocess gets a timeout, output cap and process-tree kill; diff policy bounds files and lines. Declared memory/CPU/PID limits apply to container runs; host subprocesses get no rlimits. |
 | T16 | Denial of service through a huge repository | **Partial** | `max_files_inspected`, `max_repository_size_mb`, `total_findings_cap` and output caps exist. Enforcement points are inconsistent; not hard guarantees. |
 | T17 | Malicious model output (patch that deletes files or exfiltrates) | **Partial** | Output is schema-validated; patches must pass diff policy, protected-path and binary-change policy (binary changes are judged from the changed files' bytes, `security/binary_policy.py:105`), patch-integrity, workspace, syntax, test, rescan and new-findings checks before `verified`. The always-protected core cannot be relaxed by `policy.forbid_protected_path_edits = false` (`patching/diff_policy.py:73`). Only a mocked model has been exercised. |
@@ -94,13 +94,21 @@ not implemented; do not rely on it.
    runtime they run on the host with the allowlisted environment and the scan
    says so. Repair and verification route their repository-controlled commands
    through the executor seam either way.
-2. **The container boundary has not been adversarially attacked.** The
+2. **The container boundary is attacked, but it is not a proof of safety.** The
    container path was proven on the machine this was built on - the image was
    built and a real repository suite ran inside it
    (`tests/integration/test_sandbox_container_real.py`,
-   `tests/integration/test_sandbox_prove_real.py`) - but no escape attempt was
-   made against the boundary, so the isolation claim is proven functionally,
-   not adversarially.
+   `tests/integration/test_sandbox_prove_real.py`) - and nine real escape
+   attempts against the real container were refused
+   (`tests/integration/test_sandbox_escape_attempts.py`: the host filesystem
+   outside the mount, the runtime socket, root, the image filesystem, the
+   network, the operator's environment, escape to the host, the memory limit
+   and leftover containers). That is a regression guard over the vectors it
+   names, not a guarantee that no other vector exists. One measured caveat
+   from the same run: the memory limit bit only on a clear overrun (a 1.4x
+   overrun was not killed), so the limit is configured and visible in the
+   container's cgroup but only approximately enforced by Docker Desktop for
+   Windows.
 3. **Verification is strong but not adversarial.** It checks patch integrity,
    base freshness, apply, diff policy, workspace, syntax, tests, origin rescan,
    secret rescan and new high/critical findings. It does not prove semantic

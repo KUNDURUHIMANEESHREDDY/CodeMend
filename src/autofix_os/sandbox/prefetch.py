@@ -33,11 +33,14 @@ opt-in (``sandbox.prefetch_dependencies``) and is driven by the explicit
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -47,12 +50,29 @@ from typing import Any
 
 from autofix_os.domain.errors import AutoFixError
 from autofix_os.domain.exit_codes import ExitCode
+from autofix_os.sandbox.container_broker import ContainerPolicy, ContainerSandboxBroker
 from autofix_os.scanners.broker import ExecutionResult
 from autofix_os.security.env import build_child_env
 from autofix_os.security.path_safety import PathSafetyError, validate_repo_path
 
 #: The requirements files that name a repository's dependencies.
 REQUIREMENTS_GLOB = "requirements*.txt"
+
+#: Where the wheelhouse is mounted inside the resolution container.
+CONTAINER_WHEELHOUSE = "/wheelhouse"
+
+#: The environment the resolution container gets: the positive allowlist's
+#: essentials plus the operator's index. No PIP_* configuration, no tokens, no
+#: cloud keys, no SSH agent -- the container reaches the index and nothing else.
+CONTAINER_ENV_ALLOWLIST: tuple[str, ...] = (
+    "HOME",
+    "USERPROFILE",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+)
 
 #: The project file that names a repository's dependencies.
 PROJECT_FILE = "pyproject.toml"
@@ -118,6 +138,10 @@ class PrefetchResult:
     lock_name: str = LOCK_FILE_NAME
     #: The manifest that records the resolution.
     manifest_name: str = MANIFEST_FILE_NAME
+    #: Where the resolution ran: ``container`` (the normal path) or ``host``
+    #: (the operator's explicit opt-in). A host resolution is a different
+    #: claim, so the result, the manifest and the CLI output name it.
+    resolved_on: str = "container"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -129,6 +153,7 @@ class PrefetchResult:
             "detail": self.detail,
             "lock": str(self.wheelhouse / self.lock_name),
             "manifest": str(self.wheelhouse / self.manifest_name),
+            "resolved_on": self.resolved_on,
         }
 
 
@@ -363,13 +388,55 @@ def _host_runner(argv: Sequence[str], cwd: Path, env: dict[str, str]) -> Executi
     )
 
 
-def _resolver_message(result: ExecutionResult) -> str:
+def _output_message(returncode: int, output: str) -> str:
     """The resolver's own words about the failure."""
-    text = (result.stderr or "").strip() or (result.stdout or "").strip()
+    text = (output or "").strip()
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if not lines:
-        return f"the resolver exited with code {result.exit_code}"
+        return f"the resolver exited with code {returncode}"
     return " ".join(lines[-3:])[:400]
+
+
+def _resolve_on_host(
+    pins: Sequence[RequirementPin],
+    wheelhouse: Path,
+    *,
+    repo: Path,
+    runner: Resolver | None = None,
+    python: str | None = None,
+    platform: str = "",
+    python_version: str = "",
+    implementation: str = "cp",
+    abi: str = "cp311",
+) -> tuple[int, str]:
+    """Resolve the pins on the HOST -- the operator's explicit opt-in only.
+
+    The host path resolves for the *target* platform, so the wheels are the
+    ones the image can install, and it still refuses to prepare a source
+    distribution: no build backend runs on the host either.
+    """
+    interpreter = python or sys.executable
+    argv = [
+        interpreter,
+        "-m",
+        "pip",
+        "download",
+        "--only-binary=:all:",
+        "--dest",
+        str(wheelhouse),
+        "--platform",
+        platform,
+        "--python-version",
+        python_version,
+        "--implementation",
+        implementation,
+        "--abi",
+        abi,
+        *(pin.spec for pin in pins),
+    ]
+    env = build_child_env()
+    result = (runner or _host_runner)(argv, repo, env)
+    return (result.exit_code, (result.stderr or "") + (result.stdout or ""))
 
 
 def write_lock(
@@ -405,6 +472,7 @@ def write_manifest(
     implementation: str,
     abi: str,
     files: Sequence[Path],
+    resolved_on: str = "container",
 ) -> Path:
     """Record what was resolved, so the prefetch is auditable."""
     manifest = {
@@ -415,6 +483,10 @@ def write_manifest(
         "implementation": implementation,
         "abi": abi,
         "resolved_at": datetime.now(UTC).isoformat(),
+        # Where the resolution ran: the container is the normal path, the host
+        # is the operator's explicit opt-in. A host resolution is a different
+        # claim, so it is on the record.
+        "resolved_on": resolved_on,
         "files": [
             {
                 "name": path.name,
@@ -429,6 +501,103 @@ def write_manifest(
     return target
 
 
+def prefetch_policy(network: str) -> ContainerPolicy:
+    """The policy the RESOLUTION container runs under.
+
+    The resolution container may reach the configured package index -- that is
+    the whole point of the step -- and nothing else: it is non-root, its root
+    filesystem is read-only, its capabilities are dropped, it cannot gain
+    privileges, and it is bounded in memory, CPU and processes. The JUDGING run
+    keeps its own, network-denied policy: the two runs are separate on purpose.
+    """
+    mode = str(network or "disabled").strip().lower()
+    if mode == "disabled":
+        network_mode = "none"
+    elif mode == "enabled":
+        network_mode = "bridge"
+    else:
+        raise PrefetchError(
+            f"the network policy {network!r} is not implemented for the prefetch "
+            "run: the container broker cannot restrict egress to a list, and "
+            "unrestricted egress is not what an allowlist means. Use "
+            "sandbox.network = 'enabled'."
+        )
+    return ContainerPolicy(
+        network_mode=network_mode,
+        read_only_root=True,
+        cap_drop=["ALL"],
+        security_opt=["no-new-privileges:true"],
+    )
+
+
+def _container_env(index_url: str = "") -> dict[str, str]:
+    """The environment the resolution container gets.
+
+    It is the project's positive allowlist, reduced to what the resolver needs,
+// plus the operator's index. Nothing else travels: no ``PIP_*``
+    configuration, no tokens, no cloud keys, no SSH agent.
+    """
+    base = build_child_env()
+    env = {key: base[key] for key in CONTAINER_ENV_ALLOWLIST if key in base}
+    env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
+    env["PIP_NO_INPUT"] = "1"
+    if index_url:
+        env["PIP_INDEX_URL"] = index_url
+    return env
+
+
+def _pip_download_argv(pins: Sequence[RequirementPin], dest: str) -> list[str]:
+    """The pip invocation, run inside the container.
+
+    The pins are ours: the repository's file was parsed here and is never handed
+    to pip, so it cannot smuggle an option, a path or a URL into the command
+    line. ``--only-binary=:all:`` means no source distribution is ever prepared,
+// so no build backend runs anywhere.
+    """
+    return [
+        "python",
+        "-m",
+        "pip",
+        "download",
+        "--only-binary=:all:",
+        "--dest",
+        dest,
+        *(pin.spec for pin in pins),
+    ]
+
+
+def _resolve_in_container(
+    pins: Sequence[RequirementPin],
+    wheelhouse: Path,
+    *,
+    broker: ContainerSandboxBroker,
+    policy: ContainerPolicy,
+    image: str,
+    index_url: str,
+    timeout: int,
+) -> tuple[int, str]:
+    """Resolve *pins* inside a disposable container.
+
+    The container sees the wheelhouse and nothing else: the target repository is
+    not mounted, because the pins travel in the command line. The host only
+    orchestrates -- it never runs pip and never fetches anything.
+    """
+    scratch = Path(tempfile.mkdtemp(prefix="autofix-prefetch-"))
+    try:
+        command = broker.build_docker_command(
+            command=_pip_download_argv(pins, CONTAINER_WHEELHOUSE),
+            cwd=scratch,
+            env_overrides=_container_env(index_url),
+            writable=True,
+            mounts=[(str(wheelhouse), CONTAINER_WHEELHOUSE, "rw")],
+            policy=policy,
+            image=image or None,
+        )
+        return broker.run_captured(command, timeout=timeout)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
 def prefetch_dependencies(
     repo: Path,
     wheelhouse: Path,
@@ -437,15 +606,23 @@ def prefetch_dependencies(
     python_version: str,
     implementation: str = "cp",
     abi: str = "cp311",
+    broker: ContainerSandboxBroker | None = None,
+    policy: ContainerPolicy | None = None,
+    image: str = "",
+    network: str = "disabled",
+    index_url: str = "",
+    allow_host: bool = False,
     runner: Resolver | None = None,
     python: str | None = None,
+    timeout: int = RESOLVER_TIMEOUT_SECONDS,
 ) -> PrefetchResult:
-    """Resolve *repo*'s dependencies into *wheelhouse*, on the host.
+    """Resolve *repo*'s dependencies into *wheelhouse*.
 
-    A repository that declares no dependencies resolves to nothing and says so
-    -- that is not an error. A line that is not a strict pin is refused with
-    the line named, and a resolution that fails raises :class:`PrefetchError`
-    naming the requirement and the resolver's message.
+    The resolution runs in a disposable container: the host only orchestrates
+    and never fetches a dependency. If no container runtime is usable the
+    prefetch refuses, unless the operator explicitly allowed the host path
+    (``allow_host``) -- and then the result, the manifest and the CLI output
+    say that the resolution ran on the host.
     """
     try:
         validate_repo_path(Path(repo).resolve(), allowed_roots=[])
@@ -497,36 +674,57 @@ def prefetch_dependencies(
     # The wheelhouse is operator-owned and fresh: a stale wheel must never
     # satisfy a requirement.
     wheelhouse.mkdir(parents=True, exist_ok=True)
+    # The resolution container runs as an unprivileged user, so the wheelhouse
+    # has to be writable by it: it is a cache directory under the operator's
+    # data dir, never anything else.
+    with contextlib.suppress(OSError):  # a filesystem without POSIX modes
+        wheelhouse.chmod(0o777)
     _empty_wheelhouse(wheelhouse)
 
-    interpreter = python or sys.executable
-    argv = [
-        interpreter,
-        "-m",
-        "pip",
-        "download",
-        # No sdist is ever prepared: a prepared source distribution runs the
-        # package's build backend, which is repository-controlled code.
-        "--only-binary=:all:",
-        "--dest",
-        str(wheelhouse),
-        "--platform",
-        platform,
-        "--python-version",
-        python_version,
-        "--implementation",
-        implementation,
-        "--abi",
-        abi,
-        *(pin.spec for pin in pins),
-    ]
-
-    env = build_child_env()
-    result = (runner or _host_runner)(argv, repo, env)
-    if result.exit_code != 0:
+    # The resolution runs in a disposable container. The host only orchestrates:
+    # it never runs pip and never fetches a dependency.
+    if broker is not None:
+        container = broker
+    elif image:
+        container = ContainerSandboxBroker(image=image)
+    else:
+        container = ContainerSandboxBroker()
+    ready, reason = container.runtime_ready()
+    resolved_on = "container"
+    if ready:
+        returncode, output = _resolve_in_container(
+            pins,
+            wheelhouse,
+            broker=container,
+            policy=policy or prefetch_policy(network),
+            image=image or container.image,
+            index_url=index_url,
+            timeout=timeout,
+        )
+    else:
+        if not allow_host:
+            raise PrefetchError(
+                f"the prefetch needs a container runtime to resolve {source}: "
+                f"{reason}. The host path is off by default; set "
+                "sandbox.prefetch_on_host = true to resolve on the host instead."
+            )
+        # The operator's explicit opt-in: the host resolves. It is on the record.
+        resolved_on = "host"
+        returncode, output = _resolve_on_host(
+            pins,
+            wheelhouse,
+            repo=repo,
+            runner=runner,
+            python=python,
+            platform=platform,
+            python_version=python_version,
+            implementation=implementation,
+            abi=abi,
+        )
+    if returncode != 0:
         raise PrefetchError(
             f"could not resolve the dependencies of {source} in {repo}: "
-            f"{_resolver_message(result)}"
+            f"{_output_message(returncode, output)}"
         )
 
     files = tuple(path for path in sorted(wheelhouse.iterdir()) if path.is_file())
@@ -540,12 +738,14 @@ def prefetch_dependencies(
         implementation=implementation,
         abi=abi,
         files=files,
+        resolved_on=resolved_on,
     )
     return PrefetchResult(
         repo=repo,
         wheelhouse=wheelhouse,
         source=source,
         status="resolved",
+        resolved_on=resolved_on,
         files=tuple(path.name for path in files),
         detail=(
             f"resolved {len(files)} file(s) from {source} into {wheelhouse}; the "

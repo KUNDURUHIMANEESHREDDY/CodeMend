@@ -169,6 +169,38 @@ Repair-side commands (the patch-generation ruff calls, `py_compile`, tests)
 run through the executor seam described below, not through this broker
 directly.
 
+### The container boundary, attacked
+
+The container path was exercised (a real repository suite ran inside the
+image) and it is also **attacked**.
+`tests/integration/test_sandbox_escape_attempts.py` runs nine real escape
+attempts against the real container, through the production broker, and every
+one of them was refused:
+
+| Vector | Test | Refused by |
+|---|---|---|
+| Read a host file outside the mounted repository | `test_the_host_filesystem_is_not_readable_outside_the_mount` | only the repository is mounted |
+| Reach the container runtime's control socket | `test_the_docker_socket_is_not_reachable` | the socket is never mounted |
+| Act as root | `test_the_container_does_not_run_as_root` | `--user 1000:1000` |
+| Write into the image's own filesystem | `test_the_image_filesystem_is_not_writable_outside_the_scratch_areas` | `--read-only`, plus tmpfs scratch areas |
+| Reach the network | `test_the_container_has_no_network` | `--network none` |
+| Read the operator's environment | `test_the_operator_environment_is_not_visible` | a positive allow-list of environment variables |
+| Write from the container onto the host | `test_repository_content_cannot_escape_to_the_host` | the scratch areas are tmpfs and the root is read-only |
+| Use more memory than the policy allows | `test_the_resource_limits_are_in_force` | the cgroup limit; a clear overrun is killed |
+| Leave a container running | `test_no_container_is_left_behind` | `--rm` |
+
+Every attack also has to *reach* the container before its refusal is checked, so a
+container that failed to start cannot make an assertion pass vacuously. The suite
+skips with an explicit reason when no daemon answers or the image is not built:
+a boundary that was never attacked is not a boundary that held.
+
+The honest remainder: this is a regression guard over the vectors it names, not a
+proof of safety. It shows that these vectors were refused on the day they ran; it
+cannot show that no other vector exists. One measured caveat: on this host the
+memory limit bit only on a clear overrun (a 1.4x overrun was not killed), so the
+limit is configured and visible in the container's cgroup but only approximately
+enforced by Docker Desktop for Windows.
+
 ### Where subprocess safety stops
 
 - Scanning and the repair rescan route the operator's scanner binaries
@@ -340,8 +372,13 @@ derived from model output. See [`operations.md`](operations.md#exit-codes).
    repository's own test suite inside the container through the same preflight
    and the same executor the repair uses (`sandbox/prove.py`). On a host
    without a daemon the proof exits `9` and the integration test that runs it
-   is skipped with that reason. What the proof does not cover: no adversarial
-   escape attempt has been made against the container boundary.
+   is skipped with that reason. The boundary is also attacked: nine real escape
+   attempts against the real container were refused
+   (`tests/integration/test_sandbox_escape_attempts.py`, see "The container
+   boundary, attacked" above). What that does not cover: a container boundary
+   is not a proof of safety - the suite is a regression guard over the vectors it
+   names, and the memory limit was observed to bite only on a clear overrun on
+   this host.
 3. Redaction is pattern-based and best-effort; artifacts and the DB are
    unencrypted.
 4. The real LLM provider is exercised over real HTTP against a loopback

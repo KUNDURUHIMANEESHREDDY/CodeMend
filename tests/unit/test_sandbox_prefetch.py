@@ -76,6 +76,20 @@ class _RecordingRunner:
         )
 
 
+class _NoRuntimeBroker:
+    """A broker with no usable runtime.
+
+    The prefetch resolves in a container by default; these tests drive the
+    host path (the operator's explicit opt-in) because they assert on the
+    resolution ARGV, not on a container run.
+    """
+
+    image = "autofix-sandbox:scanner-tools"
+
+    def runtime_ready(self) -> tuple[bool, str]:
+        return False, "no container runtime in this test"
+
+
 def _resolve(
     repo: Path,
     wheelhouse: Path,
@@ -86,6 +100,8 @@ def _resolve(
         repo,
         wheelhouse,
         runner=runner,
+        broker=kwargs.pop("broker", _NoRuntimeBroker()),
+        allow_host=kwargs.pop("allow_host", True),
         platform=kwargs.pop("platform", MANYLINUX),
         python_version=kwargs.pop("python_version", PYTHON_VERSION),
         implementation=kwargs.pop("implementation", "cp"),

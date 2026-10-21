@@ -83,13 +83,20 @@ def test_container_executor_forwards_command_cwd_writable_and_timeout(tmp_path: 
     assert broker.calls == [(["python", "-m", "pytest", "-q"], tmp_path, 60, True)]
 
 
-def test_container_policy_reflects_sandbox_config() -> None:
+def test_the_judging_policy_is_network_denied_whatever_the_config_says() -> None:
+    """The judging run executes repository code: it never gets egress.
+
+    The one run that may reach the network is the prefetch's resolution
+    container, and it has its own policy. A configuration that asks for
+    network access in the judging run is not honoured -- the run is
+    network-denied either way.
+    """
     config = AutoFixConfig()
     config.sandbox.deny_network = False
     config.sandbox.read_only_root = False
     config.sandbox.drop_capabilities = ["NET_RAW"]
     policy = container_policy(config)
-    assert policy.network_mode == "bridge"
+    assert policy.network_mode == "none"
     assert policy.read_only_root is False
     assert policy.cap_drop == ["NET_RAW"]
     assert container_policy(AutoFixConfig()).network_mode == "none"
