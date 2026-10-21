@@ -41,11 +41,22 @@ from autofix_os.domain.errors import (
 )
 from autofix_os.domain.exit_codes import ExitCode
 from autofix_os.github.runner import CommandResult, CommandRunner
+from autofix_os.patching.diff_policy import DiffPolicy, DiffPolicyViolationError
+from autofix_os.persistence.run_records import patch_digest
 from autofix_os.telemetry.logging import sanitize_terminal_string
 
 #: Only a dedicated repair branch may be pushed (spec section 11.2: never the
 #: default/protected branch).
 AUTOFIX_BRANCH_PREFIX = "autofix/"
+
+#: The outcome status of a publication that was refused before anything was
+#: pushed. The caller turns it into the project's refusal error: nothing was
+#: committed, pushed, or opened.
+PUBLISH_REFUSED = "refused"
+
+
+class _PublicationRefused(Exception):
+    """Internal signal: this publication is refused, nothing was pushed."""
 
 #: Checks the repair/verification pipeline is expected to have considered. Any
 #: name here that is absent from the persisted matrix is reported under
@@ -234,6 +245,8 @@ class PublishOutcome:
     repository: str
     pr_url: str | None = None
     pr_number: int | None = None
+    #: Why the publication was refused. ``None`` when it was not refused.
+    refusal_reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -262,6 +275,7 @@ class PublishOutcome:
             "repository": self.repository,
             "pr_url": self.pr_url,
             "pr_number": self.pr_number,
+            "refusal_reason": self.refusal_reason,
         }
 
 
@@ -413,6 +427,34 @@ def existing_outcome(
     )
 
 
+def _refused_outcome(request: PublishRequest, reason: str) -> PublishOutcome:
+    """The outcome of a publication that was refused before anything was pushed.
+
+    The refusal is a *result*, not a crash: the caller reports it (and turns
+    it into the project's refusal error). Nothing was committed, pushed or
+    opened, so the outcome says exactly that.
+    """
+    return PublishOutcome(
+        status=PUBLISH_REFUSED,
+        branch=request.head_branch,
+        base_branch=request.base_branch,
+        draft=request.draft,
+        title=build_pr_title(request),
+        body=build_pr_body(request, ""),
+        base_sha=request.base_sha,
+        commit_sha="",
+        changed_files=request.changed_files,
+        checks=request.checks,
+        checks_not_run=checks_not_run(request.checks),
+        pushed=False,
+        existing=False,
+        repository=request.repository_slug,
+        pr_url=None,
+        pr_number=None,
+        refusal_reason=reason,
+    )
+
+
 def github_slug_from_remote(remote_url: str) -> str | None:
     """Extract ``OWNER/REPO`` from a github.com remote URL, else ``None``."""
     normalized = remote_url.strip().rstrip("/")
@@ -438,6 +480,7 @@ class GitHubPublisher:
         gh_command: Sequence[str],
         work_dir: Path,
         remote: str = "origin",
+        diff_policy: DiffPolicy | None = None,
     ) -> None:
         if not gh_command or not gh_command[0]:
             raise AutoFixError("GitHub CLI command is not configured", ExitCode.INVALID_ARGUMENTS_OR_CONFIG)
@@ -445,6 +488,9 @@ class GitHubPublisher:
         self._gh_command = [str(part) for part in gh_command]
         self._work_dir = work_dir
         self._remote = remote
+        # The operator's policy when the caller has one, the always-protected
+        # defaults otherwise. The check itself is never optional.
+        self._diff_policy = diff_policy if diff_policy is not None else DiffPolicy()
 
     # -- command helpers ---------------------------------------------------
 
@@ -465,6 +511,14 @@ class GitHubPublisher:
             head_branch=validate_head_branch(request.head_branch, request.base_branch),
         )
 
+        # The recorded checksum is the attestation of the patch: it says "this
+        # exact text was verified". It must be the digest of the diff that is
+        # about to be applied, committed and pushed, or the checksum printed
+        # in the pull-request body attests nothing at all.
+        refusal = self._attestation_refusal(request)
+        if refusal is not None:
+            return _refused_outcome(request, refusal)
+
         work_dir = self._ensure_work_dir()
         push_url, slug = self._resolve_push_target(request)
         self._probe_gh()
@@ -484,6 +538,8 @@ class GitHubPublisher:
             return self._build_outcome(
                 request, commit_sha=commit_sha, pushed=pushed, existing_pr=created_pr, created=True
             )
+        except _PublicationRefused as exc:
+            return _refused_outcome(request, str(exc))
         finally:
             shutil.rmtree(clone_dir, ignore_errors=True)
 
@@ -592,6 +648,44 @@ class GitHubPublisher:
                 "and must be revalidated against the refreshed base before publication."
             )
 
+    def _attestation_refusal(self, request: PublishRequest) -> str | None:
+        """The reason this publication must be refused, or ``None``.
+
+        The checksum recorded with the verified repair is the attestation: it
+        says "this exact patch text was verified". The publication has to
+        compare it with the diff it is about to apply, commit and push, or the
+        checksum printed in the pull-request body attests nothing.
+        """
+        recorded = (request.patch_checksum or "").strip().lower()
+        if not recorded:
+            return None
+        digest = patch_digest(request.patch_diff)
+        if digest == recorded:
+            return None
+        return (
+            "Publication Gate Rejected: the recorded patch checksum "
+            f"{recorded[:12]} is not the digest {digest[:12]} of the patch that "
+            "would be applied, committed and pushed; refusing to publish an "
+            "unattested patch."
+        )
+
+    def _check_diff_policy(self, clone_dir: Path, request: PublishRequest) -> None:
+        """Re-run the diff policy on the diff that is about to be applied.
+
+        The repair path evaluates the policy against the worktree the patch
+        came from. The publication path evaluates it again, against the clone
+        it is about to modify: the diff that reaches ``git apply`` is the one
+        that ends up in the pushed branch, so a swapped artifact must not be
+        able to carry a protected-path edit into it. ``worktree`` is required
+        -- without it the path checks look at the wrong tree.
+        """
+        try:
+            self._diff_policy.validate_patch(request.patch_diff, worktree=clone_dir)
+        except DiffPolicyViolationError as exc:
+            raise _PublicationRefused(
+                f"Publication Gate Rejected: the patch violates the diff policy: {exc}"
+            ) from exc
+
     def _materialize_patch(self, clone_dir: Path, request: PublishRequest) -> str:
         checkout = self._git(
             ["checkout", "--quiet", "-B", request.head_branch, request.base_sha], cwd=clone_dir, timeout=_COMMIT_TIMEOUT
@@ -613,6 +707,10 @@ class GitHubPublisher:
             timeout=_COMMIT_TIMEOUT,
         )
         self._raise_for_tool_failure(normalize, action="git checkout (LF normalization)", tool="git")
+
+        # The diff policy is re-evaluated here, against the clone that is
+        # about to be modified, before anything is applied to it.
+        self._check_diff_policy(clone_dir, request)
 
         patch_fd, patch_name = tempfile.mkstemp(
             prefix="autofix-publish-", suffix=".patch", dir=str(clone_dir.parent)
