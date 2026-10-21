@@ -23,8 +23,6 @@ sbom.cdx.json
 # local dev scratch (DSH session artifacts, asar spelunking)
 .dsh-*
 dsh-extract/
-lockfile
-lockfile.dev
 asar_full_list.txt
 parse-asar*.cjs
 extract-asar.cjs

@@ -23,9 +23,9 @@ Two deliberate scope decisions are documented in the help text and in
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Sequence
-import os
 from datetime import UTC, datetime
 from fnmatch import fnmatch
 from pathlib import Path

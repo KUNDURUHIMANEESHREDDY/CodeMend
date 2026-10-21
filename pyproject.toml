@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,14 +8,16 @@ version = "0.1.0"
 description = "Terminal-first autonomous repository analysis and independently verified code repair."
 readme = "README.md"
 requires-python = ">=3.11"
-authors = [{ name = "AutoFix OS" }]
-license = { text = "MIT" }
+authors = [{ name = "KUNDURUHIMANEESHREDDY" }]
+# SPDX license expression (PEP 639). The License :: classifier is absent on
+# purpose: setuptools rejects a classifier that duplicates this expression.
+license = "MIT"
+license-files = ["LICENSE"]
 keywords = ["security", "static-analysis", "code-repair", "cli", "sast", "sbom"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: MacOS",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",

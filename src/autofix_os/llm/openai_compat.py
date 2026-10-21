@@ -40,6 +40,13 @@ from autofix_os.domain.errors import (
     ConfigurationError,
     PolicyViolationError,
 )
+from autofix_os.llm.contract import (
+    OutputBudget,
+    ProviderHealth,
+    check_output_budget,
+    validate_provider_output,
+    validate_provider_payload,
+)
 from autofix_os.llm.llm import (
     NO_MODEL_PROVIDER,
     BudgetConfig,
@@ -54,13 +61,6 @@ from autofix_os.llm.llm import (
     NullLLMProvider,
     OutputValidationError,
     sanitize_context_for_prompt,
-)
-from autofix_os.llm.contract import (
-    OutputBudget,
-    ProviderHealth,
-    check_output_budget,
-    validate_provider_output,
-    validate_provider_payload,
 )
 from autofix_os.security.redaction import redact_text
 

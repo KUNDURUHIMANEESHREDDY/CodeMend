@@ -15,14 +15,13 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from autofix_os.audit.audit import record_event
-from autofix_os.config.loader import load_config
-from autofix_os.config.schema import AutoFixConfig
-from autofix_os.policy.policy import policy_digest
 from autofix_os.auth.auth import (
     can_access_repository,
     check_repository_access,
     require_role,
 )
+from autofix_os.config.loader import load_config
+from autofix_os.config.schema import AutoFixConfig
 from autofix_os.db import get_session
 from autofix_os.db.models import (
     AnalysisRun,
@@ -42,6 +41,7 @@ from autofix_os.discovery import discover, discover_test_commands
 from autofix_os.findings.normalizer import normalize_findings
 from autofix_os.github.github import verify_webhook_signature
 from autofix_os.orchestration.repair_executor import execute_repair
+from autofix_os.policy.policy import policy_digest
 from autofix_os.repository import (
     get_head_sha,
     get_status,
