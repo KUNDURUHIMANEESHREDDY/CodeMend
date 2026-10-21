@@ -363,6 +363,7 @@ def test_the_dependency_resolution_never_builds_a_package(tmp_path: Path) -> Non
         platform="manylinux_2_17_x86_64",
         python_version="3.11",
         broker=broker,
+        network="enabled",
     )
 
     assert broker.built, "the resolver must have run"

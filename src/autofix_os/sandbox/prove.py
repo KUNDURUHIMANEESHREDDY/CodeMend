@@ -50,6 +50,9 @@ DERIVED_WHEELHOUSE_PATH = "/autofix/wheelhouse"
 #: The hash-locked requirements file the prefetch writes into the wheelhouse.
 DERIVED_LOCK_NAME = "requirements.lock"
 
+#: The manifest key the sandbox image's immutable digest is recorded under.
+IMAGE_DIGEST_KEY = "sandbox_image_digest"
+
 #: The version number in a tool's ``--version`` output.
 _VERSION_RE = re.compile(r"\d+(?:\.\d+)+(?:[.\-+A-Za-z0-9]*)")
 
@@ -203,10 +206,13 @@ def load_pinned_versions(path: Path | None = None) -> dict[str, str]:
 
 
 def manifest_image(path: Path | None = None) -> dict[str, str]:
-    """The image settings the manifest names: the base image and the python.
+    """The image settings the manifest names: the base image, the python and
+    the digest the sandbox image is anchored to.
 
     The base image fixes the interpreter the prefetched wheels must match, so
-    it belongs to the same single source of truth as the tool versions.
+    it belongs to the same single source of truth as the tool versions. The
+    digest makes the manifest an anchor for the image and not only a parity
+    control: a tag can be moved, a digest cannot.
     """
     target = Path(path) if path is not None else manifest_path()
     image = _read_manifest(target).get("image")
@@ -215,15 +221,38 @@ def manifest_image(path: Path | None = None) -> dict[str, str]:
             f"The scanner version manifest {target} has no [image] table."
         )
     settings: dict[str, str] = {}
-    for name in ("base", "python"):
-        value = image.get(name)
+    for name, value in image.items():
         if not isinstance(value, str) or not value.strip():
             raise ConfigurationError(
                 f"The scanner version manifest {target} has a malformed [image] entry: "
                 f"{name!r}."
             )
         settings[name] = value.strip()
+    for name in ("base", "python"):
+        if name not in settings:
+            raise ConfigurationError(
+                f"The scanner version manifest {target} has no [image] entry: {name!r}."
+            )
     return settings
+
+
+def manifest_image_digest(path: Path | None = None) -> str:
+    """The digest the manifest anchors the sandbox image to.
+
+    A digest is the anchor: a tag can be moved, a digest cannot. A manifest
+    without one is a named configuration error - the build would otherwise
+    install whatever the tag points at today.
+    """
+    target = Path(path) if path is not None else manifest_path()
+    digest = manifest_image(target).get(IMAGE_DIGEST_KEY, "")
+    if not digest.startswith("sha256:") or len(digest) != len("sha256:") + 64:
+        raise ConfigurationError(
+            f"The scanner version manifest {target} has no valid "
+            f"[image] {IMAGE_DIGEST_KEY}: {digest!r}. It must be the image's "
+            "sha256 digest (sha256:<64 hex characters>), so the build installs "
+            "from the image the manifest names and not from a moved tag."
+        )
+    return digest
 
 
 def parse_tool_version(text: str) -> str | None:
@@ -483,32 +512,49 @@ def derived_image_name(
     return f"autofix-sandbox:derived-{slug}-{_wheelhouse_digest(wheelhouse)}"
 
 
-def derived_label(repo: Path, base_image: str, lock_sha256: str) -> str:
+def derived_label(
+    repo: Path, base_image: str, lock_sha256: str, base_digest: str = ""
+) -> str:
     """The label value a derived image records what it installed under.
 
-    It names the repository, the base image and the digest of the lock file,
-    so an image can be checked against what it was built from.
+    It names the repository, the base image, the digest of the lock file and
+    the digest of the base image, so a derived image says what it was built
+    from immutably - a tag can be moved, a digest cannot.
     """
     parts = [
         f"repo={str(Path(repo)).replace(chr(34), '')}",
         f"base={base_image}",
         f"lock={lock_sha256}",
     ]
+    if base_digest:
+        parts.append(f"base_digest={base_digest}")
     return ";".join(parts)
 
 
-def derived_dockerfile(base_image: str, label: str) -> str:
+def pinned_base_reference(image: str, digest: str) -> str:
+    """The reference the derived image is built FROM: the image by digest.
+
+    A tag can be moved between the manifest being written and the build
+    running; a digest cannot, so the build names the digest.
+    """
+    return f"{image}@{digest}"
+
+
+def derived_dockerfile(base_image: str, label: str, digest: str = "") -> str:
     """The Dockerfile of a derived image.
 
     It installs the hash-locked wheels from the copied-in wheelhouse with
     ``--no-index --find-links --require-hashes``, so the build needs no
     network and installs exactly what the prefetch resolved. The base image is
     the image that carries the scanner tools, so the derived image carries the
-    tools *and* the repository's dependencies.
+    tools *and* the repository's dependencies. When a digest is given, the
+    base is named by that digest, so a moved tag cannot change what the build
+    installs.
     """
+    base = pinned_base_reference(base_image, digest) if digest else base_image
     return (
         "# Generated by `autofix sandbox build-image` - do not edit.\n"
-        f"FROM {base_image}\n"
+        f"FROM {base}\n"
         "\n"
         "# The wheelhouse the prefetch produced: a directory of wheels plus the\n"
         "# hash-locked requirements file. It is copied in, never fetched.\n"
@@ -531,6 +577,7 @@ class DerivedImagePlan:
 
     image: str
     base_image: str
+    base_digest: str
     repo: Path
     wheelhouse: Path
     lock_sha256: str
@@ -541,6 +588,7 @@ class DerivedImagePlan:
         return {
             "image": self.image,
             "base_image": self.base_image,
+            "base_digest": self.base_digest,
             "repo": str(self.repo),
             "wheelhouse": str(self.wheelhouse),
             "lock_sha256": self.lock_sha256,
@@ -553,12 +601,17 @@ def plan_derived_image(
     wheelhouse: Path,
     base_image: str = DEFAULT_IMAGE,
     image: str | None = None,
+    expected_digest: str | None = None,
 ) -> DerivedImagePlan:
     """The derived image plan for *repo*, built from the prefetched wheelhouse.
 
     The wheelhouse is a directory of wheels plus the hash-locked requirements
     file the prefetch wrote - that is the contract this builds against, not
     the prefetch's internals.
+
+    The base image is named by the digest the manifest anchors it to, so a
+    moved tag cannot change what the build installs. The digest comes from
+    the manifest unless the caller states it explicitly.
     """
     house = Path(wheelhouse)
     lock = house / DERIVED_LOCK_NAME
@@ -573,16 +626,18 @@ def plan_derived_image(
             "writes the hash-locked requirements there; nothing is installed "
             "from an unlocked wheel set."
         )
-    digest = hashlib.sha256(lock.read_bytes()).hexdigest()
-    label = derived_label(Path(repo), base_image, digest)
+    lock_digest = hashlib.sha256(lock.read_bytes()).hexdigest()
+    base_digest = expected_digest or manifest_image_digest()
+    label = derived_label(Path(repo), base_image, lock_digest, base_digest=base_digest)
     return DerivedImagePlan(
         image=derived_image_name(Path(repo), house, image),
         base_image=base_image,
+        base_digest=base_digest,
         repo=Path(repo),
         wheelhouse=house,
-        lock_sha256=digest,
+        lock_sha256=lock_digest,
         label=label,
-        dockerfile=derived_dockerfile(base_image, label),
+        dockerfile=derived_dockerfile(base_image, label, digest=base_digest),
     )
 
 
@@ -592,6 +647,7 @@ def build_derived_image(
     base_image: str = DEFAULT_IMAGE,
     image: str | None = None,
     timeout: int = 1800,
+    expected_digest: str | None = None,
 ) -> DerivedImagePlan:
     """Build the derived image that carries *repo*'s dependencies.
 
@@ -599,14 +655,35 @@ def build_derived_image(
     reproducible: the same wheel set yields the same image content. A build
     that fails is a named failure - the image is never announced when it is
     not there.
+
+    The base image must be the one the manifest anchors by digest: a tag that
+    was moved would otherwise change what the build installs, so a base whose
+    digest differs is refused with both digests named.
     """
-    plan = plan_derived_image(repo, wheelhouse, base_image, image)
+    plan = plan_derived_image(repo, wheelhouse, base_image, image, expected_digest)
     broker = ContainerSandboxBroker(image=plan.image)
     ready, detail = broker.runtime_ready()
     if not ready:
         raise SandboxError(
             f"The derived image '{plan.image}' cannot be built: {detail} "
             f"{broker.runtime_remediation()}"
+        )
+    # The base is anchored by its digest: refuse a base the manifest does not
+    # name, rather than install from whatever the tag points at today.
+    seen = broker.image_digest(plan.base_image)
+    if seen is None:
+        raise SandboxError(
+            f"The base image '{plan.base_image}' is not present locally, so its "
+            f"digest cannot be checked against {MANIFEST_NAME}. Build it first: "
+            "autofix sandbox build."
+        )
+    if seen != plan.base_digest:
+        raise SandboxError(
+            f"The base image '{plan.base_image}' has the digest {seen}, but "
+            f"{MANIFEST_NAME} anchors {plan.base_digest}. The build refuses to "
+            "install from an image it cannot prove: rebuild the sandbox image "
+            "and update the manifest deliberately, or restore the image the "
+            "manifest names."
         )
     # The Dockerfile is generated into the wheelhouse, which is the build
     # context: the wheels it installs are already there, so they are copied

@@ -316,8 +316,9 @@ every prefetch so a stale wheel cannot satisfy a requirement, and comes with
 a SHA256-locked `requirements.lock` and a `prefetch-manifest.json` audit
 record. The judging container installs from that lock with
 `--no-index --require-hashes` and stays network-denied: the resolution
-container is the only run that may reach the network, and it is a different
-container with a different policy.
+container is the only run with a network at all, and that network is
+unrestricted (see the limits below) - it is a different container with a
+different policy.
 
 With no usable runtime the prefetch **refuses** with a named error. The host
 path is an explicit opt-in (`sandbox.prefetch_on_host = true`), and the result,
@@ -330,9 +331,19 @@ directory.
 
 What remains is a limit of the design, not a gap in the work:
 
-- **The resolution container may reach the configured package index**, and
-  nothing else. It is a separate container with a separate policy: the
-  judging run, which executes the repository's code, is always
+- **The resolution container's network is unrestricted.** Docker's bridge
+  network has no per-host restriction, and that was measured on this host: the
+  resolution container reached pypi.org, example.com and a raw IP
+  (1.1.1.1:443). What bounds it is not the network but the command - the only
+  thing it ever runs is the pip invocation AutoFix OS builds (our own parsed
+  pins, the operator's index, `--only-binary=:all:`, so nothing is ever
+  built), it carries no credentials, sees no host filesystem, has a read-only
+  root, runs non-root with dropped capabilities, and is disposable. The one
+  posture with no egress at all is `sandbox.network = "disabled"`, where the
+  prefetch refuses instead of resolving without one. An operator who needs the
+  egress restricted to one host must enforce it outside the container: a
+  private index they control, or a firewall on the host that runs the
+  resolution. The judging run, which executes the repository's code, is
   network-denied and installs only the hash-locked wheels it was given.
 - **The image must carry the scanner tools**; a tool the image does not have
   is reported as unavailable, never as a clean result, and the versions the

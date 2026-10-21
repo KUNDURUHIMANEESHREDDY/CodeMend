@@ -19,6 +19,7 @@ from autofix_os.sandbox.prove import (
     DERIVED_LOCK_NAME,
     build_derived_image,
     derived_image_name,
+    manifest_image_digest,
 )
 
 BASE_IMAGE = DEFAULT_IMAGE
@@ -61,11 +62,34 @@ def test_the_derived_image_carries_the_tools_and_the_dependencies(
     assert DERIVED_IMAGE_LABEL in labels
     assert "repo=" in labels[DERIVED_IMAGE_LABEL]
     assert f"base={BASE_IMAGE}" in labels[DERIVED_IMAGE_LABEL]
+    # The label carries the base DIGEST, so the derived image says what it
+    # was built from immutably - a tag can be moved, a digest cannot.
+    assert f"base_digest={manifest_image_digest()}" in labels[DERIVED_IMAGE_LABEL]
 
     # The scanner tools are still there: the derived image is the base image
     # plus the dependencies, not a different image.
     result = broker.run_command(["ruff", "--version"], cwd=repo, timeout=180)
     assert result.exit_code == 0, result.stderr[-300:]
+
+
+def test_the_build_refuses_a_base_whose_digest_does_not_match(
+    docker_daemon: None, tmp_path: Path
+) -> None:
+    """A base the manifest does not anchor is refused, with both digests named."""
+    from autofix_os.domain.errors import SandboxError
+
+    repo = tmp_path / "demo-repo"
+    repo.mkdir()
+    house = _wheelhouse(tmp_path)
+    expected = manifest_image_digest()
+    other = "sha256:" + "00" * 32
+
+    with pytest.raises(SandboxError) as excinfo:
+        build_derived_image(repo, house, base_image=BASE_IMAGE, expected_digest=other)
+
+    message = str(excinfo.value)
+    assert other in message
+    assert expected in message
 
 
 def test_the_derived_image_is_not_the_base_image(docker_daemon: None, tmp_path: Path) -> None:

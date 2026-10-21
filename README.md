@@ -536,6 +536,33 @@ code and tests.
     missing or when any test was skipped - a gate that silently skipped was a
     green run that proved nothing
     (`tests/integration/test_phase2_gate_required.py`).
+13. **The container boundary is attacked, and one attack found a real limit.**
+    Seventeen real escape attempts run against the real container through the
+    production broker, each asserted to have failed
+    (`tests/integration/test_sandbox_escape_attempts.py`). What got through:
+    the **memory limit is only approximately enforced by Docker Desktop for
+    Windows** - 700 MB against a 512 MB limit survived, while a clear overrun
+    is killed; the CPU quota holds. A container boundary is not a proof of
+    safety: the suite is a regression guard over the vectors it names, and it
+    does not cover a malicious image, a kernel-level escape, a compromised
+    daemon or the seam's host fallback.
+14. **The dependency resolution's network is not restricted.** The resolution
+    container reaches whatever the host reaches - measured here: the package
+    index, an unrelated host and a raw IP alike - because Docker's bridge has
+    no per-host restriction. What bounds it is that the only command it runs
+    is the pip invocation we build (our parsed pins, the operator's index,
+    `--only-binary=:all:`, so nothing is ever built), that it carries no
+    credentials, sees no host filesystem, has a read-only root, runs non-root
+    with every capability dropped and is disposable. `sandbox.network =
+    "disabled"` refuses the prefetch outright - the only posture with no
+    egress at all; an operator who needs the egress bound to one host must
+    enforce it outside the container.
+15. **The manifest anchors the image, but the wheels are only as good as the
+    operator's own lock.** `scanner-versions.toml` records the base image's
+    `sha256` digest, the derived image is built `FROM <image>@sha256:...`, a
+    moved base is refused, and `autofix doctor` compares the local image's
+    digest with the manifest's. The wheels' hashes are the operator's own
+    lock: nothing outside this machine signs them.
 
 Also true, and easy to misread: exit code `0` from a scan means "no
 policy-defined blocking condition among the scanners that ran". It is not a

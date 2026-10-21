@@ -23,6 +23,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`src/autofix_os/sandbox/prove.py`), and `autofix doctor` reports the host's
   tools against the same manifest -- a tool that is not in the manifest is
   reported as unpinned, never as a mismatch.
+- **The manifest now anchors the IMAGE, not only the tool versions.** A tag can
+  be moved; a digest cannot. `scanner-versions.toml` records the base image's
+  `sha256` digest, the derived image is built `FROM <image>@sha256:<digest>`
+  so a moved tag cannot change what it installs, a base whose digest does not
+  match the manifest is refused with both digests named, the derived image's
+  label carries the base digest, and `autofix doctor` compares the local
+  image's digest with the manifest's. The manifest is still a parity control
+  between the host's tools and the image's -- but the IMAGE it anchors is now
+  immutable, not a name.
+- **The escape suite grew from nine attacks to seventeen, and one of them
+  found a real limit.** The vectors it did not name are now attacked for
+  real: a symlink inside the repository pointing at a host path, `/proc` and
+  `/sys`, `mknod`, a write through the read-write mount, the bounded scratch
+  areas, the bounded lifetime of a run, and the environment beyond the
+  allowlist (`tests/integration/test_sandbox_escape_attempts.py`). What got
+  through: the MEMORY LIMIT is only approximately enforced by Docker Desktop
+  for Windows -- 700 MB against a 512 MB limit survived, while a clear overrun
+  is killed. It is named in the threat model, not softened. The CPU quota
+  holds.
 - **A controlled dependency prefetch, in a container.** `autofix sandbox
   prefetch --repo PATH` resolves a repository's test dependencies in a
   DISPOSIBLE CONTAINER -- the host only orchestrates and never fetches a
@@ -168,6 +187,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The docs claimed the resolution container could reach the package index
+  "and nothing else". It cannot.** Docker's bridge network has no per-host
+  restriction: measured on this host, the resolution container reached the
+  index, an unrelated host and a raw IP alike. The claim was false, so the
+  truth is now written in the code and in the docs: the resolution container's
+  network is UNRESTRICTED, and what bounds it is that the only command it ever
+  runs is the pip invocation we build (our parsed pins, the operator's index,
+  `--only-binary=:all:`, so nothing is ever built), that it carries no
+  credentials, sees no host filesystem except the wheelhouse, has a read-only
+  root, runs non-root with every capability dropped and is disposable. The one
+  posture with no egress at all is `sandbox.network = "disabled"`, where the
+  prefetch refuses outright; an operator who needs the egress restricted to
+  one host must enforce it outside the container (a private index they
+  control, or a firewall on the host that runs the resolution)
+  (`tests/integration/test_prefetch_egress.py`). The prefetch's manifest and
+  lock now also record the index the bytes came from, and a non-TLS index is
+  refused by name.
 - **The scan path degraded to the host and said so only in a log line.** When the
   configured container runtime could not be honoured, the scan ran the scanner
   tools on the host and reported the result as if it had run isolated. The

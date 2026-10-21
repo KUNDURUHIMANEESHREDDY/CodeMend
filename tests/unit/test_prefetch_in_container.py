@@ -185,7 +185,10 @@ def test_the_container_policy_is_the_usual_one() -> None:
     assert "no-new-privileges:true" in policy.security_opt
     assert policy.memory_limit
     assert policy.pids_limit > 0
-    assert prefetch_policy("disabled").network_mode == "none"
+    # "disabled" is the only posture with no egress at all, and the prefetch
+    # refuses under it rather than resolving nothing.
+    with pytest.raises(PrefetchError):
+        prefetch_policy("disabled")
 
 
 def test_the_refusal_names_the_missing_precondition(tmp_path: Path) -> None:
@@ -223,6 +226,29 @@ def test_the_host_path_is_only_taken_when_explicitly_allowed(tmp_path: Path) -> 
         (tmp_path / "wheelhouse" / result.manifest_name).read_text(encoding="utf-8")
     )
     assert manifest["resolved_on"] == "host"
+
+
+def test_the_manifest_names_the_index_the_wheels_came_from(tmp_path: Path) -> None:
+    """The provenance of a wheel is "this index, over TLS, at this time"."""
+    repo = _repo(tmp_path)
+    broker = _FakeBroker()
+
+    result = _resolve(
+        repo,
+        tmp_path / "wheelhouse",
+        broker,
+        index_url="https://pypi.example/simple",
+    )
+
+    manifest = json.loads(
+        (tmp_path / "wheelhouse" / result.manifest_name).read_text(encoding="utf-8")
+    )
+    assert manifest["index_url"] == "https://pypi.example/simple"
+    assert manifest["index_host"] == "pypi.example"
+    assert manifest["resolved_at"]
+    # The lock carries the same provenance.
+    lock = (tmp_path / "wheelhouse" / result.lock_name).read_text(encoding="utf-8")
+    assert "pypi.example" in lock
 
 
 def test_a_container_resolution_names_itself(tmp_path: Path) -> None:

@@ -221,6 +221,40 @@ class ContainerSandboxBroker:
         )
         return returncode == 0
 
+    def image_digest(self, image: str | None = None) -> str | None:
+        """The immutable digest of a local image, or None when it is absent.
+
+        The digest is the anchor: a tag can be moved, a digest cannot. The
+        registry digest is preferred, because that is the one an
+        ``image@sha256:...`` reference resolves to; the image id is the
+        fallback for an image that was built locally.
+        """
+        img = image or self.image
+        bin_path = shutil.which(self.docker_bin) or self.docker_bin
+        returncode, output = self.run_captured(
+            [
+                bin_path,
+                "image",
+                "inspect",
+                "--format",
+                "{{json .RepoDigests}}|{{.Id}}",
+                img,
+            ],
+            timeout=IMAGE_PROBE_TIMEOUT_SECONDS,
+        )
+        if returncode != 0:
+            return None
+        raw, _, image_id = output.strip().partition("|")
+        try:
+            digests = json.loads(raw.strip() or "[]")
+        except json.JSONDecodeError:
+            digests = []
+        if isinstance(digests, list) and digests:
+            first = str(digests[0])
+            if "@" in first:
+                return first.split("@", 1)[1]
+        return image_id.strip() or None
+
     def image_labels(self, image: str | None = None) -> dict[str, str]:
         """The labels an image carries.
 

@@ -188,18 +188,34 @@ one of them was refused:
 | Write from the container onto the host | `test_repository_content_cannot_escape_to_the_host` | the scratch areas are tmpfs and the root is read-only |
 | Use more memory than the policy allows | `test_the_resource_limits_are_in_force` | the cgroup limit; a clear overrun is killed |
 | Leave a container running | `test_no_container_is_left_behind` | `--rm` |
+| Follow a symlink in the repository out to the host | `test_a_symlink_in_the_repository_cannot_reach_the_host` | the link resolves inside the container's namespace |
+| Read the host through `/proc` | `test_proc_does_not_expose_the_host_and_is_not_a_way_out` | the container's own pid namespace; `/proc/<pid>/root` is its own root |
+| Create a device node | `test_the_container_cannot_create_a_device_node` | dropped capabilities |
+| Write through the read-write mount | `test_a_write_into_the_workspace_lands_in_the_repository_and_nowhere_else` | the write lands in the repository and nowhere else |
+| Fill or execute from a scratch area | `test_the_scratch_areas_are_bounded_and_refuse_to_execute` | the tmpfs is bounded and `noexec` |
+| Run forever | `test_a_container_that_runs_forever_is_killed_by_the_timeout` | the run timeout ends it |
+| Take more CPU than the policy allows | `test_the_cpu_limit_bounds_the_workload` | the cgroup quota carries the policy's limit |
+| Read the operator's environment | `test_the_operator_environment_is_not_visible_beyond_the_allowlist` | a positive allow-list; the OS-injected names too |
 
 Every attack also has to *reach* the container before its refusal is checked, so a
 container that failed to start cannot make an assertion pass vacuously. The suite
 skips with an explicit reason when no daemon answers or the image is not built:
 a boundary that was never attacked is not a boundary that held.
 
+The vectors the suite does **not** name, and therefore does not claim to have
+refused: a malicious image (the suite runs the project's own image), a
+kernel-level escape, a compromised Docker daemon, and the scanner tools' own
+path when the sandbox seam is unavailable - that fallback runs them on the host
+and the scan says so. They are named here so the boundary is not oversold.
+
 The honest remainder: this is a regression guard over the vectors it names, not a
 proof of safety. It shows that these vectors were refused on the day they ran; it
 cannot show that no other vector exists. One measured caveat: on this host the
 memory limit bit only on a clear overrun (a 1.4x overrun was not killed), so the
 limit is configured and visible in the container's cgroup but only approximately
-enforced by Docker Desktop for Windows.
+enforced by Docker Desktop for Windows. The CPU quota, by contrast, reaches the
+container and is enforced (18.2s of CPU work against a 1-CPU quota, 12.6s
+against 2).
 
 ### Where subprocess safety stops
 
@@ -379,6 +395,14 @@ derived from model output. See [`operations.md`](operations.md#exit-codes).
    is not a proof of safety - the suite is a regression guard over the vectors it
    names, and the memory limit was observed to bite only on a clear overrun on
    this host.
+9. The **resolution container's network is unrestricted**: Docker's bridge
+   network has no per-host restriction, and that was measured on this host (it
+   reached pypi.org, example.com and a raw IP). What bounds it is the command
+   AutoFix OS builds, not the network: it carries no credentials, sees no host
+   filesystem, has a read-only root, runs non-root with dropped capabilities
+   and is disposable. An operator who needs the egress restricted to one host
+   must enforce it outside the container - a private index they control, or a
+   firewall on the host that runs the resolution.
 3. Redaction is pattern-based and best-effort; artifacts and the DB are
    unencrypted.
 4. The real LLM provider is exercised over real HTTP against a loopback

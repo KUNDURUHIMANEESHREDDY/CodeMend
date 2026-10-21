@@ -30,6 +30,17 @@ base = "python:3.11-slim"
 # runs it.
 python = "3.11"
 
+# The sandbox image the derived build starts from, and the digest that
+# anchors it. A tag can be moved between one build and the next; a digest
+# cannot. The derived image is built FROM this digest, and a base whose digest
+# differs is refused with both digests named - so this file is an anchor for
+# the image, not only a parity control for the tool versions.
+#
+# Change it deliberately: rebuild the sandbox image, then update the value
+# here (the digest changes with every rebuild).
+sandbox_image = "autofix-sandbox:scanner-tools"
+sandbox_image_digest = "sha256:c68f89703441ddb97cfae6dc81b803b60a6d74db227d3b7101aeb3f00c8f4ce8"
+
 [tools]
 ruff = "0.17.0"
 mypy = "2.4.0"

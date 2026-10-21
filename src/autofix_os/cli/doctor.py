@@ -199,6 +199,95 @@ def check_derived_image(config: AutoFixConfig) -> DiagnosticResult:
     )
 
 
+def check_sandbox_image_digest(config: AutoFixConfig) -> DiagnosticResult:
+    """Compare the local sandbox image with the digest the manifest anchors.
+
+    The manifest pins the tool VERSIONS and the image's DIGEST. A tag can be
+    moved; a digest cannot -- so the digest is what makes the manifest an
+    anchor for the image and not only a parity control between the host's
+    tools and the image's.
+    """
+    from autofix_os.domain.errors import ConfigurationError
+    from autofix_os.sandbox.prove import manifest_image_digest
+
+    image = str(config.sandbox.docker_image)
+    try:
+        expected = manifest_image_digest()
+    except ConfigurationError as exc:
+        return DiagnosticResult(
+            category="Sandbox",
+            name="Sandbox Image Digest",
+            status="error",
+            message=f"The scanner version manifest does not anchor the sandbox image: {exc}",
+            details=(
+                "The manifest pins the tool versions; the image needs its digest "
+                "too, so the build installs from the image the manifest names."
+            ),
+            remediation=(
+                "Record the image's sha256 digest in scanner-versions.toml "
+                "([image] sandbox_image_digest)."
+            ),
+        )
+    broker = ContainerSandboxBroker(image=image)
+    if not broker.binary_available():
+        return DiagnosticResult(
+            category="Sandbox",
+            name="Sandbox Image Digest",
+            status="skipped",
+            message=(
+                f"Docker CLI not found, so the digest of '{image}' cannot be checked."
+            ),
+            details="The Docker CLI is not on PATH; the digest check needs it.",
+            remediation="Install Docker and re-run doctor.",
+        )
+    seen = broker.image_digest(image)
+    if seen is None:
+        return DiagnosticResult(
+            category="Sandbox",
+            name="Sandbox Image Digest",
+            status="error",
+            message=(
+                f"The sandbox image '{image}' is not present locally, so its digest "
+                "cannot be checked."
+            ),
+            details="Without the local image there is nothing to compare with the manifest.",
+            remediation=(
+                f"Build it with: autofix sandbox build (or: docker build -t {image} "
+                "docker/sandbox-image)."
+            ),
+        )
+    if seen != expected:
+        return DiagnosticResult(
+            category="Sandbox",
+            name="Sandbox Image Digest",
+            status="error",
+            message=(
+                f"The sandbox image '{image}' has the digest {seen}, but "
+                f"scanner-versions.toml anchors {expected}."
+            ),
+            details=(
+                "The manifest anchors the image, not only the tool versions: the "
+                "derived image is built FROM this digest, so a moved tag must not "
+                "change what it installs."
+            ),
+            remediation=(
+                "Rebuild the sandbox image and update [image] sandbox_image_digest "
+                "in scanner-versions.toml deliberately, or restore the image the "
+                "manifest names."
+            ),
+        )
+    return DiagnosticResult(
+        category="Sandbox",
+        name="Sandbox Image Digest",
+        status="ok",
+        message=f"The sandbox image '{image}' is the one the manifest anchors ({expected}).",
+        details=(
+            "The build installs from this digest, so a moved tag cannot change what "
+            "the derived image carries."
+        ),
+    )
+
+
 def check_sandbox_image(config: AutoFixConfig) -> DiagnosticResult:
     """Name the configured sandbox image and say how to build it when missing.
 
@@ -861,6 +950,7 @@ def run_all_doctor_checks(config: AutoFixConfig, paths: AppPaths) -> list[Diagno
     results.append(check_git())
     results.append(check_container_runtime(config))
     results.append(check_sandbox_image(config))
+    results.append(check_sandbox_image_digest(config))
     results.append(check_derived_image(config))
     results.append(check_sandbox_writable_areas(config))
     results.extend(check_scanners(config))

@@ -47,6 +47,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from autofix_os.domain.errors import AutoFixError
 from autofix_os.domain.exit_codes import ExitCode
@@ -142,6 +143,9 @@ class PrefetchResult:
     #: (the operator's explicit opt-in). A host resolution is a different
     #: claim, so the result, the manifest and the CLI output name it.
     resolved_on: str = "container"
+    #: The package index the wheels were resolved from: the provenance of the
+    #: bytes is part of the record.
+    index_url: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -154,6 +158,8 @@ class PrefetchResult:
             "lock": str(self.wheelhouse / self.lock_name),
             "manifest": str(self.wheelhouse / self.manifest_name),
             "resolved_on": self.resolved_on,
+            "index_url": self.index_url,
+            "index_host": _index_host(self.index_url),
         }
 
 
@@ -443,9 +449,22 @@ def write_lock(
     wheelhouse: Path,
     pins: Sequence[RequirementPin],
     files: Sequence[Path],
+    *,
+    index_url: str = "",
+    resolved_at: str = "",
 ) -> Path:
-    """Write the generated, hash-locked file the container installs from."""
+    """Write the generated, hash-locked file the container installs from.
+
+    The header records the provenance of the bytes: the index they came from,
+    and when. A wheel without that record cannot be traced back to where it
+    was fetched.
+    """
     lines: list[str] = []
+    if index_url:
+        lines.append(
+            f"# resolved from {index_url} (host {_index_host(index_url)})"
+            + (f" at {resolved_at}" if resolved_at else "")
+        )
     for path in sorted(files):
         name, version = _wheel_identity(path.name)
         digest = _sha256(path)
@@ -473,8 +492,13 @@ def write_manifest(
     abi: str,
     files: Sequence[Path],
     resolved_on: str = "container",
+    index_url: str = "",
 ) -> Path:
-    """Record what was resolved, so the prefetch is auditable."""
+    """Record what was resolved, so the prefetch is auditable.
+
+    The provenance of a wheel is "this index, over TLS, at this time", so the
+    index and the moment are on the record, not just the file names.
+    """
     manifest = {
         "repo": str(repo),
         "source": source,
@@ -483,6 +507,9 @@ def write_manifest(
         "implementation": implementation,
         "abi": abi,
         "resolved_at": datetime.now(UTC).isoformat(),
+        # Where the bytes came from: the index URL and the host it points at.
+        "index_url": index_url,
+        "index_host": _index_host(index_url),
         # Where the resolution ran: the container is the normal path, the host
         # is the operator's explicit opt-in. A host resolution is a different
         # claim, so it is on the record.
@@ -504,22 +531,46 @@ def write_manifest(
 def prefetch_policy(network: str) -> ContainerPolicy:
     """The policy the RESOLUTION container runs under.
 
-    The resolution container may reach the configured package index -- that is
-    the whole point of the step -- and nothing else: it is non-root, its root
-    filesystem is read-only, its capabilities are dropped, it cannot gain
-    privileges, and it is bounded in memory, CPU and processes. The JUDGING run
-    keeps its own, network-denied policy: the two runs are separate on purpose.
+    The honest boundary, measured on this host: a Docker bridge does NOT
+    restrict egress. The container can reach the package index -- it must, or
+    nothing resolves -- and it can equally reach any other host the host can
+    reach. The broker has no per-host restriction (no proxy, no network
+    policy), so "the index and nothing else" is not something this code can
+    promise, and promising it would be a claim nobody measured.
+
+    What does bound the resolution container:
+
+    * it carries no credentials: the environment is the project's positive
+      allowlist, and the index URL is the only package-related variable in it;
+    * it sees no host filesystem except the wheelhouse it fills;
+    * its root filesystem is read-only, it runs non-root with every capability
+      dropped, with no-new-privileges, and it is bounded in memory, CPU and
+      processes;
+    * it executes no repository code: the dependency source is parsed here, only
+      strict ``name==version`` pins are handed to pip, and
+      ``--only-binary=:all:`` means no source distribution is ever prepared.
+      The remaining exposure is pip's own parser, not the repository's code.
+
+    ``disabled`` is the only posture with no egress at all, and the prefetch
+    refuses under it: a resolution that cannot reach an index is not a
+    resolution. The JUDGING run keeps its own, network-denied policy.
     """
     mode = str(network or "disabled").strip().lower()
     if mode == "disabled":
-        network_mode = "none"
-    elif mode == "enabled":
+        raise PrefetchError(
+            "the prefetch needs egress to the package index, and "
+            "sandbox.network = 'disabled' allows none: the container would have "
+            "no way to resolve anything. Use sandbox.network = 'enabled' (a "
+            "Docker bridge, which does NOT restrict egress to a host list), or "
+            "resolve the dependencies yourself."
+        )
+    if mode == "enabled":
         network_mode = "bridge"
     else:
         raise PrefetchError(
             f"the network policy {network!r} is not implemented for the prefetch "
-            "run: the container broker cannot restrict egress to a list, and "
-            "unrestricted egress is not what an allowlist means. Use "
+            "run: the container broker cannot restrict egress to a list of "
+            "hosts, and unrestricted egress is not what an allowlist means. Use "
             "sandbox.network = 'enabled'."
         )
     return ContainerPolicy(
@@ -527,6 +578,38 @@ def prefetch_policy(network: str) -> ContainerPolicy:
         read_only_root=True,
         cap_drop=["ALL"],
         security_opt=["no-new-privileges:true"],
+    )
+
+
+def _index_host(index_url: str) -> str:
+    """The host an index URL points at."""
+    if not index_url:
+        return ""
+    try:
+        return urlparse(index_url).hostname or ""
+    except ValueError:  # pragma: no cover - urlparse is very forgiving
+        return ""
+
+
+def _require_tls_index(index_url: str) -> None:
+    """Refuse an index that is not served over TLS.
+
+    A wheel is only as trustworthy as the connection it came over: the hash
+    lock records what was FETCHED, so a downgraded fetch would be recorded as
+    trusted. A local mirror is the one exception.
+    """
+    if not index_url:
+        return
+    parsed = urlparse(index_url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "https":
+        return
+    if host in {"localhost", "127.0.0.1", "::1"}:
+        return
+    raise PrefetchError(
+        f"the package index {index_url!r} is not served over TLS: the wheels "
+        "would be fetched over a connection anyone on the path can rewrite. "
+        "Use an https:// index URL."
     )
 
 
@@ -691,6 +774,7 @@ def prefetch_dependencies(
         container = ContainerSandboxBroker()
     ready, reason = container.runtime_ready()
     resolved_on = "container"
+    _require_tls_index(index_url)
     if ready:
         returncode, output = _resolve_in_container(
             pins,
@@ -728,7 +812,14 @@ def prefetch_dependencies(
         )
 
     files = tuple(path for path in sorted(wheelhouse.iterdir()) if path.is_file())
-    write_lock(wheelhouse, pins, files)
+    resolved_at = datetime.now(UTC).isoformat()
+    write_lock(
+        wheelhouse,
+        pins,
+        files,
+        index_url=index_url,
+        resolved_at=resolved_at,
+    )
     write_manifest(
         wheelhouse,
         repo=repo,
@@ -739,6 +830,7 @@ def prefetch_dependencies(
         abi=abi,
         files=files,
         resolved_on=resolved_on,
+        index_url=index_url,
     )
     return PrefetchResult(
         repo=repo,
@@ -746,6 +838,7 @@ def prefetch_dependencies(
         source=source,
         status="resolved",
         resolved_on=resolved_on,
+        index_url=index_url,
         files=tuple(path.name for path in files),
         detail=(
             f"resolved {len(files)} file(s) from {source} into {wheelhouse}; the "
