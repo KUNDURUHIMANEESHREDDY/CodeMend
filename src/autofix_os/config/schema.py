@@ -138,16 +138,8 @@ class SandboxConfig(_StrictModel):
     deny_network: bool = True
     read_only_root: bool = True
     drop_capabilities: list[str] = Field(default_factory=lambda: ["ALL"])
-    #: When true, a scan refuses to run the scanner tools on the host if the
-    #: configured isolation backend cannot be honoured.
-    #:
-    #: It is false by default: a scan must be possible on a host without
-    #: Docker, and the degradation is always RECORDED -- the result carries
-    #: ``scanner_runtime`` and the run's gaps list it -- so no report presents a
-    #: host-executed scan as an isolated one. Set it to true when a scan must
-    #: never touch the host. The repair path is fail-closed either way: it
-    #: always refuses when the sandbox cannot be honoured.
-    required_for_code_execution: bool = False
+    #: When true, unattended execution requires a real isolation backend.
+    required_for_code_execution: bool = True
     #: Network posture. ``disabled`` is equivalent to ``deny_network = true``.
     network: Literal["disabled", "enabled", "allowlist"] = "disabled"
     allow_host_home_mount: bool = False
