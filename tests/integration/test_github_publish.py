@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -121,8 +123,21 @@ class FakeGitHub:
             log=str(self.log_path), state=str(self.state_path), fail=str(self.fail_path), url=PR_URL
         )
         (self.bin_dir / "gh_fake.py").write_text(script, encoding="utf-8")
-        self.command = self.bin_dir / "gh.cmd"
-        self.command.write_text('@echo off\r\npython "%~dp0gh_fake.py" %*\r\n', encoding="ascii")
+        # The shim must be named "gh" and be executable on POSIX: the
+        # GitHub runners ship a real gh, so a Windows-only ".cmd" shim is
+        # bypassed and the real (unauthenticated) gh is invoked instead.
+        if os.name == "nt":
+            self.command = self.bin_dir / "gh.cmd"
+            self.command.write_text('@echo off\r\npython "%~dp0gh_fake.py" %*\r\n', encoding="ascii")
+        else:
+            self.command = self.bin_dir / "gh"
+            self.command.write_text(
+                f"""#!/bin/sh
+exec {shlex.quote(sys.executable)} {shlex.quote(str(self.bin_dir / "gh_fake.py"))} "$@"
+""",
+                encoding="utf-8",
+            )
+            self.command.chmod(0o755)
 
     def activate(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("PATH", f"{self.bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")

@@ -11,6 +11,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -351,14 +353,28 @@ def test_fake_gh_on_path_is_discoverable_and_executable(tmp_path: Path, monkeypa
         "else:\n    print('ok')\n",
         encoding="utf-8",
     )
-    (bin_dir / "gh.cmd").write_text('@echo off\r\npython "%~dp0fake_gh.py" %*\r\n', encoding="ascii")
+    # The shim must be named "gh" and be executable on POSIX: the GitHub
+    # runners ship a real gh, so a Windows-only ".cmd" shim is bypassed and
+    # the real (unauthenticated) gh is invoked instead.
+    if os.name == "nt":
+        shim = bin_dir / "gh.cmd"
+        shim.write_text('@echo off\r\npython "%~dp0fake_gh.py" %*\r\n', encoding="ascii")
+    else:
+        shim = bin_dir / "gh"
+        shim.write_text(
+            f"""#!/bin/sh
+exec {shlex.quote(sys.executable)} {shlex.quote(str(bin_dir / "fake_gh.py"))} "$@"
+""",
+            encoding="utf-8",
+        )
+        shim.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
 
     import shutil
 
     resolved = shutil.which("gh")
     assert resolved is not None
-    assert Path(resolved).name.lower() == "gh.cmd"
+    assert Path(resolved).name.lower() == shim.name.lower()
 
     runner = SubprocessRunner()
     result = runner.run([resolved, "--version"], cwd=tmp_path, timeout=30)

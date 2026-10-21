@@ -9,6 +9,7 @@ Docker -- so they run on every platform in CI.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -145,12 +146,17 @@ def test_global_options_are_accepted() -> None:
     for option in ("--config", "--provider", "--model", "--no-model", "--offline", "--yes", "--json"):
         assert option in registered, f"{option} is missing from the global options"
 
-    # The help must still list them. The width is pinned because the wrapping
-    # depends on it.
-    result = CliRunner(env={"COLUMNS": "200"}).invoke(APP, ["--help"])
+    # The help must still list them. Two things make the rendered text hard to
+    # assert on directly: rich word-wraps the option column to the console
+    # width, and when the output is a terminal (GITHUB_ACTIONS forces one) its
+    # highlighter colours parts of an option name separately, so the literal
+    # text is split by escape codes. The width is pinned and the styling is
+    # stripped, so what is checked is the text a user reads.
+    result = CliRunner(env={"COLUMNS": "200", "NO_COLOR": "1"}).invoke(APP, ["--help"])
     assert result.exit_code == 0
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
     for option in ("--config", "--provider", "--model", "--no-model", "--offline", "--yes", "--json"):
-        assert option in result.stdout, f"{option} is missing from the global options"
+        assert option in plain, f"{option} is missing from the global options"
 
 
 # ---------------------------------------------------------------------------

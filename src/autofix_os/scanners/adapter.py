@@ -33,7 +33,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Protocol, runtime_checkable
 
 #: Bumped whenever parsing/normalisation semantics change, so stored evidence
@@ -193,6 +193,13 @@ def to_repo_relative(path: str | None, root: Path | str) -> str | None:
         if candidate.is_absolute():
             relative = candidate.resolve().relative_to(Path(root).resolve())
             cleaned = str(relative)
+        elif PureWindowsPath(cleaned).is_absolute():
+            # A Windows path reported by a scanner, read on a POSIX host:
+            # Path() does not treat it as absolute, so it would be stored
+            # verbatim and the machine-specific prefix would leak into the
+            # fingerprint. It is outside the root either way, so it falls
+            # back to the file name, as the absolute branch does.
+            cleaned = PureWindowsPath(cleaned).name
         elif cleaned.startswith("/"):
             # A root-anchored POSIX path that Path() does not treat as absolute
             # (Windows): scanners such as checkov report "/Dockerfile" for a file
