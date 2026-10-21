@@ -361,7 +361,7 @@ def test_osv_scanner_findings_parsed():
     assert f["symbol"] == "requests"
     locator = f["evidence"]["locator"]
     assert locator["path"] == "poetry.lock"
-    assert locator["line"] == None
+    assert locator["line"] is None
 
 
 def test_osv_legacy_shape_parsed():
@@ -539,7 +539,7 @@ def test_trivy_findings_parsed():
     assert f1["symbol"] == "left-pad"
     locator = f1["evidence"]["locator"]
     assert locator["path"] == "package-lock.json"
-    assert locator["line"] == None
+    assert locator["line"] is None
 
     f2 = res.findings[1]
     assert f2["category"] == "iac"
