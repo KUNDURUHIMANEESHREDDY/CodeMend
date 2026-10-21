@@ -703,6 +703,8 @@ class ScanService:
             scanners_truncated=scanners_truncated,
             cap=int(self.config.scanners.max_output_bytes),
             clean=clean,
+            scanner_runtime=scanner_runtime,
+            scanner_runtime_reason=scanner_runtime_reason,
         )
 
         return ScanResult(
@@ -796,6 +798,8 @@ class ScanService:
         scanners_truncated: list[str] | None = None,
         cap: int = 0,
         clean: bool,
+        scanner_runtime: str = "unknown",
+        scanner_runtime_reason: str | None = None,
     ) -> str:
         parts = [
             f"Scan finished: {findings_count} finding(s) "
@@ -812,6 +816,13 @@ class ScanService:
                 f"Truncated scanner report(s) at the {cap} byte output cap: "
                 f"{', '.join(scanners_truncated)}. Those reports were cut, so their "
                 "findings may be incomplete; this is not a tool failure."
+            )
+        if scanner_runtime == "host":
+            parts.append(
+                "The scanner tools ran on the host"
+                + (f": {scanner_runtime_reason}" if scanner_runtime_reason else "")
+                + ". The configured container runtime could not be honoured, so "
+                "this scan was not isolated."
             )
         if clean:
             parts.append("No blocking condition was found by the scanners that ran.")
