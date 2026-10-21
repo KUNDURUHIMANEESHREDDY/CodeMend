@@ -40,6 +40,7 @@ from autofix_os.domain.errors import (
     ConfigurationError,
     PolicyViolationError,
 )
+from autofix_os.llm.budget import BudgetLedger, PriceTable, estimate_tokens
 from autofix_os.llm.contract import (
     OutputBudget,
     ProviderHealth,
@@ -164,6 +165,8 @@ class OpenAICompatibleProvider:
         retry_backoff_seconds: float = 0.5,
         json_mode: bool = True,
         endpoint_path: str = "/chat/completions",
+        price_table: PriceTable | None = None,
+        cost_budget_cents: float | None = None,
     ) -> None:
         clean_name = (provider_name or "").strip().lower()
         clean_model = (model or "").strip()
@@ -213,6 +216,13 @@ class OpenAICompatibleProvider:
         self._request_count = 0
         self._last_metadata: LLMMetadata | None = None
         self._last_usage = LLMUsage()
+        # The ledger is what makes the cost caps enforceable: it is per
+        # provider instance, so it is per workflow. ``None`` means "no run cap".
+        self._cost_budget_cents = cost_budget_cents
+        self._ledger = BudgetLedger(
+            price_table=price_table if price_table is not None else PriceTable(),
+            max_cost_cents_per_run=cost_budget_cents,
+        )
 
     # -- public metadata ---------------------------------------------------
 
@@ -224,6 +234,16 @@ class OpenAICompatibleProvider:
     @property
     def total_tokens_used(self) -> int:
         return self._total_tokens_used
+
+    @property
+    def total_cost_cents(self) -> float:
+        """The cost charged to this provider instance so far, in cents."""
+        return self._ledger.total_cost_cents
+
+    @property
+    def budget_exhausted(self) -> bool:
+        """True once a budget was broken and no further call is allowed."""
+        return self._ledger.tripped
 
     @property
     def request_count(self) -> int:
@@ -257,6 +277,8 @@ class OpenAICompatibleProvider:
             "total_tokens_used": self._total_tokens_used,
             "token_budget": self._token_budget,
             "estimated_cost_cents": usage.estimated_cost_cents,
+            "total_cost_cents": self._ledger.total_cost_cents,
+            "cost_budget_cents": self._cost_budget_cents,
         }
 
     def __repr__(self) -> str:
@@ -282,6 +304,12 @@ class OpenAICompatibleProvider:
             problems.append("no API key is configured for the openai provider")
         if self._token_budget - self._total_tokens_used <= 0:
             problems.append("the per-run token budget is exhausted")
+        if (
+            self._cost_budget_cents is not None
+            and self._cost_budget_cents >= 0
+            and self._ledger.total_cost_cents >= self._cost_budget_cents
+        ):
+            problems.append("the per-run cost budget is exhausted")
         detail = "; ".join(problems) or f"ready: {self.endpoint}{self._endpoint_path}"
         return ProviderHealth(
             ok=not problems, provider=self.name, model=self.model, detail=detail
@@ -538,7 +566,37 @@ class OpenAICompatibleProvider:
         usage = self._parse_usage(envelope)
         return parsed, usage, latency, attempts
 
-    def _record_usage(self, usage: LLMUsage, latency: float, attempts: int) -> LLMMetadata:
+    def _preflight_cost(
+        self,
+        *,
+        prompt: str,
+        schema: dict[str, Any] | None,
+        max_tokens: int,
+        budget: BudgetConfig,
+    ) -> float:
+        """Refuse the call when its worst case already breaks a cap.
+
+        The estimate is deliberately pessimistic: the completion is priced at
+        the maximum the request may produce, so a call that cannot stay under
+        the cap is never sent. Returns the estimated cost in cents.
+        """
+        estimated_prompt_tokens = estimate_tokens(prompt) + estimate_tokens(
+            json.dumps(schema or {}, separators=(",", ":"), sort_keys=True)
+        )
+        return self._ledger.preflight(
+            model=self.model,
+            estimated_prompt_tokens=estimated_prompt_tokens,
+            max_completion_tokens=max_tokens,
+            max_cost_cents=budget.max_cost_cents,
+        )
+
+    def _record_usage(
+        self,
+        usage: LLMUsage,
+        latency: float,
+        attempts: int,
+        budget: BudgetConfig,
+    ) -> LLMMetadata:
         self._request_count += 1
         self._total_tokens_used += usage.total_tokens
         metadata = LLMMetadata(
@@ -550,7 +608,17 @@ class OpenAICompatibleProvider:
         )
         self._last_metadata = metadata
         self._last_usage = usage
+        # The reported usage is charged first: the money was spent, and the
+        # cost cap is the breach an operator can act on. The token cap is
+        # checked afterwards, so a call that broke both says so about the cost.
+        usage.estimated_cost_cents = self._ledger.settle(
+            model=self.model,
+            prompt_tokens=usage.prompt_tokens,
+            completion_tokens=usage.completion_tokens,
+            max_cost_cents=budget.max_cost_cents,
+        )
         if self._total_tokens_used > self._token_budget:
+            self._ledger.trip("the per-run token budget is exhausted")
             raise BudgetExceededError(
                 f"LLM token budget exceeded: {self._total_tokens_used} used, "
                 f"budget {self._token_budget}."
@@ -582,13 +650,19 @@ class OpenAICompatibleProvider:
             raise ConfigurationError("LLM timeout must be greater than zero seconds.")
         effective_max_tokens = self._effective_max_tokens(max_tokens)
         effective_timeout = min(float(timeout), self._timeout_seconds)
+        budget = BudgetConfig(
+            max_tokens=effective_max_tokens, timeout_seconds=effective_timeout
+        )
+        self._preflight_cost(
+            prompt=prompt, schema=schema, max_tokens=effective_max_tokens, budget=budget
+        )
         parsed, usage, latency, attempts = self._chat(
             prompt,
             schema,
             max_tokens=effective_max_tokens,
             timeout_seconds=effective_timeout,
         )
-        self._record_usage(usage, latency, attempts)
+        self._record_usage(usage, latency, attempts, budget)
         return validate_provider_payload(parsed)
 
     def generate_structured(
@@ -609,13 +683,19 @@ class OpenAICompatibleProvider:
         effective_timeout = min(
             float(effective_budget.timeout_seconds), self._timeout_seconds
         )
+        self._preflight_cost(
+            prompt=prompt,
+            schema=schema.model_json_schema(),
+            max_tokens=effective_max_tokens,
+            budget=effective_budget,
+        )
         parsed, usage, latency, attempts = self._chat(
             prompt,
             schema.model_json_schema(),
             max_tokens=effective_max_tokens,
             timeout_seconds=effective_timeout,
         )
-        metadata = self._record_usage(usage, latency, attempts)
+        metadata = self._record_usage(usage, latency, attempts, effective_budget)
         validated = validate_provider_output(parsed, schema)
         return LLMResponse(
             parsed=validated,
@@ -675,6 +755,8 @@ def build_llm_provider(
             model=(llm_config.model or "").strip() or "default",
             timeout_seconds=float(max(int(llm_config.request_timeout_seconds), 1)),
             data_sharing_consent=bool(llm_config.data_sharing_consent),
+            price_table=PriceTable.from_config(llm_config),
+            cost_budget_cents=llm_config.cost_ceiling_cents,
         )
 
     if provider_name in UNSUPPORTED_PROVIDERS:
@@ -724,4 +806,6 @@ def build_llm_provider(
         data_sharing_consent=llm_config.data_sharing_consent,
         max_output_tokens=min(DEFAULT_MAX_OUTPUT_TOKENS, token_budget),
         transport=transport,
+        price_table=PriceTable.from_config(llm_config),
+        cost_budget_cents=llm_config.cost_ceiling_cents,
     )

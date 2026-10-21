@@ -8,12 +8,15 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Generic, NoReturn, Protocol, TypeVar, runtime_checkable
+from typing import TYPE_CHECKING, Any, Generic, NoReturn, Protocol, TypeVar, runtime_checkable
 
 from pydantic import BaseModel, ValidationError
 
 from autofix_os.domain.errors import AutoFixError, ConfigurationError
 from autofix_os.domain.exit_codes import ExitCode
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from autofix_os.llm.budget import PriceTable
 
 #: The one secret pattern list. It is imported, not copied: a private copy
 #: here once covered 5 shapes while the artifact path covered 14, so 7 of 9
@@ -310,15 +313,39 @@ class FakeLLMProvider:
         model: str = "fake-default",
         name: str = "fake",
         cost_per_token_cents: float = 0.0001,
+        price_table: PriceTable | None = None,
+        cost_budget_cents: float | None = None,
     ):
+        from autofix_os.llm import budget as _budget
+
         self.name = name
         self.model = model
         self._response = response or {}
         self._responses = list(responses) if responses else []
         self._default_prompt_tokens = prompt_tokens
         self._default_completion_tokens = completion_tokens
-        self._cost_per_token_cents = cost_per_token_cents
         self.call_history: list[dict[str, Any]] = []
+        # One cost model for every provider: the price table. The historical
+        # flat rate is expressed as a table so a cost is computed in exactly
+        # one place, whatever the provider.
+        self._ledger = _budget.BudgetLedger(
+            price_table=(
+                price_table
+                if price_table is not None
+                else _budget.PriceTable.from_flat_rate(cost_per_token_cents)
+            ),
+            max_cost_cents_per_run=cost_budget_cents,
+        )
+
+    @property
+    def total_cost_cents(self) -> float:
+        """The cost charged to this provider instance so far, in cents."""
+        return self._ledger.total_cost_cents
+
+    @property
+    def budget_exhausted(self) -> bool:
+        """True once a budget was broken and no further call is allowed."""
+        return self._ledger.tripped
 
     def _invoke_raw(
         self, prompt: str, schema: dict[str, Any], budget: BudgetConfig
@@ -390,6 +417,17 @@ class FakeLLMProvider:
         start_time = time.perf_counter()
         json_schema = schema.model_json_schema()
 
+        # Before the call: refuse it when its worst case already breaks a cap.
+        # Nothing is sent to the provider in that case.
+        from autofix_os.llm import budget as _budget
+
+        self._ledger.preflight(
+            model=self.model,
+            estimated_prompt_tokens=_budget.estimate_tokens(prompt),
+            max_completion_tokens=budget.max_tokens,
+            max_cost_cents=budget.max_cost_cents,
+        )
+
         retries = 0
         last_error: Exception | None = None
         raw_dict: dict[str, Any] | None = None
@@ -417,15 +455,19 @@ class FakeLLMProvider:
             )
 
         total_tokens = self._default_prompt_tokens + self._default_completion_tokens
+        # The reported usage is charged first: the money was spent, and the
+        # cost cap is the breach an operator can act on. The token cap is
+        # checked afterwards, so a call that broke both says so about the cost.
+        cost_cents = self._ledger.settle(
+            model=self.model,
+            prompt_tokens=self._default_prompt_tokens,
+            completion_tokens=self._default_completion_tokens,
+            max_cost_cents=budget.max_cost_cents,
+        )
         if total_tokens > budget.max_tokens:
+            self._ledger.trip("the per-request token budget is exhausted")
             raise BudgetExceededError(
                 f"LLM token budget exceeded: {total_tokens} > {budget.max_tokens}"
-            )
-
-        cost_cents = total_tokens * self._cost_per_token_cents
-        if cost_cents > budget.max_cost_cents:
-            raise BudgetExceededError(
-                f"LLM cost budget exceeded: {cost_cents:.2f} > {budget.max_cost_cents:.2f} cents"
             )
 
         # The mock provider is reachable from production configuration
