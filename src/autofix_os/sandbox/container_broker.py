@@ -29,6 +29,17 @@ from autofix_os.security.redaction import redact_text
 #: credentials or grant control of the container runtime itself if mounted.
 FORBIDDEN_MOUNT_PARTS = frozenset({".ssh", ".aws", ".azure", ".kube", ".gnupg", ".docker"})
 
+#: How long the daemon probe may take. A cold Docker Desktop answers
+#: ``docker info`` in tens of seconds (39 on the machine this was measured on),
+#: and the scan path is fail-closed: a probe that gives up early turns a
+#: working runtime into an "unusable" one and refuses the scan with exit 9.
+PROBE_TIMEOUT_SECONDS = 60
+
+#: How long the image probe may take. The daemon is warm by then, and the
+#: same reasoning applies: an early give-up would refuse a scan the runtime
+#: could have served.
+IMAGE_PROBE_TIMEOUT_SECONDS = 30
+
 #: Mount basenames for runtime control sockets and Windows named pipes.
 FORBIDDEN_MOUNT_NAMES = frozenset({"docker.sock", "podman.sock", "docker_engine"})
 
@@ -205,7 +216,7 @@ class ContainerSandboxBroker:
         img = image or self.image
         bin_path = shutil.which(self.docker_bin) or self.docker_bin
         returncode, _ = self.run_captured(
-            [bin_path, "image", "inspect", img], timeout=30
+            [bin_path, "image", "inspect", img], timeout=IMAGE_PROBE_TIMEOUT_SECONDS
         )
         return returncode == 0
 
@@ -213,11 +224,11 @@ class ContainerSandboxBroker:
         bin_path = shutil.which(self.docker_bin) or self.docker_bin
         returncode, _ = self.run_captured(
             [bin_path, "info"],
-            # A cold Docker Desktop answers `docker info` in tens of seconds (39 on
-            # the machine this was built on). The scan path is fail-closed, so a
-            # probe that gives up too early turns a working runtime into an
-            # "unusable" one and refuses the scan.
-            timeout=60,
+            # A cold Docker Desktop answers `docker info` in tens of seconds (39
+            # on the machine this was built on). The scan path is fail-closed,
+            # so a probe that gives up too early turns a working runtime into
+            # an "unusable" one and refuses the scan.
+            timeout=PROBE_TIMEOUT_SECONDS,
         )
         return returncode == 0
 

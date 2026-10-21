@@ -339,3 +339,48 @@ def test_host_subprocess_sites_are_allowlisted() -> None:
         "these modules spawn a host process outside sandbox/executor.py: "
         + ", ".join(sorted(unexpected))
     )
+
+
+def test_a_slow_docker_daemon_is_still_honoured(monkeypatch) -> None:
+    """A cold daemon answers slowly; the probe must wait for it.
+
+    ``docker info`` took 39 seconds on the host where this was measured. The
+    scan path is fail-closed, so a probe that gives up early turns a working
+    runtime into an "unusable" one and refuses the scan with exit 9. The fake
+    answers after eleven seconds - longer than the ten the probe used to
+    allow - so it fails if the timeout is tightened again.
+    """
+    import subprocess
+    import time
+
+    from autofix_os.sandbox import container_broker as broker_module
+
+    class _SlowProc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):  # noqa: ANN001, ANN202
+        # Behave like subprocess.run: a slow child that outruns the budget
+        # raises TimeoutExpired, exactly as the real one does.
+        budget = kwargs.get("timeout")
+        started = time.monotonic()
+        time.sleep(11)
+        if budget is not None and time.monotonic() - started > budget:
+            raise subprocess.TimeoutExpired(cmd, budget)
+        return _SlowProc()
+
+    monkeypatch.setattr(broker_module.subprocess, "run", fake_run)
+    broker = broker_module.ContainerSandboxBroker(image="autofix-sandbox:test")
+
+    assert broker.is_available() is True
+
+
+def test_the_probe_timeouts_are_named_and_generous() -> None:
+    from autofix_os.sandbox.container_broker import (
+        IMAGE_PROBE_TIMEOUT_SECONDS,
+        PROBE_TIMEOUT_SECONDS,
+    )
+
+    assert PROBE_TIMEOUT_SECONDS >= 60
+    assert IMAGE_PROBE_TIMEOUT_SECONDS >= 30
