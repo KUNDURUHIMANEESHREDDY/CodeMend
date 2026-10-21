@@ -71,7 +71,11 @@ def _spawn(command: list[str], cwd: Path, env: dict[str, str]) -> subprocess.Pop
             encoding="utf-8",
             errors="replace",
             env=env,
-            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+            # ``CREATE_NEW_PROCESS_GROUP`` only exists in the Windows build of
+            # the subprocess module. Reading it through getattr keeps the
+            # module importable and type-checkable on POSIX, where the branch
+            # above is never taken.
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
     return subprocess.Popen(
         command,

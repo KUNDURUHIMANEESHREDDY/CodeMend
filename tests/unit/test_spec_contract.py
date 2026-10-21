@@ -137,7 +137,17 @@ def test_config_group_has_show_and_validate() -> None:
 
 def test_global_options_are_accepted() -> None:
     """The proposal's option set is global, so every command must accept it."""
-    result = CliRunner().invoke(APP, ["--help"])
+    # The contract is the set of options the root command registers, not the
+    # rendered help text: rich word-wraps the option column to the console
+    # width, so a narrow runner (the Windows CI job) splits an option name
+    # across lines and the rendered string no longer contains it.
+    registered = {opt for param in get_command(APP).params for opt in param.opts}
+    for option in ("--config", "--provider", "--model", "--no-model", "--offline", "--yes", "--json"):
+        assert option in registered, f"{option} is missing from the global options"
+
+    # The help must still list them. The width is pinned because the wrapping
+    # depends on it.
+    result = CliRunner(env={"COLUMNS": "200"}).invoke(APP, ["--help"])
     assert result.exit_code == 0
     for option in ("--config", "--provider", "--model", "--no-model", "--offline", "--yes", "--json"):
         assert option in result.stdout, f"{option} is missing from the global options"

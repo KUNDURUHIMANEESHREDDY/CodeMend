@@ -196,7 +196,10 @@ class VerificationCheck(Base):
     command_or_rule: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="skipped")  # passed/failed/skipped/inconclusive
     exit_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    duration_seconds: Mapped[float | None] = mapped_column(nullable=True)
+    # The type is named explicitly: SQLAlchemy 2.1 infers Double() for a bare
+    # Mapped[float], which then disagrees with the Float() column the initial
+    # migration created, and alembic's schema comparison reports the drift.
+    duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     output_reference: Mapped[str | None] = mapped_column(Text, nullable=True)
     #: Spec 14.1 (``verification_results``): the same check's result against the
     #: pristine base tree, and against the candidate patch. Storing both is what
