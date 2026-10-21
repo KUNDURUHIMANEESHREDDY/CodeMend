@@ -117,6 +117,36 @@ class ResourceLimitsConfig(_StrictModel):
     total_findings_cap: int = 20
 
 
+class ModelPriceConfig(_StrictModel):
+    """The price of one model, in cents per million tokens.
+
+    The two rates are kept apart because vendors charge prompt and completion
+    tokens differently, and the completion is what a repair workflow spends.
+    """
+
+    input_cents_per_million: float = 0.0
+    output_cents_per_million: float = 0.0
+
+
+#: A snapshot of public list prices, used when the operator names no price of
+#: their own. ``ponytail:`` these are a snapshot, not a live price feed: a
+#: stale entry makes the cost cap wrong (too loose or too tight), not merely
+#: imprecise. Override any entry in ``config.toml`` (``[llm.prices.<model>]``)
+#: and refresh this table when the vendor changes a price.
+DEFAULT_MODEL_PRICES: dict[str, ModelPriceConfig] = {
+    "gpt-4o": ModelPriceConfig(input_cents_per_million=250.0, output_cents_per_million=1000.0),
+    "gpt-4o-mini": ModelPriceConfig(input_cents_per_million=15.0, output_cents_per_million=60.0),
+    "gpt-4.1": ModelPriceConfig(input_cents_per_million=200.0, output_cents_per_million=800.0),
+    "gpt-4.1-mini": ModelPriceConfig(input_cents_per_million=40.0, output_cents_per_million=160.0),
+    # MiniMax publishes one price for the M2 family and one for M3: $0.30 per
+    # million input tokens, $1.20 per million output tokens. The prefix
+    # matches every point release (m2, m2.1, m2.5, m2.7, m3.x). An operator
+    # who buys through a router at a different price overrides the entry.
+    "minimax-m2": ModelPriceConfig(input_cents_per_million=30.0, output_cents_per_million=120.0),
+    "minimax-m3": ModelPriceConfig(input_cents_per_million=30.0, output_cents_per_million=120.0),
+}
+
+
 class LLMConfig(_StrictModel):
     #: The runtime default is "no model" (``none``). The deterministic test
     #: double (``mock``) stays available, but only when it is asked for.
@@ -130,6 +160,16 @@ class LLMConfig(_StrictModel):
     data_sharing_consent: bool = False
     #: Upper bound on the characters of repository context sent to a provider.
     max_context_chars: int = 30000
+    #: Per-model prices, used to turn reported token usage into a cost so the
+    #: cost caps can actually be enforced. A model id matches its own entry
+    #: exactly, or the longest entry it starts with (``gpt-4o`` covers
+    #: ``gpt-4o-2024-08-06``).
+    prices: dict[str, ModelPriceConfig] = Field(
+        default_factory=lambda: dict(DEFAULT_MODEL_PRICES)
+    )
+    #: The price applied to a model that has no entry in ``prices``. Zero
+    #: means "unpriced": the token caps still apply, the cost cap cannot.
+    default_price: ModelPriceConfig = Field(default_factory=ModelPriceConfig)
 
 
 class SandboxConfig(_StrictModel):
@@ -236,6 +276,10 @@ class StorageConfig(_StrictModel):
     worktrees_dir: Path | None = None
     artifact_retention_days: int = 30
     audit_retention_days: int = 90
+    #: Whether a retention sweep may delete an expired artifact at all. Set
+    #: this to ``false`` to keep every artifact and only report what would
+    #: have gone; the report is produced either way.
+    artifact_retention_enabled: bool = True
 
 
 class AutoFixConfig(_StrictModel):

@@ -24,7 +24,6 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
-import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,8 +51,10 @@ from autofix_os.domain.errors import (
     VerificationFailureError,
 )
 from autofix_os.domain.exit_codes import ExitCode
+from autofix_os.github.api import GhApiClient
 from autofix_os.github.publish import (
     AUTOFIX_BRANCH_PREFIX,
+    PUBLISH_REFUSED,
     GitHubPublisher,
     PublishOutcome,
     PublishRequest,
@@ -65,6 +66,8 @@ from autofix_os.github.publish import (
     validate_head_branch,
 )
 from autofix_os.github.runner import CommandRunner, SubprocessRunner
+from autofix_os.patching.diff_policy import DiffPolicy
+from autofix_os.persistence.run_records import patch_digest
 from autofix_os.telemetry.logging import sanitize_terminal_string
 
 #: Durable idempotency scope for pull-request publication.
@@ -103,24 +106,18 @@ class GitHubService:
     # -- read-only helpers (unchanged behaviour) ---------------------------
 
     def get_auth_status(self) -> GitHubAuthStatus:
-        gh_bin = shutil.which("gh")
-        if not gh_bin:
-            raise AuthenticationError(
-                "GitHub CLI (gh) not found in PATH. Install from https://cli.github.com/",
-                ExitCode.AUTH_OR_PROVIDER_FAILURE,
-            )
+        """Report what the ``gh`` CLI is authenticated as.
 
-        proc = subprocess.run(
-            [gh_bin, "auth", "status"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=10,
-            check=False,
-        )
-        output = proc.stdout + proc.stderr
-        is_auth = proc.returncode == 0
+        The call goes through the command seam, so a test can answer it
+        without a ``gh`` binary and without touching the credential store.
+        The raw output is redacted and stripped of ANSI escapes before it is
+        returned: the token itself is never part of ``gh auth status``, and
+        nothing here may leak one.
+        """
+        gh_command = self._resolve_gh_command()
+        result = self._resolve_runner().run([*gh_command, "auth", "status"], timeout=10.0)
+        output = result.stdout + result.stderr
+        is_auth = result.ok
         account = None
         protocol = None
         scopes: list[str] = []
@@ -130,9 +127,11 @@ class GitHubService:
             if "Logged in to" in line_str and "account" in line_str:
                 account = line_str.split("account")[-1].strip().split()[0]
             elif "Git operations protocol:" in line_str:
-                protocol = line_str.split(":")[-1].strip()
+                protocol = line_str.split(":", 1)[-1].strip()
             elif "Token scopes:" in line_str:
-                raw_scopes = line_str.split(":")[-1].strip().replace("'", "").split(",")
+                # Split on the first colon only: a scope such as
+                # ``read:org`` carries one of its own.
+                raw_scopes = line_str.split(":", 1)[-1].strip().replace("'", "").split(",")
                 scopes = [s.strip() for s in raw_scopes if s.strip()]
 
         return GitHubAuthStatus(
@@ -148,20 +147,18 @@ class GitHubService:
         if not gh_bin:
             raise AuthenticationError("GitHub CLI (gh) not installed", ExitCode.AUTH_OR_PROVIDER_FAILURE)
 
-        proc = subprocess.run(
+        result = self._resolve_runner().run(
             [gh_bin, "repo", "list", "--limit", str(limit), "--json", "nameWithOwner"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=15,
-            check=False,
+            timeout=15.0,
         )
-        if proc.returncode != 0:
-            raise AuthenticationError(f"Failed to list GitHub repositories: {proc.stderr.strip()}", ExitCode.AUTH_OR_PROVIDER_FAILURE)
+        if not result.ok:
+            raise AuthenticationError(
+                f"Failed to list GitHub repositories: {result.stderr.strip()}",
+                ExitCode.AUTH_OR_PROVIDER_FAILURE,
+            )
 
         try:
-            data = json.loads(proc.stdout)
+            data = json.loads(result.stdout)
             return [item["nameWithOwner"] for item in data if "nameWithOwner" in item]
         except Exception:
             return []
@@ -172,39 +169,21 @@ class GitHubService:
             raise AuthenticationError("GitHub CLI (gh) not installed", ExitCode.AUTH_OR_PROVIDER_FAILURE)
 
         target_dir = self.github_cache_dir / owner_repo.replace("/", "_")
+        runner = self._resolve_runner()
         if target_dir.exists():
-            subprocess.run(
-                ["git", "fetch", "origin"],
-                cwd=str(target_dir),
-                capture_output=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=60,
-            )
+            runner.run(["git", "fetch", "origin"], cwd=target_dir, timeout=60.0)
             if ref:
-                subprocess.run(
-                    ["git", "checkout", ref],
-                    cwd=str(target_dir),
-                    capture_output=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=30,
-                )
+                runner.run(["git", "checkout", ref], cwd=target_dir, timeout=30.0)
         else:
             cmd = [gh_bin, "repo", "clone", owner_repo, str(target_dir), "--", "--depth=50"]
             if ref:
                 cmd.extend(["--branch", ref])
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=120,
-                check=False,
-            )
-            if proc.returncode != 0:
-                raise AutoFixError(f"Failed to clone GitHub repository {owner_repo}: {proc.stderr.strip()}", ExitCode.AUTH_OR_PROVIDER_FAILURE)
+            result = runner.run(cmd, timeout=120.0)
+            if not result.ok:
+                raise AutoFixError(
+                    f"Failed to clone GitHub repository {owner_repo}: {result.stderr.strip()}",
+                    ExitCode.AUTH_OR_PROVIDER_FAILURE,
+                )
 
         return target_dir
 
@@ -333,8 +312,18 @@ class GitHubService:
             gh_command=self._resolve_gh_command(),
             work_dir=self._work_dir,
             remote=self._remote,
+            diff_policy=DiffPolicy.from_config(self.config),
         )
         outcome = publisher.publish(request)
+
+        if outcome.status == PUBLISH_REFUSED:
+            # The publisher refused the patch itself (an unattested diff, or a
+            # diff that violates the diff policy). Nothing was committed,
+            # pushed or opened, and a refusal must not be recorded as a
+            # durable publication: it is the project's refusal error.
+            raise PolicyViolationError(
+                outcome.refusal_reason or "Publication Gate Rejected: the publication was refused."
+            )
 
         result_ref = encode_result_ref(outcome.pr_url, outcome.pr_number, outcome.commit_sha)
         if existing is None:
@@ -400,6 +389,7 @@ class GitHubService:
             except OSError:
                 text = ""
             if text.strip():
+                self._attest_patch(text, patch_art, artifact)
                 return text
         patch = (
             db.query(Patch)
@@ -407,7 +397,37 @@ class GitHubService:
             .order_by(Patch.created_at.desc())
             .first()
         )
-        return (patch.diff or "") if patch is not None else ""
+        diff = (patch.diff or "") if patch is not None else ""
+        if diff.strip():
+            self._attest_patch(diff, patch_art, None)
+        return diff
+
+    def _attest_patch(
+        self, diff_text: str, patch_art: PatchArtifact, artifact: Artifact | None
+    ) -> None:
+        """Refuse a patch whose bytes are not the ones that were verified.
+
+        The local apply path compares the digest of the exact patch text with
+        the digest recorded in the approval and refuses when the two differ.
+        The publication path has to do the same: the checksum printed in the
+        pull-request body is an attestation only if the diff that is committed
+        and pushed is the diff that was verified.
+        """
+        digest = patch_digest(diff_text)
+        recorded: list[tuple[str | None, str]] = [
+            (patch_art.content_hash, "patch artifact content hash")
+        ]
+        if artifact is not None:
+            recorded.append((artifact.checksum_sha256, "patch artifact checksum"))
+        for value, label in recorded:
+            if not value:
+                continue
+            if digest != value.strip().lower():
+                raise PolicyViolationError(
+                    "Publication Gate Rejected: the patch that would be published does not match "
+                    f"the {label} recorded with the verified repair ({value[:12]} != {digest[:12]}); "
+                    "refusing to publish an unattested patch."
+                )
 
     def _load_changed_files(
         self, db: Session, patch_art: PatchArtifact, attempt: RepairAttempt
@@ -504,6 +524,40 @@ class GitHubService:
             },
         )
         db.commit()
+
+    # -- GitHub REST API ------------------------------------------------------
+
+    def api_client(self) -> GhApiClient:
+        """The REST API client, on the same command seam as publication."""
+        return GhApiClient(self._resolve_runner(), gh_command=self._resolve_gh_command())
+
+    def create_pull_request(
+        self,
+        owner: str,
+        repo: str,
+        *,
+        title: str,
+        body: str,
+        head: str,
+        base: str,
+        draft: bool = False,
+    ) -> dict[str, Any]:
+        """Open a pull request through the GitHub REST API.
+
+        Every API failure keeps its own type (not found, forbidden, rate
+        limit, invalid payload, server error), so the caller can say what to
+        do about it. See :mod:`autofix_os.github.api`.
+        """
+        response = self.api_client().create_pull_request(
+            owner,
+            repo,
+            title=title,
+            body=body,
+            head=head,
+            base=base,
+            draft=draft,
+        )
+        return response.body
 
     # -- injection helpers --------------------------------------------------
 

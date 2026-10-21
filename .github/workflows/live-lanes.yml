@@ -1,0 +1,144 @@
+name: Live lanes
+
+# The two opt-in lanes the committed CI does NOT run:
+#   * a real GitHub pull request (a draft PR in this repository), and
+#   * a real LLM call against a real provider.
+#
+# WHY self-hosted: the LLM lane talks to an OpenAI-compatible router that
+# runs on the operator's machine (http://localhost:20128 by default), and a
+# GitHub-hosted runner cannot reach a localhost endpoint at all. The GitHub
+# lane needs a `gh` that owns its credentials, and the product deliberately
+# strips token environment variables from every child process
+# (src/autofix_os/github/runner.py, ENV_ALLOWLIST), so a GITHUB_TOKEN in the
+# job environment is NOT enough to authenticate the product's own `gh` calls.
+#
+# WHY `gh auth login --with-token` and not an environment variable: GH_TOKEN
+# and GITHUB_TOKEN are scrubbed out of the child environment on purpose
+# (tests/unit/test_github_publish.py, tests/unit/test_github_service_env.py).
+# GH_CONFIG_DIR IS on that allowlist, so a credential store on disk is the
+# only thing the product's `gh` calls can use.
+on:
+  schedule:
+    # Weekly, like the security workflow. The minute is off the hour so this
+    # does not pile onto the same runner minute as every other cron.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  # The draft pull request needs a branch pushed (contents) and a pull
+  # request opened and closed (pull-requests).
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: live-lanes
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  live-lanes:
+    name: live lanes (self-hosted)
+    # The runner must carry the labels below AND have `gh`, Python 3.11+ and
+    # the LLM router running on the host.
+    runs-on: [self-hosted, windows]
+    timeout-minutes: 30
+    env:
+      # On the ENV_ALLOWLIST, so the product's own `gh` calls find the
+      # credential store. Every step must use the SAME directory.
+      GH_CONFIG_DIR: ${{ github.workspace }}/.gh-config
+      # A prompt would hang the job until the timeout kills it.
+      GH_PROMPT_DISABLED: "1"
+      PYTHONIOENCODING: "utf-8"
+      # The endpoint and the model are configuration, not secrets: they can be
+      # repository variables, and the fallback is what the lane was proven on.
+      AUTOFIX_LLM_ENDPOINT: ${{ vars.AUTOFIX_LLM_ENDPOINT || 'http://localhost:20128/v1' }}
+      AUTOFIX_LLM_MODEL: ${{ vars.AUTOFIX_LLM_MODEL || 'cl/minimax/minimax-m3.1-flash:free' }}
+    steps:
+      - name: Check out the repository
+        # v7, the version every other workflow in this repository uses. An
+        # older checkout runs on the deprecated Node 20 runtime and the job
+        # is refused before it starts.
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Preflight - the tools this lane needs
+        env:
+          AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
+        run: |
+          set -euo pipefail
+          gh --version
+          python --version
+          # The router is on the RUNNER host, not on GitHub. If it is not
+          # running the lane must fail here, loudly, and not look like a
+          # product defect three steps later.
+          curl --fail --silent --show-error \
+            --header "Authorization: Bearer $AUTOFIX_LLM_API_KEY" \
+            "$AUTOFIX_LLM_ENDPOINT/models" > /dev/null \
+            || { echo "the LLM router is not reachable at $AUTOFIX_LLM_ENDPOINT"; exit 1; }
+
+      - name: Install the project and the pinned test tools
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+          python -m pip install -r requirements-ci-dev.txt
+
+      - name: Authenticate gh into GH_CONFIG_DIR
+        env:
+          # Named something else on purpose: `gh auth login` refuses to store
+          # a token it found in GH_TOKEN/GITHUB_TOKEN, so the Actions token
+          # arrives under a name gh does not special-case.
+          GH_LOGIN_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_LOGIN_TOKEN" | gh auth login --hostname github.com --with-token
+          gh auth status
+
+      - name: Prepare the branch the live pull request is opened from
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git checkout -B autofix/live-contract-check origin/main
+          # The pull request needs a commit that main does not have, or the
+          # API refuses it ("No commits between main and ..."). The head and
+          # base are separate knobs (AUTOFIX_GITHUB_TEST_BRANCH /
+          # AUTOFIX_GITHUB_TEST_BASE), and the defaults are both "main".
+          printf 'live contract check %s\n' "$(date -u +%FT%TZ)" > .autofix-live-contract-check.txt
+          git add .autofix-live-contract-check.txt
+          git -c user.name="AutoFix OS CI" -c user.email="ci@autofix-os.invalid" \
+            commit -m "chore: live contract check marker"
+          git push origin autofix/live-contract-check
+
+      - name: Live GitHub contract - a real draft pull request
+        env:
+          AUTOFIX_LIVE_GITHUB_TESTS: "1"
+          AUTOFIX_GITHUB_LIVE_PR: "1"
+          AUTOFIX_GITHUB_TEST_REPO: ${{ github.repository }}
+          AUTOFIX_GITHUB_TEST_BRANCH: autofix/live-contract-check
+          AUTOFIX_GITHUB_TEST_BASE: main
+        run: |
+          set -euo pipefail
+          python -m pytest tests/unit/test_github_contract.py -v
+
+      - name: Close the draft pull request and delete the branch
+        # ALWAYS: a lane that opens a pull request and then fails leaves a
+        # draft pull request behind on every run.
+        if: always()
+        run: |
+          set -euo pipefail
+          for number in $(gh pr list --head autofix/live-contract-check --state open --json number --jq '.[].number'); do
+            gh pr close "$number" --comment "Closed by the AutoFix OS live lane." || true
+          done
+          git push origin --delete autofix/live-contract-check || true
+
+      - name: Live LLM provider - a real call, a real usage report
+        env:
+          AUTOFIX_LIVE_LLM_TESTS: "1"
+          AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
+        run: |
+          set -euo pipefail
+          python -m pytest tests/unit/test_cost_limits.py -v

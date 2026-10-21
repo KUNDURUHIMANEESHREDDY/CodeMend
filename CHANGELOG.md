@@ -9,6 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The live GitHub and LLM lanes run on a self-hosted runner**
+  (`.github/workflows/live-lanes.yml`). The GitHub contract and the LLM
+  provider tests are opt-in and no workflow referenced them, so both clauses
+  were proven once, by hand, and never continuously. The lane runs on a
+  self-hosted runner because the LLM lane needs a provider the runner can
+  reach, and because the GitHub lane needs a `gh` that owns its credentials.
+  A `GITHUB_TOKEN` in the job environment cannot authenticate the product's
+  own `gh` calls -- the product scrubs `GH_TOKEN` and `GITHUB_TOKEN` out of
+  every child process on purpose -- so the workflow authenticates `gh` with
+  `gh auth login --with-token` into `GH_CONFIG_DIR`, which is on that
+  allowlist. The pull-request lane pushes a marker commit first (the API
+  refuses a pull request whose head has no commit the base does not have) and
+  closes the pull request and deletes the branch afterwards even when the
+  lane fails.
+- **The GitHub API client** (`src/autofix_os/github/api.py`) and **the cost
+  ledger** (`src/autofix_os/llm/budget.py`). The client owns the `gh` command
+  seam and turns a real status code into the matching typed error; the ledger
+  prices a call from the usage the vendor reported, so the cost caps are
+  enforced and not merely reported. The live lanes, and the tests that
+  prove them, need both.
+- **Per-model prices in the configuration** (`[llm.prices.<model>]` in
+  `config.toml`, with a shipped snapshot in `config/schema.py`). A model id
+  matches its own entry exactly, then the longest entry it starts with
+  (`gpt-4o` covers `gpt-4o-2024-08-06`), and a model with no entry falls
+  back to `llm.default_price`, which is zero: the token caps still apply to
+  it, its cost cap cannot. The shipped prices are a snapshot of the public
+  list prices, not a live feed.
+
 - **Baseline-vs-candidate test comparison** (`RepoFixOS.md` section 6.6 step 7
   and section 9.3). The judging pytest run now happens twice -- against the
   pristine base tree and against the candidate -- and the verdict is decided from

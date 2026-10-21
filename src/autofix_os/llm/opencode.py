@@ -44,6 +44,7 @@ from autofix_os.domain.errors import (
     ConfigurationError,
     PolicyViolationError,
 )
+from autofix_os.llm.budget import BudgetLedger, PriceTable, estimate_tokens
 from autofix_os.llm.contract import (
     OutputBudget,
     ProviderHealth,
@@ -96,6 +97,8 @@ class OpenCodeCLIProvider:
         data_sharing_consent: bool = False,
         max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
         extra_args: tuple[str, ...] = (),
+        price_table: PriceTable | None = None,
+        cost_budget_cents: float | None = None,
     ) -> None:
         self.model = model
         self.executable = executable or os.environ.get(BIN_ENV_VAR, "opencode")
@@ -104,6 +107,13 @@ class OpenCodeCLIProvider:
         self.max_output_bytes = int(max_output_bytes)
         self.extra_args = tuple(extra_args)
         self.call_history: list[dict[str, Any]] = []
+        # The CLI does not report token usage, so its cost is an estimate of
+        # the completion size. The caps still apply: an estimate that is over
+        # the cap is refused.
+        self._ledger = BudgetLedger(
+            price_table=price_table if price_table is not None else PriceTable(),
+            max_cost_cents_per_run=cost_budget_cents,
+        )
 
     # -- health ------------------------------------------------------------
     def version(self) -> str | None:
@@ -268,6 +278,13 @@ class OpenCodeCLIProvider:
 
         start = time.perf_counter()
         attempts = 0
+        # Before the call: refuse it when its worst case already breaks a cap.
+        self._ledger.preflight(
+            model=self.model,
+            estimated_prompt_tokens=estimate_tokens(prompt),
+            max_completion_tokens=budget.max_tokens,
+            max_cost_cents=budget.max_cost_cents,
+        )
         while True:
             try:
                 raw, stdout = self._invoke(
@@ -284,12 +301,20 @@ class OpenCodeCLIProvider:
         latency = time.perf_counter() - start
 
         parsed = validate_provider_output(raw, schema)
+        # The CLI reports no token counts, so the usage is estimated from the
+        # size of what it printed. The cost is charged from that estimate.
         estimated_tokens = max(1, len(stdout) // 4)
         usage = LLMUsage(
             prompt_tokens=estimated_tokens // 2,
             completion_tokens=estimated_tokens - estimated_tokens // 2,
             total_tokens=estimated_tokens,
             estimated_cost_cents=0.0,
+        )
+        usage.estimated_cost_cents = self._ledger.settle(
+            model=self.model,
+            prompt_tokens=usage.prompt_tokens,
+            completion_tokens=usage.completion_tokens,
+            max_cost_cents=budget.max_cost_cents,
         )
         metadata = LLMMetadata(
             provider=self.name,
@@ -308,6 +333,8 @@ def build_opencode_provider(
     executable: str | None = None,
     timeout_seconds: float = 120.0,
     data_sharing_consent: bool = False,
+    price_table: PriceTable | None = None,
+    cost_budget_cents: float | None = None,
 ) -> OpenCodeCLIProvider:
     """Construct the provider, refusing to start when it is not configured."""
     if not model:
@@ -317,6 +344,8 @@ def build_opencode_provider(
         executable=executable,
         timeout_seconds=timeout_seconds,
         data_sharing_consent=data_sharing_consent,
+        price_table=price_table,
+        cost_budget_cents=cost_budget_cents,
     )
 
 
