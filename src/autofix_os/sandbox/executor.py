@@ -38,7 +38,7 @@ from autofix_os.sandbox.container_broker import (
     TmpfsArea,
     writable_area_problem,
 )
-from autofix_os.sandbox.prefetch import PrefetchError, PrefetchedEnvironment
+from autofix_os.sandbox.prefetch import PrefetchedEnvironment, PrefetchError
 from autofix_os.sandbox.preflight import ContainerProbe, probe_container_sandbox
 from autofix_os.scanners.broker import ExecutionResult, run_command
 

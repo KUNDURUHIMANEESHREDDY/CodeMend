@@ -205,13 +205,20 @@ class ContainerSandboxBroker:
         img = image or self.image
         bin_path = shutil.which(self.docker_bin) or self.docker_bin
         returncode, _ = self.run_captured(
-            [bin_path, "image", "inspect", img], timeout=15
+            [bin_path, "image", "inspect", img], timeout=30
         )
         return returncode == 0
 
     def is_available(self) -> bool:
         bin_path = shutil.which(self.docker_bin) or self.docker_bin
-        returncode, _ = self.run_captured([bin_path, "info"], timeout=10)
+        returncode, _ = self.run_captured(
+            [bin_path, "info"],
+            # A cold Docker Desktop answers `docker info` in tens of seconds (39 on
+            # the machine this was built on). The scan path is fail-closed, so a
+            # probe that gives up too early turns a working runtime into an
+            # "unusable" one and refuses the scan.
+            timeout=60,
+        )
         return returncode == 0
 
     def runtime_ready(self) -> tuple[bool, str]:

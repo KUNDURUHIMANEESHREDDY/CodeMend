@@ -66,8 +66,8 @@ from autofix_os.repository.git_adapter import (
 )
 from autofix_os.sandbox.executor import build_executor
 from autofix_os.sandbox.prefetch import (
-    PrefetchError,
     PrefetchedEnvironment,
+    PrefetchError,
     find_dependency_source,
 )
 from autofix_os.sandbox.preflight import require_repair_sandbox

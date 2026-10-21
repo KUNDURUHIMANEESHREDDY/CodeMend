@@ -95,6 +95,12 @@ def scan_env(tmp_path: Path) -> Iterator[ScanEnv]:
     ensure_schema(engine)
     session = Session(engine, expire_on_commit=False)
     config = AutoFixConfig(scanners=ScannersConfig(enabled=["ruff"], optional=["ruff"]))
+    # The container runtime is not what this test is about, and the scan path
+    # is fail-closed: with the default docker runtime a host that cannot honour
+    # it refuses the scan (exit 9) instead of running the tools on the host.
+    # Pin the host runtime so the scan runs, and the result says so honestly
+    # (scanner_runtime: host).
+    config.sandbox.runtime = "process"
     service = ScanService(config, artifacts_dir=artifacts_dir)
     try:
         yield session, artifacts_dir, service

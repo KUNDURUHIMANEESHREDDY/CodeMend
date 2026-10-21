@@ -136,6 +136,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The scan path degraded to the host and said so only in a log line.** When the
+  configured container runtime could not be honoured, the scan ran the scanner
+  tools on the host and reported the result as if it had run isolated. The scan
+  is now fail-closed like the repair path: it refuses with a named
+  `SandboxError` (exit `9`) that names the missing precondition. A host
+  execution is possible only when the operator sets
+  `sandbox.required_for_code_execution = false`, and then the result carries
+  `scanner_runtime` (`container` or `host`) with the reason, and the run's gaps
+  list the degradation -- a host-executed scan can no longer read as an isolated
+  one (`src/autofix_os/application/scan_service.py`,
+  `tests/unit/test_scan_host_fallback.py`).
+- **A slow Docker daemon looked like a broken one.** The runtime probes allowed
+  10 s for `docker info` and 15 s for an image lookup; a cold Docker Desktop
+  took 39 s here, so a working runtime was declared unusable and the fail-closed
+  scan refused. The probes now allow 60 s and 30 s.
+- **The secret scan could not read the pull request.** The workflows grant the
+  token `contents: read` only, and the gitleaks action reads the PR's commits
+  to scan the change: the job failed on a 403 that had nothing to do with a
+  leak. The secret-scan job now also gets `pull-requests: read`.
 - **The CI acceptance gate was a no-op, and now runs the real tools.** The
   Phase 2 acceptance step ran the module without the network gate, so every
   test skipped and the step passed without proving anything. The step now sets

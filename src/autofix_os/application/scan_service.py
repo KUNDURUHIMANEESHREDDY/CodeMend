@@ -37,7 +37,7 @@ from autofix_os.config.schema import AutoFixConfig
 from autofix_os.db.models import AnalysisRun, FindingEvidence, Repository, ScannerExecution
 from autofix_os.db.models import Finding as FindingORM
 from autofix_os.discovery.language_detector import detect_languages
-from autofix_os.domain.errors import ConfigurationError, RepositoryError
+from autofix_os.domain.errors import ConfigurationError, RepositoryError, SandboxError
 from autofix_os.domain.exit_codes import ExitCode
 from autofix_os.findings.models import Finding
 from autofix_os.findings.normalizer import evidence_as_json, group_findings, normalize_findings
@@ -59,7 +59,7 @@ from autofix_os.scanners.matrix import MATRIX_ID
 from autofix_os.scanners.registry import canonical_scanner_id, select_scanners
 from autofix_os.security.path_safety import PathSafetyError, validate_repo_path
 from autofix_os.security.redaction import redact_text
-from autofix_os.telemetry.logging import get_logger
+from autofix_os.telemetry.logging import get_logger, sanitize_terminal_string
 
 logger = get_logger("scan_service")
 
@@ -114,6 +114,15 @@ class ScanResult:
     finding_groups: int = 0
     #: SHA-256 of the effective, secrets-redacted policy this run executed under.
     policy_digest: str | None = None
+    #: Which runtime executed the scanner tools: ``container`` (the configured
+    #: isolation was honoured), ``host`` (the tools ran on the operator's
+    #: machine because the operator explicitly allowed it) or ``process`` (the
+    #: operator's own trusted-local runtime). A host-executed scan is a
+    #: different claim, so the report says which one it is.
+    scanner_runtime: str = "unknown"
+    #: Why the tools ran on the host, when they did. Empty when the configured
+    #: runtime was honoured.
+    scanner_runtime_reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Machine-readable scan document (spec section 2.4)."""
@@ -123,6 +132,10 @@ class ScanResult:
             "repository_id": self.repository_id,
             "matrix_id": self.matrix_id,
             "policy_digest": self.policy_digest,
+            # Which runtime executed the scanner tools: a host-executed scan is
+            # a different claim from an isolated one, so it is in the document.
+            "scanner_runtime": self.scanner_runtime,
+            "scanner_runtime_reason": self.scanner_runtime_reason,
             "base_commit_sha": self.base_commit_sha,
             "is_dirty": self.is_dirty,
             "languages": self.languages,
@@ -332,6 +345,56 @@ class ScanService:
         if not repo_status.is_git_repo and mode != "report":
             raise RepositoryError(f"Repair mode requires a Git repository, but {abs_path} is not a Git repo.")
 
+        # 0. Resolve the runtime the scanner tools must run under. It happens
+        # before anything is written: a scan that cannot be isolated must
+        # refuse, not leave a half-created run behind. The seam is
+        # context-local: it is installed for the scanner run and removed
+        # again, so a later scan in the same process is back on the host path
+        # instead of running against a broker that was gone.
+        tool_executor, tool_reason = scanner_executor_for(self.config)
+        runtime = str(self.config.sandbox.runtime)
+        scanner_runtime = "container"
+        scanner_runtime_reason: str | None = None
+        host_fallback_gap = ""
+        if tool_reason:
+            # The configured container runtime could not be honoured.
+            if self.config.sandbox.required_for_code_execution:
+                # Fail closed: the operator declared that unattended execution
+                # needs a real isolation backend, and the backend is not
+                # available. Running the tools on the host behind a log line
+                # would present a host-executed scan as an isolated one.
+                raise SandboxError(
+                    "Scan refused: the scanner tools would have to execute on the "
+                    f"host because the configured runtime {runtime!r} is not usable. "
+                    f"{sanitize_terminal_string(tool_reason)} Start Docker and "
+                    "ensure the configured sandbox image is present, or -- for a "
+                    "trusted local repository only -- set "
+                    "sandbox.required_for_code_execution = false to accept a "
+                    'host-executed scan, or sandbox.runtime = "process" to run the '
+                    "tools on the host on purpose."
+                )
+            # The operator explicitly accepts a host-executed scan: take the
+            # host path, and say so in the report, not only in the log.
+            tool_executor = None
+            scanner_runtime = "host"
+            scanner_runtime_reason = tool_reason
+            host_fallback_gap = (
+                "the scanner tools ran on the host: the configured container "
+                f"runtime could not be honoured ({tool_reason})"
+            )
+            logger.warning(
+                "Scanner tools are running on the host: the configured container "
+                "runtime could not be honoured (%s).",
+                tool_reason,
+            )
+        elif tool_executor is None:
+            # The operator chose the trusted-local runtime: the host path is
+            # what they asked for, so it is not a degradation.
+            scanner_runtime = "process"
+        # The seam is told explicitly what it may do: isolation in force, or an
+        # accepted host run.
+        seam_required = scanner_runtime == "container"
+
         # 1. Register or retrieve repository entity
         canonical_location = str(abs_path)
         repo = db.query(Repository).filter(Repository.canonical_location == canonical_location).first()
@@ -393,20 +456,12 @@ class ScanService:
         required_failed: list[str] = []
         gaps: list[str] = []
         errors: list[str] = []
+        if host_fallback_gap:
+            # The degradation is in the report, not only in the log: a scan that
+            # ran on the host must not read as one that ran isolated.
+            gaps.append(host_fallback_gap)
         scanner_documents: list[dict[str, Any]] = []
         all_findings: list[Finding] = []
-
-        # The scanner tools follow the operator's runtime decision. The seam is
-        # context-local: it is installed for the scanner run and removed again,
-        # so a later scan in the same process is back on the host path instead
-        # of running against a broker that was gone.
-        tool_executor, tool_reason = scanner_executor_for(self.config)
-        if tool_reason:
-            logger.warning(
-                "Scanner tools are running on the host: the configured container "
-                "runtime could not be honoured (%s).",
-                tool_reason,
-            )
 
         for adapter in adapters:
             scanner_id = adapter.name
@@ -424,7 +479,7 @@ class ScanService:
             db.commit()
 
             try:
-                with scanner_seam_scope(tool_executor):
+                with scanner_seam_scope(tool_executor, required=seam_required):
                     result = adapter.run(str(abs_path), timeout=timeout, languages=languages)
             except Exception as exc:  # noqa: BLE001 - an adapter bug must not abort the run
                 scanner_exec.status = "failed"
@@ -593,6 +648,10 @@ class ScanService:
         run.scanner_summary = json.dumps(
             {
                 "matrix_id": MATRIX_ID,
+                # Which runtime executed the tools: the stored record must not
+                # read as an isolated scan when it ran on the host.
+                "scanner_runtime": scanner_runtime,
+                "scanner_runtime_reason": scanner_runtime_reason,
                 "scanners": scanner_documents,
                 "scanners_run": scanners_run,
                 "scanners_failed": scanners_failed,
@@ -671,6 +730,8 @@ class ScanService:
             clean=clean,
             finding_groups=len(grouped),
             policy_digest=run.policy_digest,
+            scanner_runtime=scanner_runtime,
+            scanner_runtime_reason=scanner_runtime_reason,
         )
 
     # -- serialization -----------------------------------------------------
