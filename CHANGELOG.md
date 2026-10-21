@@ -23,11 +23,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`src/autofix_os/sandbox/prove.py`), and `autofix doctor` reports the host's
   tools against the same manifest -- a tool that is not in the manifest is
   reported as unpinned, never as a mismatch.
-- **A controlled dependency prefetch.** `autofix sandbox prefetch --repo PATH`
-  resolves a repository's test dependencies on the host, where the network is
-  allowed, into a wheelhouse the judging container installs from with
-  `--no-index`; the container itself stays network-denied, and nothing is
-  downloaded unless the command is asked for it.
+- **A controlled dependency prefetch, in a container.** `autofix sandbox
+  prefetch --repo PATH` resolves a repository's test dependencies in a
+  DISPOSIBLE CONTAINER -- the host only orchestrates and never fetches a
+  dependency -- into a wheelhouse the judging container installs from with
+  `--no-index --require-hashes`; the judging container itself stays
+  network-denied, and nothing is downloaded unless the command is asked for it.
+  The resolution container sees the wheelhouse and nothing else (the target
+  repository is never mounted -- the pins travel in the command line), runs
+  non-root with a read-only root, dropped capabilities, no-new-privileges and
+  the memory, CPU and process limits, and gets a scrubbed environment: no
+  tokens, no cloud keys, no SSH agent, no `PIP_*` configuration. Only strict
+  `name==version` pins are resolved and `--only-binary=:all:` means no source
+  distribution is ever prepared, so no build backend ever runs. With no usable
+  runtime the prefetch refuses with a named error; the host path is an
+  explicit opt-in (`sandbox.prefetch_on_host`) and the result, the manifest
+  and the command's output all say when it was taken.
+- **A derived sandbox image that carries the repository's dependencies.**
+  `autofix sandbox build-image --repo PATH` builds FROM the configured base
+  image and installs the prefetched wheelhouse with `--no-index --find-links
+  --require-hashes`, so the build needs no network and the image carries the
+  scanner tools AND this repository's dependencies. The judging run then needs
+  no virtualenv, no bind mount and no writable area -- the image IS the
+  environment -- and the report names the image it used. The image is labelled
+  with the repository, the base and the lock's digest, so it is never a shared
+  mutable tag, and `autofix doctor` reports it.
+- **The container boundary is attacked now, not only exercised.** Nine real
+  escape attempts run against the real container through the production broker,
+  each asserted to have failed: the host's filesystem outside the mount, the
+  runtime's control socket, running as root, writing into the image
+  filesystem, the network, the operator's environment, escaping onto the host,
+  the memory limit, and a container left behind
+  (`tests/integration/test_sandbox_escape_attempts.py`). Every attempt must
+  reach the container before its refusal is checked, so a container that
+  failed to start cannot pass vacuously, and the suite skips with an explicit
+  reason when no daemon answers. One honest finding: Docker Desktop for
+  Windows enforces the memory limit only approximately, and that is stated
+  rather than papered over.
 - **Baseline-vs-candidate test comparison** (`RepoFixOS.md` section 6.6 step 7
   and section 9.3). The judging pytest run now happens twice -- against the
   pristine base tree and against the candidate -- and the verdict is decided from

@@ -395,12 +395,9 @@ derived from model output. See [`operations.md`](operations.md#exit-codes).
    boundary is stubbed, so the GitHub API and the PR step are unproven.
 6. POSIX process-group termination is implemented but untested on this host.
 7. No central executable allowlist for scanner binaries.
-8. The container can only judge a repository whose test dependencies are
-   already in the image. The image denies the network by default and its root
-   filesystem is read-only, so a project with its own dependencies cannot be
-   judged by it: the suite fails to collect, and `autofix sandbox prove`
-   reports that the suite could not be collected rather than that it failed
-   (`sandbox/prove.py`). Such a project needs an image that carries its
-   dependencies, or an explicit `autofix sandbox prefetch --repo PATH`, which
-   resolves them on the host, where the network is allowed, into a wheelhouse
-   the container installs from with `--no-index`.
+8. A derived image carries the repository's own dependencies, and the
+   prefetch that fills the wheelhouse resolves them in a disposable container
+   (the host never fetches a dependency). What remains is the boundary
+   itself: `autofix sandbox prove` proves that a suite ran in the container,
+   not that the container is unbreakable. The escape suite is a regression
+   guard over the vectors it names, not a proof of safety.

@@ -283,7 +283,8 @@ The procedure, in order:
 # 1. Build the image (pinned to scanner-versions.toml).
 autofix sandbox build
 
-# 2. Resolve the repository's dependencies into a wheelhouse, on the host.
+# 2. Resolve the repository's dependencies into a wheelhouse, in a
+#    disposable container (the host only orchestrates).
 #    (The prefetch is opt-in: sandbox.prefetch_dependencies = true and
 #    sandbox.prefetch_wheelhouse pointing at a directory under the operator's
 #    data directory - never inside the repository.)
@@ -295,36 +296,50 @@ autofix sandbox prefetch --repo /path/to/repository
 autofix sandbox prove --repo /path/to/repository
 ```
 
-**What the prefetch actually does.** The repository's dependency source is
-**parsed by AutoFix OS, never handed to pip**: only strict `name==version`
-pins are accepted, and an option line, an editable install, a direct URL or a
-path requirement is refused with the offending line named. The wheels are
-resolved with `--only-binary=:all:`, so no build backend runs on the host. The
-resolver runs with a positive environment allowlist - no `PIP_*` settings, no
-tokens, no cloud keys, no SSH agent - and the wheels are resolved for the
-**image's** platform, not the host's. The wheelhouse lives under the operator's
-data directory (never inside the target repository), is emptied at the start
-of every prefetch so a stale wheel cannot satisfy a requirement, and comes
-with a SHA256-locked `requirements.lock` and a `prefetch-manifest.json` audit
-record. The container installs from that lock with
-`--no-index --require-hashes` and stays network-denied.
+**What the prefetch actually does.** The resolution runs in a **disposable
+container**: the host only orchestrates it and never fetches a dependency.
+The container sees the wheelhouse and nothing else - the target repository is
+never mounted, because the pins travel in the command line - and it runs
+non-root, with a read-only root, dropped capabilities, no-new-privileges and
+the memory, CPU and process limits. Its environment is a positive allowlist
+reduced to `HOME`/`LANG`/`TMP*` plus the index URL: no `PIP_*` settings, no
+tokens, no cloud keys, no SSH agent.
+
+The repository's dependency source is **parsed by AutoFix OS, never handed to
+pip**: only strict `name==version` pins are accepted, and an option line, an
+editable install, a direct URL or a path requirement is refused with the
+offending line named. The wheels are resolved with `--only-binary=:all:`, so
+no build backend runs anywhere. The wheels are resolved for the **image's**
+platform, not the host's. The wheelhouse lives under the operator's data
+directory (never inside the target repository), is emptied at the start of
+every prefetch so a stale wheel cannot satisfy a requirement, and comes with
+a SHA256-locked `requirements.lock` and a `prefetch-manifest.json` audit
+record. The judging container installs from that lock with
+`--no-index --require-hashes` and stays network-denied: the resolution
+container is the only run that may reach the network, and it is a different
+container with a different policy.
+
+With no usable runtime the prefetch **refuses** with a named error. The host
+path is an explicit opt-in (`sandbox.prefetch_on_host = true`), and the result,
+the manifest and the command's output all say when it was taken.
 
 Neither the wheelhouse nor the virtualenv may live inside the target
 repository - both are refused there, because a repository that could rewrite
 its own wheelhouse would be grading itself. Put them under the operator's data
 directory.
 
-Two limits remain, and they are limits of the design:
+What remains is a limit of the design, not a gap in the work:
 
-- **The resolution happens on the host**, where the network and a scrubbed
-  environment are. The host is therefore the place where a dependency is
-  fetched; the container never reaches the network and installs only the
-  hash-locked wheels it was given.
-- **The image must carry the scanner tools.** A tool the image does not have
-  is reported as unavailable, never as a clean result; the versions the
-  image and the host run are pinned in `scanner-versions.toml`. The image
-  carries the *tools*, not a project's own dependencies - the prefetch
-  covers those.
+- **The resolution container may reach the configured package index**, and
+  nothing else. It is a separate container with a separate policy: the
+  judging run, which executes the repository's code, is always
+  network-denied and installs only the hash-locked wheels it was given.
+- **The image must carry the scanner tools**; a tool the image does not have
+  is reported as unavailable, never as a clean result, and the versions the
+  image and the host run are pinned in `scanner-versions.toml`. A project's
+  own dependencies are carried by a **derived image**
+  (`autofix sandbox build-image --repo PATH`), built from the same wheelhouse
+  with `--no-index --find-links --require-hashes` and no network.
 
 ## Storage paths
 

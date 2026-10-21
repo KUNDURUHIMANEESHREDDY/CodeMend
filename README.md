@@ -485,11 +485,13 @@ code and tests.
    only when it really ran there). It was proven on the machine this was built
    on -- the image was built and the real-container tests ran instead of
    skipping. The image denies network and the root filesystem is read-only, so a
-   repository with its own dependencies needs an image that carries them (or an
-   explicit `autofix sandbox prefetch --repo PATH`, which resolves them on the
-   host, where the network is allowed, into a wheelhouse the container installs
-   from with `--no-index`); the proof says "the suite could not be collected
-   inside the image" rather than reporting a failing suite.
+   repository with its own dependencies needs an image that carries them:
+   `autofix sandbox build-image --repo PATH` builds a **derived image** from
+   the prefetched wheelhouse with `--no-index --find-links --require-hashes`
+   and no network, and `autofix sandbox prefetch --repo PATH` fills that
+   wheelhouse in a disposable container (the host never fetches a
+   dependency). Without them the proof says "the suite could not be
+   collected inside the image" rather than reporting a failing suite.
    `runtime = "process"` remains a trusted-local opt-in and is **not** a
    hostile-code boundary.
 2. **No live github.com publication was tested.** The push is a real push to a
