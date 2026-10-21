@@ -527,13 +527,13 @@ code and tests.
     the configured runtime is unusable; `process` remains the explicit
     trusted-local opt-in. The legacy web layer itself is still out of scope for
     the terminal-first release.
-12. **The CI "real scanner" acceptance gate runs the real tools.** The
-    acceptance step runs the real-tool smoke over the phase-2 fixture and fails
-    the job when it reports a failure. The matrix integration tests next to it
-    need the real scanner binaries and the network gate
-    (`AUTOFIX_NETWORK_TESTS=1`, which pip-audit needs to read an advisory
-    database); without either they skip themselves with a named reason instead
-    of reporting a clean scan (`tests/integration/test_phase2_real_scanners.py`).
+12. **The CI "real scanner" acceptance gate really runs.** The acceptance step
+    opens the network gate (`AUTOFIX_NETWORK_TESTS=1`, which pip-audit needs to
+    read an advisory database), marks the gate required
+    (`AUTOFIX_PHASE2_REQUIRED=1`), and fails the job when a precondition is
+    missing or when any test was skipped - a gate that silently skipped was a
+    green run that proved nothing
+    (`tests/integration/test_phase2_gate_required.py`).
 
 Also true, and easy to misread: exit code `0` from a scan means "no
 policy-defined blocking condition among the scanners that ran". It is not a
