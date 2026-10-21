@@ -104,8 +104,23 @@ jobs:
           GH_LOGIN_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          printf '%s' "$GH_LOGIN_TOKEN" | gh auth login --hostname github.com --with-token
-          gh auth status
+          # `gh auth login` validates the token against the API, so a
+          # transient network failure must not lose the lane: try three
+          # times. Each attempt starts from an empty credential store,
+          # because `gh` refuses to re-authenticate an account it already
+          # holds without a prompt, and a prompt in a job is a hang
+          # until the timeout kills it.
+          for attempt in 1 2 3; do
+            rm -rf "$GH_CONFIG_DIR"
+            mkdir -p "$GH_CONFIG_DIR"
+            if printf '%s' "$GH_LOGIN_TOKEN" | gh auth login --hostname github.com --with-token; then
+              gh auth status
+              exit 0
+            fi
+            echo "gh auth login failed (attempt $attempt of 3)"
+            sleep 10
+          done
+          exit 1
 
       - name: Prepare the branch the live pull request is opened from
         run: |
@@ -131,7 +146,15 @@ jobs:
           AUTOFIX_GITHUB_TEST_BASE: main
         run: |
           set -euo pipefail
-          python -m pytest tests/unit/test_github_contract.py -v
+          # The live calls reach the real API: a transient failure is
+          # retried, and the cleanup step closes every pull request the
+          # lane opened on this branch.
+          for attempt in 1 2 3; do
+            python -m pytest tests/unit/test_github_contract.py -v && exit 0
+            echo "the live GitHub contract failed (attempt $attempt of 3)"
+            sleep 15
+          done
+          exit 1
 
       - name: Close the draft pull request and delete the branch
         # ALWAYS: a lane that opens a pull request and then fails leaves a
@@ -150,4 +173,10 @@ jobs:
           AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
         run: |
           set -euo pipefail
-          python -m pytest tests/unit/test_cost_limits.py -v
+          # Same reasoning as the GitHub lane: the provider is real.
+          for attempt in 1 2 3; do
+            python -m pytest tests/unit/test_cost_limits.py -v && exit 0
+            echo "the live provider test failed (attempt $attempt of 3)"
+            sleep 15
+          done
+          exit 1
