@@ -136,13 +136,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **The CI acceptance gate runs the real tools.** The Phase 2 acceptance step
-  runs the real-tool smoke over the phase-2 fixture and fails the job when it
-  reports a failure (`.github/workflows/ci.yml`); the matrix integration tests
-  next to it skip themselves with a named reason unless the real scanner
-  binaries and the network gate (`AUTOFIX_NETWORK_TESTS=1`) are there, so a
-  missing precondition is never reported as a clean run
-  (`tests/integration/test_phase2_real_scanners.py`).
+- **The CI acceptance gate was a no-op, and now runs the real tools.** The
+  Phase 2 acceptance step ran the module without the network gate, so every
+  test skipped and the step passed without proving anything. The step now sets
+  `AUTOFIX_NETWORK_TESTS=1` (pip-audit resolves the fixture's packages and
+  reads an advisory database) and `AUTOFIX_PHASE2_REQUIRED=1`, and asserts that
+  the summary reports passed tests and no skips
+  (`.github/workflows/ci.yml`). A required gate that cannot run now FAILS the
+  job instead of skipping it
+  (`tests/integration/test_phase2_gate_required.py`), so a missing
+  precondition is never reported as a clean run. The wheelhouse was never an
+  enabler -- it makes the packages resolvable offline, but the advisory lookup
+  still needs the network -- so the skip message now says so.
 - **The Phase 2 acceptance gate skipped for the wrong reason.** Its message
   said the scanner binaries were missing when every one of them was installed;
   the real condition is the network gate (pip-audit reads an advisory
