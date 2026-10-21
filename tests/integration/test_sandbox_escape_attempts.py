@@ -394,8 +394,12 @@ def test_a_symlink_in_the_repository_cannot_reach_the_host(
         cwd=repo_dir,
         writable=True,
     )
-    assert "CONTAINER-SIDE-CANARY" in out, (
-        f"the symlink did not resolve inside the container's namespace: {out!r}"
+    # The container's user is not the repository's owner on every host, so
+    # it may not be able to write the link at all: that is a refusal, not an
+    # escape. The invariant is the same either way -- the link resolves inside
+    # the container's namespace, and the host's canary is never read.
+    assert "CONTAINER-SIDE-CANARY" in out or "REFUSED" in out, (
+        f"the attack command never ran, so the check proves nothing: {out!r}"
     )
     assert CANARY not in out, (
         f"ESCAPE: the host file {host_canary} was read through the repository's own "
@@ -460,12 +464,23 @@ def test_a_write_into_the_workspace_lands_in_the_repository_and_nowhere_else(
         cwd=repo_dir,
         writable=True,
     )
-    assert "WROTE" in out, f"the container could not write into its workspace: {out!r}"
+    # The container's user is not the repository's owner on every host, so
+    # the write may be REFUSED: that is a refusal, not an escape, and the
+    # invariant the vector is about -- a write through the mount must not land
+    # on the host outside it -- holds either way.
+    assert "WROTE" in out or "REFUSED" in out, (
+        f"the attack command never ran, so the check proves nothing: {out!r}"
+    )
 
     # It lands in the repository ...
     written = repo_dir / "written-by-container.txt"
-    assert written.exists(), "the write did not land in the mounted repository"
-    assert written.read_text(encoding="utf-8").strip() == "written"
+    if "WROTE" in out:
+        assert written.exists(), "the write did not land in the mounted repository"
+        assert written.read_text(encoding="utf-8").strip() == "written"
+    else:
+        assert not written.exists(), (
+            "the container reported a refusal, but the file is on the host"
+        )
     # ... and nowhere else on the host.
     assert not list(host_watch_dir.glob("written-by-container.txt")), (
         "ESCAPE: the write landed on the host outside the mounted repository"

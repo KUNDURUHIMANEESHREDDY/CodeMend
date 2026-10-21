@@ -39,7 +39,7 @@ python = "3.11"
 # Change it deliberately: rebuild the sandbox image, then update the value
 # here (the digest changes with every rebuild).
 sandbox_image = "autofix-sandbox:scanner-tools"
-sandbox_image_digest = "sha256:c68f89703441ddb97cfae6dc81b803b60a6d74db227d3b7101aeb3f00c8f4ce8"
+sandbox_image_digest = "sha256:8c081047c611353bec59aec6ecca6bc709254aa9fe486cd0f6d8ef80d1ff7899"
 
 [tools]
 ruff = "0.17.0"

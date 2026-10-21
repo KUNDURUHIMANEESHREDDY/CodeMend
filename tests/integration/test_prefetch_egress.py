@@ -46,6 +46,11 @@ def _skip_reason() -> str:
     ready, detail = broker.runtime_ready()
     if not ready:
         return f"the container runtime is not usable here: {detail}"
+    if not broker.image_present():
+        return (
+            f"the sandbox image {IMAGE} is not built here, so the resolution "
+            "container cannot be measured: build it with: autofix sandbox build"
+        )
     return ""
 
 

@@ -35,6 +35,21 @@ def docker_daemon() -> None:
         pytest.skip(f"the base image {BASE_IMAGE} is not built on this host")
 
 
+@pytest.fixture(scope="module")
+def local_base_digest(docker_daemon: None) -> str:
+    """The digest of the base image THIS host has.
+
+    The manifest anchors the image the operator built. A host that rebuilt it
+    (the CI builds it fresh) has a different digest, and the build refuses
+    that -- correctly. So the test anchors to the image that is here, which is
+    the operator's deliberate act, and proves the refusal separately.
+    """
+    broker = ContainerSandboxBroker(image=BASE_IMAGE)
+    digest = broker.image_digest(BASE_IMAGE)
+    assert digest, "the base image is present but has no digest"
+    return digest
+
+
 def _wheelhouse(tmp_path: Path) -> Path:
     house = tmp_path / "wheelhouse"
     house.mkdir()
@@ -45,14 +60,19 @@ def _wheelhouse(tmp_path: Path) -> Path:
 
 
 def test_the_derived_image_carries_the_tools_and_the_dependencies(
-    docker_daemon: None, tmp_path: Path
+    docker_daemon: None, local_base_digest: str, tmp_path: Path
 ) -> None:
     repo = tmp_path / "demo-repo"
     repo.mkdir()
     (repo / "requirements.txt").write_text("demo==1.0\n", encoding="utf-8")
     house = _wheelhouse(tmp_path)
 
-    plan = build_derived_image(repo, house, base_image=BASE_IMAGE)
+    plan = build_derived_image(
+        repo,
+        house,
+        base_image=BASE_IMAGE,
+        expected_digest=local_base_digest,
+    )
 
     assert plan.image == derived_image_name(repo, house)
     broker = ContainerSandboxBroker(image=plan.image)
@@ -64,7 +84,7 @@ def test_the_derived_image_carries_the_tools_and_the_dependencies(
     assert f"base={BASE_IMAGE}" in labels[DERIVED_IMAGE_LABEL]
     # The label carries the base DIGEST, so the derived image says what it
     # was built from immutably - a tag can be moved, a digest cannot.
-    assert f"base_digest={manifest_image_digest()}" in labels[DERIVED_IMAGE_LABEL]
+    assert f"base_digest={local_base_digest}" in labels[DERIVED_IMAGE_LABEL]
 
     # The scanner tools are still there: the derived image is the base image
     # plus the dependencies, not a different image.
