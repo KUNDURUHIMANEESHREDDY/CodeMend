@@ -32,3 +32,6 @@ list-tree.cjs
 hex-head.cjs
 _patch_inventory.py
 _map_cites.py
+# artefacts of a local/CI run of the Phase 2 acceptance gate
+phase2-gate.txt
+phase2-smoke.txt

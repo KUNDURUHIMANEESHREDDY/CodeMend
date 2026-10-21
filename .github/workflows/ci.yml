@@ -55,12 +55,32 @@ jobs:
 
       - name: Phase 2 acceptance gate (real scanners)
         shell: bash
+        env:
+          # The gate needs the network: pip-audit resolves the fixture's
+          # packages and reads an advisory database. Without this the module
+          # SKIPPED, every test was skipped, and the step passed without
+          # proving anything.
+          AUTOFIX_NETWORK_TESTS: "1"
+          # A required gate must fail rather than skip. The guard module turns
+          # a silently skipped gate into a failure that names the missing
+          # precondition.
+          AUTOFIX_PHASE2_REQUIRED: "1"
         run: |
           set -euo pipefail
           # Real tools, real fixtures, no mocks: proves fixture bugs are detected,
           # that timeout/failure/unsupported are distinct from clean, and that the
           # report is backed by stored evidence with a matching checksum.
-          python -m pytest tests/integration/test_phase2_real_scanners.py -q
+          python -m pytest \
+            tests/integration/test_phase2_real_scanners.py \
+            tests/integration/test_phase2_gate_required.py \
+            -q | tee phase2-gate.txt
+          # The gate must have RUN, not skipped: a skipped gate is a green run
+          # that proved nothing.
+          grep -qE "[0-9]+ passed" phase2-gate.txt
+          if grep -qE "[0-9]+ skipped" phase2-gate.txt; then
+            echo "the Phase 2 acceptance gate skipped; it must run in CI" >&2
+            exit 1
+          fi
           python -m autofix_os.scanners.smoke tests/fixtures/phase2_python_app | tee phase2-smoke.txt
           grep -q "^failed: none$" phase2-smoke.txt
 

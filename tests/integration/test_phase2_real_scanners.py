@@ -69,13 +69,24 @@ REQUIRED_TOOLS: tuple[str, ...] = ("ruff", "mypy", "bandit", "pip-audit", "detec
 MISSING_TOOLS: list[str] = [tool for tool in REQUIRED_TOOLS if shutil.which(tool) is None]
 
 _wheelhouse = os.environ.get("AUTOFIX_WHEELHOUSE", "").strip()
+
+#: The gate needs the network. pip-audit resolves the fixture's packages and
+#: reads an advisory database; a wheelhouse makes the *packages* resolvable
+#: offline, but the advisory lookup still needs the network, so a wheelhouse
+#: on its own never made the gate runnable. It is an aid, not an enabler.
 NETWORK_TESTS_ENABLED: bool = (
-    os.environ.get("AUTOFIX_NETWORK_TESTS") == "1"
-    or bool(_wheelhouse) and Path(_wheelhouse).is_dir()
+    os.environ.get("AUTOFIX_NETWORK_TESTS", "").strip() == "1"
 )
 
+#: When the gate is REQUIRED (CI declares it so), a gate that cannot run must
+#: fail the run instead of skipping it: a skipped gate is a green run that
+#: proved nothing. See tests/integration/test_phase2_gate_required.py.
+PHASE2_REQUIRED: bool = os.environ.get("AUTOFIX_PHASE2_REQUIRED", "").strip() == "1"
+
+_GATE_CAN_RUN: bool = not MISSING_TOOLS and NETWORK_TESTS_ENABLED
+
 pytestmark = pytest.mark.skipif(
-    bool(MISSING_TOOLS) or not NETWORK_TESTS_ENABLED,
+    not _GATE_CAN_RUN,
     reason=(
         (
             "Phase 2 acceptance requires the real scanner binaries; missing: "
@@ -85,9 +96,17 @@ pytestmark = pytest.mark.skipif(
         if MISSING_TOOLS
         else (
             "The real scanner binaries are installed, but the Phase 2 acceptance"
-            " gate needs network access (pip-audit reads an advisory database)."
-            " Set AUTOFIX_NETWORK_TESTS=1 or AUTOFIX_WHEELHOUSE=/path/to/wheelhouse"
-            " to enable it."
+            " gate needs network access (pip-audit resolves the fixture's packages"
+            " and reads an advisory database). Set AUTOFIX_NETWORK_TESTS=1"
+            + (
+                "; AUTOFIX_WHEELHOUSE additionally makes the packages resolvable"
+                " offline."
+                if _wheelhouse
+                else (
+                    ". AUTOFIX_WHEELHOUSE can additionally make the packages"
+                    " resolvable offline."
+                )
+            )
         )
     ),
 )
