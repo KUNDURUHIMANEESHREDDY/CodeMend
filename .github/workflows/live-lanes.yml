@@ -83,9 +83,19 @@ jobs:
       - name: Install the project and the pinned test tools
         run: |
           set -euo pipefail
-          python -m pip install --upgrade pip
-          python -m pip install -e .
-          python -m pip install -r requirements-ci-dev.txt
+          # A JOB-LOCAL virtualenv, and the reason is that a self-hosted
+          # runner is a SHARED machine. `pip install -e .` into the
+          # machine's own Python would replace the editable install that
+          # every other checkout on this host is using -- and the
+          # runner's own workspace is deleted when the job ends, so the
+          # machine would be left with an import that points at a
+          # directory that is gone. The venv goes on PATH for the steps
+          # that follow and disappears with the job.
+          python -m venv .venv
+          .venv/Scripts/python.exe -m pip install --upgrade pip
+          .venv/Scripts/python.exe -m pip install -e .
+          .venv/Scripts/python.exe -m pip install -r requirements-ci-dev.txt
+          echo "$GITHUB_WORKSPACE/.venv/Scripts" >> "$GITHUB_PATH"
 
       - name: Authenticate gh into GH_CONFIG_DIR
         env:
