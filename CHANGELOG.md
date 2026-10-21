@@ -172,12 +172,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   configured container runtime could not be honoured, the scan ran the scanner
   tools on the host and reported the result as if it had run isolated. The
   degradation is now RECORDED: the result carries `scanner_runtime`
-  (`container` or `host`) with the reason, the run's gaps list it, and the
-  summary names the runtime -- a host-executed scan can no longer read as an
-  isolated one. The scan itself is not refused: a scan only reads the
-  repository, and the REPAIR path -- which executes repository code -- still
-  refuses with a named `SandboxError` (exit `9`) when the sandbox cannot be
-  honoured (`src/autofix_os/application/scan_service.py`,
+  (`container` or `host`) with the reason, and the summary names the runtime --
+  a host-executed scan can no longer read as an isolated one. The runtime is a
+  fact about the run, not a coverage gap: a gap would make the scan
+  "incomplete" for something that is not a scanner, so a scan that ran on the
+  host is still a complete scan. The scan itself is not refused: a scan only
+  reads the repository, and the REPAIR path -- which executes repository code
+  -- still refuses with a named `SandboxError` (exit `9`) when the sandbox
+  cannot be honoured (`src/autofix_os/application/scan_service.py`,
   `tests/unit/test_scan_host_fallback.py`).
 - **A slow Docker daemon looked like a broken one.** The runtime probes allowed
   10 s for `docker info` and 15 s for an image lookup; a cold Docker Desktop

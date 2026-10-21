@@ -354,7 +354,6 @@ class ScanService:
         tool_executor, tool_reason = scanner_executor_for(self.config)
         scanner_runtime = "container"
         scanner_runtime_reason: str | None = None
-        host_fallback_gap = ""
         if tool_reason:
             # The configured container runtime could not be honoured: the tools
             # run on the host, and the report says so. A scan that cannot run
@@ -366,10 +365,6 @@ class ScanService:
             tool_executor = None
             scanner_runtime = "host"
             scanner_runtime_reason = tool_reason
-            host_fallback_gap = (
-                "the scanner tools ran on the host: the configured container "
-                f"runtime could not be honoured ({tool_reason})"
-            )
             logger.warning(
                 "Scanner tools are running on the host: the configured container "
                 "runtime could not be honoured (%s).",
@@ -444,10 +439,12 @@ class ScanService:
         required_failed: list[str] = []
         gaps: list[str] = []
         errors: list[str] = []
-        if host_fallback_gap:
-            # The degradation is in the report, not only in the log: a scan that
-            # ran on the host must not read as one that ran isolated.
-            gaps.append(host_fallback_gap)
+        # The runtime the tools ran under is NOT a coverage gap: every scanner
+        # ran, so the scan is complete and its result is not "incomplete" for
+        # something that is not a scanner. The runtime and the reason travel
+        # with the result (scanner_runtime, scanner_runtime_reason) and the
+        # summary names them, so a scan that ran on the host never reads as one
+        # that ran isolated.
         scanner_documents: list[dict[str, Any]] = []
         all_findings: list[Finding] = []
 

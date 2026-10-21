@@ -102,8 +102,10 @@ def test_a_scan_that_cannot_run_isolated_says_it_ran_on_the_host(
     assert result.scanner_runtime == "host"
     assert result.scanner_runtime_reason
     assert DOCKER_DOWN in result.scanner_runtime_reason
-    assert any("host" in gap.lower() for gap in result.gaps)
     assert "host" in result.summary.lower()
+    # The runtime is a fact about the run, not a coverage gap: a gap would
+    # make the scan "incomplete" for something that is not a scanner.
+    assert not any("ran on the host" in gap.lower() for gap in result.gaps)
 
 
 def test_an_explicitly_allowed_host_fallback_is_recorded(
@@ -127,7 +129,7 @@ def test_an_explicitly_allowed_host_fallback_is_recorded(
 
     assert result.scanner_runtime == "host"
     assert result.scanner_runtime_reason
-    assert any("host" in gap.lower() for gap in result.gaps)
+    assert "host" in result.summary.lower()
     assert result.to_dict()["scanner_runtime"] == "host"
 
 
