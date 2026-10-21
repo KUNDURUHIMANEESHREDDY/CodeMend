@@ -307,14 +307,39 @@ def test_live_detect_secrets_reports_hashes_only(tmp_path: Path):
     assert key not in json.dumps(result.findings)
 
 
-def test_the_pip_audit_scan_never_prepares_a_source_distribution():
-    """A repository's requirements must not make pip build a package on the host.
+def test_the_dependency_resolution_that_runs_on_the_host_never_builds_a_package(
+    tmp_path: Path,
+):
+    """The prefetch resolves dependencies on the host -- without building one.
 
     pip resolves the requirements file, and resolving a source distribution
-    PREPARES it -- which runs that package's build backend, on the host, as the
-    operator. Only pre-built wheels may be resolved, so no build backend ever
-    runs for a repository the scanner is examining.
+    PREPARES it, which runs that package's build backend -- on the host, as the
+    operator. The prefetch is the path that resolves on the host, so it is the
+    path that must refuse to build: only pre-built wheels are resolved, and the
+    container installs exactly those, hash-locked and offline.
     """
-    command = PipAuditAdapter().scan_command("requirements.txt")
-    assert "--only-binary" in command
-    assert command[command.index("--only-binary") + 1] == ":all:"
+    import contextlib
+
+    from autofix_os.sandbox.prefetch import PrefetchError, prefetch_dependencies
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "requirements.txt").write_text("ruff==0.17.0" + chr(10), encoding="utf-8")
+
+    seen: list[list[str]] = []
+
+    def runner(argv, cwd, env):  # type: ignore[no-untyped-def]
+        seen.append(list(argv))
+        return ExecutionResult(0, "{}", "", False, 0.1, list(argv))
+
+    with contextlib.suppress(PrefetchError):
+        prefetch_dependencies(
+            repo,
+            tmp_path / "wheelhouse",
+            platform="manylinux_2_17_x86_64",
+            python_version="3.11",
+            runner=runner,
+        )
+
+    assert seen, "the resolver must have been called"
+    assert "--only-binary=:all:" in seen[0]

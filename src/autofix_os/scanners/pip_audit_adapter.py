@@ -144,13 +144,6 @@ class PipAuditAdapter:
             "json",
             "--progress-spinner",
             "off",
-            # The requirements file is repository-controlled, and pip resolves
-            # it: without this, a pinned source distribution would be
-            # PREPARED, which runs that package's build backend -- on the host,
-            # as the operator. Only pre-built wheels are ever resolved, so no
-            # build backend runs for a repository the scanner is examining.
-            "--only-binary",
-            ":all:",
         ]
         wheelhouse, _ = _resolve_wheelhouse()
         if wheelhouse is not None:
