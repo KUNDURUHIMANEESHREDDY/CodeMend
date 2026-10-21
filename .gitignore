@@ -30,6 +30,10 @@ list-tree.cjs
 hex-head.cjs
 _patch_inventory.py
 _map_cites.py
-# artefacts of a local/CI run of the Phase 2 acceptance gate
+# NOTE: lockfile and lockfile.dev are TRACKED on purpose. They are the hashed
+# dependency locks the CI jobs install from (pip install --require-hashes -r
+# lockfile) and audit (pip-audit -r lockfile, cyclonedx-py requirements lockfile),
+# so a clone without them could not run those jobs at all.
+# Artefacts of a local/CI run of the Phase 2 acceptance gate.
 phase2-gate.txt
 phase2-smoke.txt

@@ -25,7 +25,7 @@ def test_container_policy_defaults():
     assert pol.cpu_limit == "1"
     assert pol.pids_limit == 256
     assert pol.read_only_root is True
-    assert "/tmp" in pol.tmpfs
+    assert any(area.path == "/tmp" for area in pol.tmpfs)
     assert "ALL" in pol.cap_drop
 
 

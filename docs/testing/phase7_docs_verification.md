@@ -1,5 +1,17 @@
 # Phase 7 documentation verification
 
+> **Historical snapshot.** This is the Phase 7 verification record, produced
+> against the tree as it was at the time. It is kept as an audit trail, not as
+> current status: some of what it certifies has since been superseded - the
+> `doctor` LLM row it observed with the mock provider, the container path it
+> could not exercise against a live daemon, and the line numbers it quotes.
+> The commands and defaults it is cited for are the ones in
+> [`../cli-reference.md`](../cli-reference.md) and `pyproject.toml`; the
+> current capability claims are in
+> [`../supported-matrix.md`](../supported-matrix.md),
+> [`../threat-model.md`](../threat-model.md), [`../security.md`](../security.md)
+> and the README. The findings below are kept as history.
+
 Independent, adversarial verification of the Phase 7 (docs-only) documentation
 work. The verifier reads the artifact and the code, runs the real CLI, and does
 not accept author summaries.

@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The container path is provable, and the proof is a command.** `autofix
+  sandbox build` builds the sandbox image and `autofix sandbox prove --repo
+  PATH` runs a repository's own suite inside the container through the same
+  preflight and the same executor the repair uses; the exit code is `0` only
+  when the suite really ran there. A real repository suite ran inside the
+  container on the machine this was built on
+  (`tests/integration/test_sandbox_container_real.py`,
+  `tests/integration/test_sandbox_prove_real.py`).
+- **One tool-version manifest for the host and the image.**
+  `scanner-versions.toml` pins the version of every scanner tool; the image
+  build verifies that the versions it carries match the manifest
+  (`src/autofix_os/sandbox/prove.py`), and `autofix doctor` reports the host's
+  tools against the same manifest -- a tool that is not in the manifest is
+  reported as unpinned, never as a mismatch.
+- **A controlled dependency prefetch.** `autofix sandbox prefetch --repo PATH`
+  resolves a repository's test dependencies on the host, where the network is
+  allowed, into a wheelhouse the judging container installs from with
+  `--no-index`; the container itself stays network-denied, and nothing is
+  downloaded unless the command is asked for it.
 - **Baseline-vs-candidate test comparison** (`RepoFixOS.md` section 6.6 step 7
   and section 9.3). The judging pytest run now happens twice -- against the
   pristine base tree and against the candidate -- and the verdict is decided from
@@ -117,6 +136,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The CI acceptance gate runs the real tools.** The Phase 2 acceptance step
+  runs the real-tool smoke over the phase-2 fixture and fails the job when it
+  reports a failure (`.github/workflows/ci.yml`); the matrix integration tests
+  next to it skip themselves with a named reason unless the real scanner
+  binaries and the network gate (`AUTOFIX_NETWORK_TESTS=1`) are there, so a
+  missing precondition is never reported as a clean run
+  (`tests/integration/test_phase2_real_scanners.py`).
 - **The Phase 2 acceptance gate skipped for the wrong reason.** Its message
   said the scanner binaries were missing when every one of them was installed;
   the real condition is the network gate (pip-audit reads an advisory
@@ -293,7 +319,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `run`, `status`, `runs`, `findings`, `repair`, `resume`, `cancel`, `diff`,
   `verify`, `report`, `apply`, `logs`, `clean`, `export patch`,
   `backup create`, `backup restore`, `db check`, `github auth status`,
-  `github repos`, `github scan`, `github publish`, `config show`,
+  `github repos`, `github scan`, `github publish`, `sandbox build`,
+  `sandbox prove`, `sandbox prefetch`, `config show`,
   `config validate`, `policy show` and `policy validate`.
   See [`docs/cli-reference.md`](docs/cli-reference.md).
 - Global options `--no-color`, `-q/--quiet`, `-v/--verbose`, `--debug`,
@@ -401,11 +428,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The `opencode` provider inherited the operator's environment.** Its child
   processes run with the positive environment allowlist and a neutral working
   directory now, so the model CLI cannot read the operator's credentials.
-- **Known limit, unchanged and now stated in the code as well as the docs:** the
-  scanner rescan still runs the operator's own scanner binaries as host
-  subprocesses, because the sandbox image does not carry them and dropping a
-  check silently would be worse. The upgrade path is an image with the tools
-  plus a seam scoped to the verification.
+- **The scanner rescan follows the operator's runtime like everything else.**
+  It runs inside the container when the container runtime is in force, through
+  the same context-local seam as the other scanner tools
+  (`src/autofix_os/scanners/broker.py:206`); under the explicit `process`
+  runtime it runs the operator's own scanner binaries as host subprocesses. The
+  image carries the scanner tools, so a scanner run in the container is a real
+  run of them.
 
 - Repository policy files are now an allowlist, not a denylist, and can only
   narrow the operator's posture: `policy.allowed_repair_categories` is
@@ -542,6 +571,13 @@ describing a capability as working when it was not run and tested.
   files are seen as executable, so ruff reports `EXE002` there and not on the
   host -- a scan's finding set is therefore runtime-dependent, and the report
   says which runtime produced it.
+- **The container boundary has not been adversarially attacked.** The proof
+  above is functional: the image was built and a real suite ran inside it, but
+  no escape attempt was made against the boundary, so the isolation claim is
+  not proven adversarially. The dependency prefetch resolves on the host, where
+  the network and the operator's environment are; the container itself stays
+  network-denied, and the image carries the tool set, not a project's
+  dependencies.
 - **The scanner matrix follows the operator's runtime.** The seam that carries
   the runtime into the scanner broker is context-local: installed for the
   scanner run, removed again on the way out, so a later scan in the same
@@ -604,8 +640,10 @@ describing a capability as working when it was not run and tested.
 - **Legacy web code remains in the tree and is unsupported.**
   `src/autofix_os/api/`, `src/autofix_os/dashboard/`,
   `src/autofix_os/auth/` and `src/autofix_os/main.py` come from an earlier
-  product spec. They are excluded from the mypy gate and are not advertised or
-  documented. They are not part of the terminal-first release.
+  product spec. They are typed like everything else and are covered by the
+  strict mypy gate, which runs over the whole package with no exclusions; they
+  are not advertised or documented. They are not part of the terminal-first
+  release.
 
 [Unreleased]: https://example.invalid/autofix-os/compare/v0.1.0...HEAD
 

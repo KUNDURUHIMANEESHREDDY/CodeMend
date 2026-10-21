@@ -65,6 +65,11 @@ from autofix_os.repository.git_adapter import (
     remove_worktree,
 )
 from autofix_os.sandbox.executor import build_executor
+from autofix_os.sandbox.prefetch import (
+    PrefetchError,
+    PrefetchedEnvironment,
+    find_dependency_source,
+)
 from autofix_os.sandbox.preflight import require_repair_sandbox
 from autofix_os.sandbox.seam import scanner_seam_scope
 from autofix_os.scanners.adapter import (
@@ -401,6 +406,9 @@ class VerificationEngine:
         self.worktrees_dir = Path(worktrees_dir)
         self.worktrees_dir.mkdir(parents=True, exist_ok=True)
         self.artifacts = ArtifactRegistry(self.artifacts_dir)
+        # The environment the judging suite is certified in: the image default
+        # one, or the prefetched environment the operator resolved on the host.
+        self._active_environment: PrefetchedEnvironment | None = None
         # Every repository-controlled command (test suite, compiler, patch
         # tools) runs through this seam: see autofix_os.sandbox.executor.
         self.executor = build_executor(config)
@@ -643,6 +651,38 @@ class VerificationEngine:
         # setting cannot point the judging run somewhere harmless.
         return [name for name in ("tests", "test") if (worktree / name).is_dir()]
 
+    def _prefetched_environment(self, worktree: Path) -> PrefetchedEnvironment | None:
+        """The prefetched environment the judging run uses, if there is one.
+
+        The prefetch is opt-in: nothing is downloaded unless
+        ``sandbox.prefetch_dependencies`` is set. When it is set, the
+        wheelhouse must exist and the repository must declare dependencies:
+        a missing wheelhouse is a named failure, never a silent fall back to
+        the image's own packages, which would grade the patch against a
+        different environment than the operator asked for.
+        """
+        if not self.config.sandbox.prefetch_dependencies:
+            return None
+        wheelhouse = self.artifacts_dir / self.config.sandbox.prefetch_wheelhouse
+        if not wheelhouse.is_dir():
+            raise PrefetchError(
+                f"the prefetch is enabled but the wheelhouse {wheelhouse} does not "
+                "exist; run 'autofix sandbox prefetch' first"
+            )
+        source = find_dependency_source(worktree)
+        if source is None:
+            raise PrefetchError(
+                "the prefetch is enabled but the repository declares no "
+                "requirements*.txt and no pyproject.toml: there is nothing to "
+                "install from the wheelhouse"
+            )
+        return PrefetchedEnvironment(
+            wheelhouse=wheelhouse,
+            source=source,
+            venv_root=self.artifacts_dir / "prefetch-venv",
+            min_bytes=int(self.config.sandbox.prefetch_venv_mb) * 1024 * 1024,
+        )
+
     def _pytest_run(self, worktree: Path, timeout: int | None = None) -> _TestRun:
         """Run the judging pytest invocation in *worktree*, classified per test id.
 
@@ -661,6 +701,22 @@ class VerificationEngine:
         """
         if self.executor.runtime == "process" and shutil.which("pytest") is None:
             return _TestRun(error="pytest is not installed in the verification environment.")
+        environment: PrefetchedEnvironment | None = None
+        try:
+            environment = self._prefetched_environment(worktree)
+            if environment is not None:
+                self.executor.use_prefetched_environment(environment)
+                self.executor.prepare_prefetched_environment(environment, worktree)
+        except PrefetchError as exc:
+            # The operator asked for a prefetched environment and it could not
+            # be built: a named failure, never a quiet fall back to the image's
+            # own packages, which would grade the patch against a different
+            # environment than the operator asked for.
+            self._active_environment = None
+            return _TestRun(
+                error=f"the prefetched environment is not usable: {exc}"
+            )
+        self._active_environment = environment
         report = worktree / _TEST_REPORT
         started = time.time()
         proc = self.executor.run(
@@ -1080,15 +1136,29 @@ class VerificationEngine:
         )
 
     def _runtime_note(self) -> str:
-        """The runtime the judging suite ran under, named for the operator.
+        """The runtime and the environment the judging suite ran under.
 
         A repair certified in the trusted-local mode says so: the suite ran
-        on the host, which is not isolation.
+        on the host, which is not isolation. A repair certified in a prefetched
+        environment says that too: it is a different claim from one certified
+        in the image's own packages, and the report must not blur the two.
         """
         runtime = str(self.executor.runtime)
         if runtime == "process":
-            return "judging suite ran under runtime=process (trusted-local, not isolation)"
-        return f"judging suite ran under runtime={runtime} (container isolation)"
+            return (
+                "judging suite ran under runtime=process (trusted-local, not "
+                "isolation) in the host default environment"
+            )
+        if self._active_environment is not None:
+            return (
+                f"judging suite ran under runtime={runtime} (container isolation) "
+                "in the prefetched environment (wheelhouse: "
+                f"{self._active_environment.wheelhouse})"
+            )
+        return (
+            f"judging suite ran under runtime={runtime} (container isolation) in "
+            "the image default environment"
+        )
 
     def _run_scanner(self, adapter: Any, worktree: Path) -> ScannerResult:
         """Run one scanner tool inside the sandbox seam scope.

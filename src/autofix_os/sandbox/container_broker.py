@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from autofix_os.domain.errors import SandboxError
 from autofix_os.scanners.broker import ExecutionResult as ExecutionResult
 from autofix_os.security.path_safety import PathSafetyError
 from autofix_os.security.redaction import redact_text
@@ -47,6 +48,75 @@ FORBIDDEN_MOUNT_PATTERNS = (
 )
 
 
+@dataclass(frozen=True)
+class TmpfsArea:
+    """One writable tmpfs area of the container.
+
+    The size is per area, because the areas are not alike: the scratch spaces
+    stay small and refuse to execute code, while the area a prefetched
+    environment is created in must be big enough for a virtualenv and must let
+    the interpreter run - ``noexec`` would stop it from loading the C
+    extensions of the installed packages.
+    """
+
+    path: str
+    size_mb: int = 64
+    noexec: bool = True
+    nosuid: bool = True
+
+    def docker_option(self) -> str:
+        """The ``--tmpfs`` value for this area."""
+        options = ["rw", f"size={self.size_mb}m"]
+        if self.noexec:
+            options.append("noexec")
+        if self.nosuid:
+            options.append("nosuid")
+        return f"{self.path}:{','.join(options)}"
+
+
+#: The smallest writable area a prefetched virtualenv can be created in. An
+#: empty virtualenv with its own interpreter is already larger than that, so a
+#: smaller area is refused before the container starts rather than failing
+#: inside it.
+MINIMUM_VENV_SIZE_MB = 64
+
+#: Where a prefetched environment's virtualenv is created inside the container.
+DEFAULT_VENV_AREA_PATH = "/autofix-venv"
+
+
+def writable_area_problem(policy: ContainerPolicy) -> str | None:
+    """Why the writable areas cannot hold a prefetched environment, if they cannot.
+
+    ``None`` means they can. The message names the size in force and the
+    smallest one that works, so the operator can fix the configuration
+    instead of finding out inside the container.
+    """
+    area = policy.venv_area
+    if area is None:
+        return None
+    if area.size_mb < MINIMUM_VENV_SIZE_MB:
+        return (
+            f"the writable area for the prefetched environment ({area.path}) is "
+            f"{area.size_mb} MB, but a virtualenv needs at least "
+            f"{MINIMUM_VENV_SIZE_MB} MB: raise sandbox.prefetch_venv_mb"
+        )
+    return None
+
+
+def writable_area_summary(policy: ContainerPolicy) -> str:
+    """One line describing the writable areas in force."""
+    parts = [
+        f"{area.path}={area.size_mb}MB" + ("" if area.noexec else " (exec allowed)")
+        for area in policy.tmpfs
+    ]
+    area = policy.venv_area
+    if area is not None:
+        parts.append(
+            f"{area.path}={area.size_mb}MB" + ("" if area.noexec else " (exec allowed)")
+        )
+    return ", ".join(parts)
+
+
 @dataclass
 class ContainerPolicy:
     network_mode: str = "none"
@@ -55,7 +125,17 @@ class ContainerPolicy:
     cpu_limit: str = "1"
     pids_limit: int = 256
     read_only_root: bool = True
-    tmpfs: list[str] = field(default_factory=lambda: ["/tmp", "/var/tmp"])
+    #: The scratch areas. Each carries its own size.
+    tmpfs: list[TmpfsArea] = field(
+        default_factory=lambda: [TmpfsArea("/tmp"), TmpfsArea("/var/tmp")]
+    )
+    #: The writable area a prefetched environment is created in. It is the one
+    #: area without ``noexec``: the interpreter has to run there.
+    venv_area: TmpfsArea = field(
+        default_factory=lambda: TmpfsArea(
+            DEFAULT_VENV_AREA_PATH, size_mb=256, noexec=False
+        )
+    )
     cap_drop: list[str] = field(default_factory=lambda: ["ALL"])
     security_opt: list[str] = field(default_factory=lambda: ["no-new-privileges:true"])
     extra_args: list[str] = field(default_factory=list)
@@ -159,8 +239,13 @@ class ContainerSandboxBroker:
         image: str | None = None,
         timeout: int = 1800,
         tail_chars: int = 4000,
+        build_args: Sequence[str] | None = None,
     ) -> tuple[int, str]:
         """Build *image* from the Dockerfile in *context* with the docker CLI.
+
+        ``build_args`` are passed to the build as ``--build-arg`` pairs, so
+        the tool versions the manifest names reach the image instead of
+        whatever is latest.
 
         Returns ``(returncode, output)``. The build's *real* outcome is
         reported: a build that exits 0 but leaves no image behind is a
@@ -171,7 +256,10 @@ class ContainerSandboxBroker:
         """
         img = image or self.image
         bin_path = shutil.which(self.docker_bin) or self.docker_bin
-        cmd = [bin_path, "build", "-t", img, str(context)]
+        cmd = [bin_path, "build", "-t", img]
+        for arg in build_args or []:
+            cmd += ["--build-arg", str(arg)]
+        cmd.append(str(context))
         returncode, output = self.run_captured(
             cmd, timeout=timeout, tail_chars=tail_chars
         )
@@ -326,6 +414,11 @@ class ContainerSandboxBroker:
     ) -> list[str]:
         pol = policy or self.policy
         img = image or self.image
+        # A writable area that cannot hold the environment is a named
+        # precondition failure, not a surprise inside the container.
+        problem = writable_area_problem(pol)
+        if problem is not None:
+            raise SandboxError(problem)
         docker = shutil.which(self.docker_bin) or self.docker_bin
         args: list[str] = [docker, "run", "--rm", "--init"]
 
@@ -351,9 +444,14 @@ class ContainerSandboxBroker:
         if pol.read_only_root:
             args += ["--read-only"]
 
-        # tmpfs scratch space
-        for t in pol.tmpfs:
-            args += ["--tmpfs", f"{t}:rw,noexec,nosuid,size=64m"]
+        # Writable areas: the scratch spaces, and - when the operator prefetches
+        # an environment - the area its virtualenv is created in. The scratch
+        # spaces refuse to execute code; the venv area does not, because the
+        # interpreter has to run there.
+        for area in pol.tmpfs:
+            args += ["--tmpfs", area.docker_option()]
+        if pol.venv_area is not None:
+            args += ["--tmpfs", pol.venv_area.docker_option()]
 
         # repository mount check and mount
         self._validate_mount(str(cwd))

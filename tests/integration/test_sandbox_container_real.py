@@ -16,7 +16,12 @@ import pytest
 
 from autofix_os.sandbox.container_broker import ContainerSandboxBroker
 from autofix_os.sandbox.executor import ContainerExecutor
-from autofix_os.sandbox.prove import DEFAULT_IMAGE, IMAGE_CONTEXT
+from autofix_os.sandbox.prove import (
+    DEFAULT_IMAGE,
+    IMAGE_CONTEXT,
+    build_arg_for,
+    load_pinned_versions,
+)
 
 #: The image the operator is expected to build once (see the Dockerfile).
 IMAGE = DEFAULT_IMAGE
@@ -52,8 +57,11 @@ def sandbox_image() -> str:
     reason = _unusable_runtime()
     if reason is not None:
         pytest.skip(f"no usable Docker runtime: {reason}")
+    build_args: list[str] = []
+    for tool, version in load_pinned_versions().items():
+        build_args += ["--build-arg", f"{build_arg_for(tool)}={version}"]
     build = subprocess.run(
-        [_docker(), "build", "-t", IMAGE, str(DOCKERFILE.parent)],
+        [_docker(), "build", "-t", IMAGE, *build_args, str(DOCKERFILE.parent)],
         capture_output=True,
         text=True,
         check=False,

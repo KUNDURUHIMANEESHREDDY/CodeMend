@@ -273,10 +273,14 @@ failures, HTTP errors, timeouts and invalid JSON are typed errors. The provider
 is built lazily on first diagnosis, so a broken `[llm]` section does not block
 scan-only runs.
 
-**Validated with a mocked HTTP transport only.** No live vendor account was
-used, so real-world latency, rate limits, billing and provider-side retention
-are unproven. Prompt-injection resistance is structural but has no adversarial
-test corpus. The structure is explicit: `llm.build_agent_prompt` places the
+**Exercised over real HTTP against a loopback OpenAI-compatible server.** The
+transport, the redacted context and the schema instruction in the request, the
+parsed and schema-validated response, the typed errors, the consent gate
+sending no request at all, and the absence of a key in the audit metadata are
+all covered (`tests/integration/test_llm_provider_live_loopback.py`). No live
+vendor account was used, so real-world latency, rate limits, billing and
+provider-side retention are unproven. Prompt-injection resistance is structural
+but has no adversarial test corpus. The structure is explicit: `llm.build_agent_prompt` places the
 trusted policy preamble, then a nonce-delimited `UNTRUSTED DATA` block holding
 repository/scanner/model text, then the trusted task instructions; a forged
 closing marker inside repository text cannot close the block, and marker-shaped
@@ -290,19 +294,25 @@ text is neutralised. The diagnosis and planning engines both use it.
   before applying a patch.
 - Audit events record scan start/completion, repair state changes, patch
   application and GitHub publication. Each row is hash-chained per repository
-  (`prev_hash` -> previous `entry_hash`; SHA-256 over a canonical
-  serialization); `verify_chain` reports the first edited or deleted link and
-  `autofix doctor` runs it. The chain is tamper-evident, not signed, and events
-  written before it existed are reported as unverifiable.
+  (`prev_hash` -> previous `entry_hash`) and signed with **HMAC-SHA256** under
+  the chain key over a canonical serialization; `verify_chain` reports the first
+  edited or deleted link and `autofix doctor` runs it. The key lives outside
+  the database - `<config dir>/audit-chain.key`, or `AUTOFIX_AUDIT_KEY` for
+  managed deployments - and never appears in a row, a report or the doctor
+  output (`audit/chain_key.py`). Rotation is prepend-and-keep: the first line
+  is the active key, and every key in the file is accepted for verification. A
+  missing key is reported as *unverifiable* with a named reason, never as a
+  pass.
 - Each event also writes an **anchor** - the event count and the head hash -
-  in the same transaction (`audit/audit.py:49`, `:143`, `:246`), so deleting
-  the newest events or wiping the table is reported as not-ok by
-  `autofix doctor` (`audit/audit.py:312`; `cli/doctor.py:323`;
+  in the same transaction, and the anchor is keyed as well, so deleting the
+  newest events or wiping the table is reported as not-ok by `autofix doctor`
+  (`audit/audit.py`;
   `tests/unit/test_audit_anchor.py::test_a_deleted_tail_is_detected`,
   `::test_a_wiped_table_is_detected`,
-  `::test_the_doctor_reports_a_wiped_chain`). The anchor lives in the same
-  database, so a writer who can rewrite the database can recompute it as
-  well: this catches loss, it does not prove authorship.
+  `::test_the_doctor_reports_a_wiped_chain`). A database writer who does not
+  hold the key can forge neither the chain nor the anchor. The limit is honest:
+  a writer on the same OS account that can read the key file can still forge
+  both - the key is a secret, not a signature.
 - `db check` verifies SQLite integrity, foreign keys, WAL mode and artifact
   checksums; `backup restore` verifies manifest checksums before touching live
   state and rolls back a failed swap.
@@ -322,23 +332,30 @@ derived from model output. See [`operations.md`](operations.md#exit-codes).
    can be honoured. A scan that cannot use it falls back to the host and says
    so; the repair path refuses instead (`sandbox/preflight.py:64`). Under the
    trusted-local `process` runtime the scanner tools always run on the host.
-2. Container-backed repair/verification execution is wired and unit-tested with
-   an injected broker, but no live Docker daemon was exercised here, so the
-   isolation guarantee is unproven end to end. It is provable on demand:
+2. Container-backed repair/verification execution was proven on the machine
+   this was built on: the image was built and a real repository suite ran
+   inside it (`tests/integration/test_sandbox_container_real.py`,
+   `tests/integration/test_sandbox_prove_real.py`). It is provable on demand:
    `autofix sandbox build` builds the image and `autofix sandbox prove` runs a
    repository's own test suite inside the container through the same preflight
    and the same executor the repair uses (`sandbox/prove.py`). On a host
    without a daemon the proof exits `9` and the integration test that runs it
-   is skipped with that reason - the container path stays unproven there until
-   the proof is run.
+   is skipped with that reason. What the proof does not cover: no adversarial
+   escape attempt has been made against the container boundary.
 3. Redaction is pattern-based and best-effort; artifacts and the DB are
    unencrypted.
-4. The real LLM provider was validated only against a mocked transport; live
-   vendor behavior and prompt-injection resistance are unproven. Prompt text is
-   structurally fenced but there is no adversarial corpus.
-5. GitHub publication is real but was validated against a local bare remote and
-   a fake `gh`, not live GitHub
-   (`tests/unit/test_github_publish_hardening.py`).
+4. The real LLM provider is exercised over real HTTP against a loopback
+   OpenAI-compatible server
+   (`tests/integration/test_llm_provider_live_loopback.py`); live vendor
+   behaviour (latency, rate limits, billing, retention) and prompt-injection
+   resistance are unproven. Prompt text is structurally fenced but there is no
+   adversarial corpus.
+5. GitHub publication performs a real non-force push, proven over a real
+   transport against a local bare remote: the branch lands with the expected
+   commit, the push is not forced, the default branch is refused and a moved
+   base is refused as stale
+   (`tests/integration/test_github_publish_local_push.py`). Only the `gh` CLI
+   boundary is stubbed, so the GitHub API and the PR step are unproven.
 6. POSIX process-group termination is implemented but untested on this host.
 7. No central executable allowlist for scanner binaries.
 8. The container can only judge a repository whose test dependencies are
@@ -347,4 +364,6 @@ derived from model output. See [`operations.md`](operations.md#exit-codes).
    judged by it: the suite fails to collect, and `autofix sandbox prove`
    reports that the suite could not be collected rather than that it failed
    (`sandbox/prove.py`). Such a project needs an image that carries its
-   dependencies, or an explicit prefetch step.
+   dependencies, or an explicit `autofix sandbox prefetch --repo PATH`, which
+   resolves them on the host, where the network is allowed, into a wheelhouse
+   the container installs from with `--no-index`.

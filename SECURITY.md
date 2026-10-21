@@ -169,6 +169,9 @@ What is implemented and tested today:
   is never written into the database, an audit event, a report or the doctor
   output (`src/autofix_os/audit/chain_key.py`;
   `tests/unit/test_audit_chain_signed.py::test_the_key_never_appears_in_the_doctor_output_or_an_exported_report`).
+  It is the operator's to back up and to permission: it is created owner-only
+  on POSIX (the configuration directory's ACL on Windows), and a lost key makes
+  the chain unverifiable rather than quietly re-keyed.
   A missing key is reported as *unverifiable*, never as a pass, and a rotated
   key still verifies the events written before the rotation.
 - Diagnosis and planning prompts fence repository, scanner and model output in
@@ -185,21 +188,28 @@ What is implemented and tested today:
 
 Known limits (see the linked docs for detail and impact):
 
-- Container execution has not been exercised against a live Docker daemon in
-  this environment. Routing, fail-closed preconditions and the docker argv are
-  unit-tested with an injected/fake broker boundary; a real `docker run` is not.
-- Scanning still runs scanner binaries as host subprocesses with the allowlisted
-  environment. The container covers repository tests, `py_compile` and the
-  patch-generation tools, not the scanner tools themselves - and the scanner
-  rescan of a patched worktree is a documented exception that runs the
-  operator's scanner binaries on the host, because the sandbox image does not
-  carry them (`src/autofix_os/sandbox/executor.py:9`;
-  `src/autofix_os/verification/engine.py:920`). Upgrade path: an image
-  carrying the scanner tools plus a seam scoped to the verification
-  (`src/autofix_os/scanners/registry.py:221`).
-- The real LLM provider (`src/autofix_os/llm/openai_compat.py`) exists and is
-  wired into diagnosis/planning, but it was validated with a mocked HTTP
-  transport only; no live vendor account was used.
+- Container execution was proven on the machine this was built on: the image
+  was built and a real repository suite ran inside it
+  (`tests/integration/test_sandbox_container_real.py`,
+  `tests/integration/test_sandbox_prove_real.py`), and `autofix sandbox prove`
+  exercises the same preflight and the same executor the repair uses. What that
+  proof does not cover: no adversarial escape attempt has been made against the
+  container boundary.
+- The scanner tools follow the operator's runtime decision like everything
+  else: with a container runtime in force they run inside it through the
+  context-local seam (`src/autofix_os/sandbox/executor.py:9`;
+  `src/autofix_os/scanners/broker.py:206`), and the sandbox image carries the
+  scanner tools, so a scanner run in the container is a real run of the
+  operator's tools. A tool the image does not carry is reported as
+  unavailable, never as a clean result.
+- The real LLM provider (`src/autofix_os/llm/openai_compat.py`) is wired into
+  diagnosis/planning and exercised over real HTTP against a loopback
+  OpenAI-compatible server: the redacted context and the schema instruction in
+  the request, the response parsed and schema-validated, the typed errors, the
+  consent gate sending no request at all, and no key in the audit metadata
+  (`tests/integration/test_llm_provider_live_loopback.py`). No live vendor
+  account was used, so vendor-specific behaviour (latency, rate limits,
+  billing, retention) and any adversarial injection corpus remain unproven.
 - `autofix github publish` performs a real non-force push and `gh pr create`,
   but it was validated against a local bare remote and a fake `gh`, not live
   github.com.

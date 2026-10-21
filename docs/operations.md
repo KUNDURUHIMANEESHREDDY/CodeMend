@@ -150,7 +150,7 @@ rows). The long `details` field is omitted.
 | GitHub          | GitHub CLI (gh)                       | [PASS] | ✓ Logged in to github.com account <account> (keyring) |
 | Storage         | Config Directory                      | [PASS] | C:\Users\<user>\AppData\Local\AutoFixOS\AutoFixOS |
 | Storage         | State Database (SQLite WAL)           | [PASS] | <db path> (journal_mode=wal) |
-| AI Provider     | LLM Provider                          | [PASS] | Configured provider: mock (safe deterministic offline mode) |
+| AI Provider     | LLM Provider                          | [PASS] | No model is contacted (llm.provider = none) |
 ```
 
 Three things to read carefully in that capture:
@@ -161,11 +161,14 @@ Three things to read carefully in that capture:
   (`["ruff", "bandit", "gitleaks", "osv", "semgrep"]`), which makes those three
   required. With the current default config the same host reports them as
   warnings. This is why `doctor` exits `4` on that machine.
-- `[PASS] AI Provider / LLM Provider` reflects the **mock** provider. It does
-  not mean a real model is configured. Set `llm.provider = "openai"` (any
+- `[PASS] AI Provider / LLM Provider` reflects the **no-model** provider
+  (`llm.provider = "none"`): no provider is contacted and no model output is
+  fabricated. It does not mean a real model is configured. Set
+  `llm.provider = "openai"` (any
   OpenAI-compatible endpoint), a key, an endpoint and
   `llm.data_sharing_consent = true` to use a real provider; see
-  [`llm.md`](llm.md). Without consent the provider refuses to run.
+  [`llm.md`](llm.md). Without consent the provider refuses to run. `mock` is
+  the explicit test double, not the default.
 - The Sandbox / Repair Execution row is what repair actually depends on.
   With `sandbox.runtime = "docker"` (the default) it is `[FAIL]` unless the CLI
   resolves, the daemon answers and the configured image is present; in that case
@@ -222,6 +225,79 @@ cannot be exercised: `prove` exits `9`, and the integration test that runs the
 same proof is *skipped with that reason* rather than passed. Until the proof
 has been run on the host that does the work, the container path is unproven
 there — the limitation is a missing step, not an open question.
+
+### Tool versions: one manifest, two runtimes
+
+The scanner tool versions live in **one** file: `scanner-versions.toml` at the
+repository root. A tool's version is part of its behaviour — the same
+repository scanned by ruff 0.17.0 and by ruff 0.17.1 produced a different
+finding set — so a scan must not depend on which runtime produced it.
+
+- The sandbox image installs exactly those versions (they are passed to
+  `docker build` as build arguments), so the image is reproducible.
+- `autofix sandbox build` reads each tool's version back out of the image it
+  built and compares it with the manifest. A mismatch is a **named failure**
+  (exit `9`), never a silent "Built sandbox image".
+- `autofix doctor` compares the **host's** tools with the manifest. A mismatch
+  is a warning that names the tool, both versions and the exact command that
+  fixes it (`pip install ruff==0.17.0`). A tool that is not in the manifest is
+  reported as *unpinned* — that is the honest word for it, not a mismatch.
+- A malformed or missing manifest is a named configuration error (exit `2`),
+  never a silent default.
+
+Changing a version in the manifest means **two** things: rebuild the image
+(`autofix sandbox build`) and reinstall the host tool
+(`pip install <tool>==<version>`). Skip one of them and the two runtimes drift
+apart again.
+
+### The writable areas, and the prefetch procedure
+
+The container gets its writable areas as tmpfs mounts, and each one carries
+its own size:
+
+| Area | Size | Executes code | Why |
+|---|---|---|---|
+| `/tmp`, `/var/tmp` | 64 MB each | no (`noexec`, `nosuid`) | scratch space; the tools' caches live here |
+| `/autofix-venv` | `sandbox.prefetch_venv_mb` (256 MB) | **yes** | a prefetched environment is created here, and the interpreter has to run there |
+
+`/autofix-venv` is the one exception to `noexec`, and it is the only one: the
+virtualenv's interpreter and the C extensions of the installed packages must
+be loadable there. The scratch areas keep `noexec,nosuid` exactly as before.
+
+An area that is too small for a virtualenv is refused **before** the
+container starts, with the size in force and the smallest one that works
+(`autofix sandbox build`, `autofix doctor`, and every container run).
+`autofix doctor` shows the sizes in force under "Sandbox / Sandbox Writable
+Areas", so an operator can see whether a prefetched environment will fit
+before they prefetch one.
+
+The procedure, in order:
+
+```bash
+# 1. Build the image (pinned to scanner-versions.toml).
+autofix sandbox build
+
+# 2. Resolve the repository's dependencies into a wheelhouse, on the host.
+#    (The prefetch is opt-in: sandbox.prefetch_dependencies = true and
+#    sandbox.prefetch_wheelhouse pointing at a directory the container can
+#    mount read-only.)
+autofix sandbox prefetch --repo /path/to/repository
+
+# 3. Prove the real container path: the repository's own test suite runs
+#    inside the container, through the same preflight and executor the
+#    repair uses.
+autofix sandbox prove --repo /path/to/repository
+```
+
+Two limits remain, and they are limits of the design:
+
+- **The image must carry the scanner tools.** A tool the image does not have
+  is reported as unavailable, never as a clean result; the versions the
+  image and the host run are pinned in `scanner-versions.toml`.
+- **The prefetch resolves on the host**, where the network and the
+  operator's own environment are. The container itself stays network-denied:
+  it installs from the wheelhouse with `--no-index` and never reaches an
+  index.
 
 ## Storage paths
 
@@ -772,7 +848,7 @@ Delivered and verified in this slice:
 | SBOM generation for release artifacts (spec 14.3) | **Not implemented.** No SBOM is produced, and no command generates one. |
 | Release packaging (standalone executable, signed/checksummed artifacts, pinned scanner images) | **Not implemented.** Install from source as a Python package; spec 14.1 forbids claiming standalone packaging until it is tested per OS. |
 | Load / long-run tests (Phase 7) | **Not run.** No throughput, endurance or soak results exist. |
-| Sandbox isolation tests (Phase 7, 13.3) | **Not run against a live daemon.** The container execution path is implemented and unit-tested (routing, fail-closed preconditions, docker argv), but a real container was never started here, so isolation is unproven end to end. |
+| Sandbox isolation tests (Phase 7, 13.3) | **Run against a live daemon.** The image was built and a real repository test suite ran inside it (`tests/integration/test_sandbox_container_real.py`, `tests/integration/test_sandbox_prove_real.py`), through the same preflight and executor the repair uses (`autofix sandbox prove`). What remains unproven is that no *adversarial* escape has been attempted against the container boundary: the isolation is exercised, not attacked. |
 | Known-issue benchmark corpus and metrics (spec 13.2) | **Not present.** No precision/recall, fix-rate or regression numbers are published. |
 | `autofix db check` (spec 8.3) | **Implemented after the Phase 7 docs slice.** See [Backup, restore, and database health](#backup-restore-and-database-health). `doctor` still reports storage presence and WAL mode only. |
 | Backup/restore commands (spec 8.3) | **Implemented after the Phase 7 docs slice.** `autofix backup create` / `restore`; covered by `tests/unit/test_backup_restore.py`. |

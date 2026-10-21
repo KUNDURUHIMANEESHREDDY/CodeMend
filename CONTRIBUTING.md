@@ -66,11 +66,11 @@ python -m autofix_os.cli.main --json version
 
 Notes on the gate:
 
-- `mypy` runs in **strict** mode (`pyproject.toml`, `[tool.mypy]`) over the
-  `autofix_os` package, excluding `src/autofix_os/api/`,
-  `src/autofix_os/dashboard/` and `src/autofix_os/main.py`. Those exclusions are
-  deliberate: the legacy web code is out of scope for the terminal-first
-  release. **Do not "fix" the type gate by widening the exclusion list.**
+- `mypy` runs in **strict** mode (`pyproject.toml`, `[tool.mypy]`) over the whole
+  `autofix_os` package, with **no exclusions**. An earlier revision excluded the
+  legacy web layer (`api/`, `dashboard/`, `main.py`) and hid 44 real strict
+  errors; those are fixed and typed like everything else, so the whole package
+  is checked. **Do not narrow the type gate with an exclusion.**
 - If you change a command, an exit code, or the JSON output shape, update
   [`docs/cli-reference.md`](docs/cli-reference.md) in the same change.
 - If you change the supported platforms, languages or precondition checks,

@@ -19,7 +19,7 @@ experimental (registered but not part of the validated set) or out of scope.
 | GitHub CLI (`gh`) | Any recent version, authenticated | `autofix doctor` -> "GitHub / GitHub CLI (gh)" | Required only for `github publish` / `github scan` |
 | SQLite | Bundled with CPython | `autofix doctor` -> Storage; `autofix db check` | Built in |
 | Docker | Docker CLI + running daemon + configured image | `autofix doctor` -> "Sandbox / Repair Execution" | Required for the default `sandbox.runtime = "docker"` repair path |
-| Real LLM provider | Any OpenAI-compatible HTTP endpoint + API key + explicit consent | `tests/unit/test_llm_provider.py` with mocked HTTP transport | Supported, live vendor unvalidated |
+| Real LLM provider | Any OpenAI-compatible HTTP endpoint + API key + explicit consent | `tests/integration/test_llm_provider_live_loopback.py` over real HTTP against a loopback server | Supported, live vendor unvalidated |
 
 Notes:
 
@@ -28,9 +28,12 @@ Notes:
   CLI resolves, the daemon answers and `sandbox.docker_image` is present;
   otherwise `repair`, `run --mode propose|autofix` and `verify` refuse before
   any side effect. When it is usable, repository tests, `py_compile` and the
-  patch-generation ruff calls run in a disposable container. The path is
-  unit-tested with an injected broker and the docker argv is asserted, but it
-  was not exercised against a live daemon here. Set `sandbox.runtime =
+  patch-generation ruff calls run in a disposable container. The path was
+  proven on the machine this was built on: the image was built and a real
+  repository suite ran inside it
+  (`tests/integration/test_sandbox_container_real.py`,
+  `tests/integration/test_sandbox_prove_real.py`), and `autofix sandbox prove`
+  exercises the same path on demand. Set `sandbox.runtime =
   "process"` to opt into **trusted-local** execution - a convenience mode, not
   isolation. `doctor` reports the distinction.
 - **The sandbox image must be built once.** The default
@@ -137,11 +140,11 @@ Repair is available through `autofix repair` and
 | Diagnosis / planning | No model by default (`llm.provider = "none"`, `src/autofix_os/llm/llm.py:475`); `mock` is an explicit opt-in; real OpenAI-compatible provider when configured with consent, key and endpoint |
 | Patch generation | `ruff check --fix <finding file>` and `ruff format <finding file>` in the worktree (scoped, so unrelated files are not reformatted), plus a validated custom diff when supplied |
 | Diff policy | Changed-file and line limits; an always-protected core (test tree, `conftest.py`, CI workflows, the runner configs `pyproject.toml`/`pytest.ini`/`tox.ini`/`setup.cfg`, the pytest-shadowing files `pytest.py`/`pytest/`/`sitecustomize.py`/`usercustomize.py`, `SECURITY.md`, lint/type config) can never be modified or deleted, and `policy.forbid_protected_path_edits = false` relaxes only the operator's own `policy.protected_paths` (`src/autofix_os/security/path_safety.py:202`; `src/autofix_os/patching/diff_policy.py:73`); diff paths are read by one shared parser that also understands git's C-quoted and timestamped headers (`src/autofix_os/security/path_safety.py:368`) |
-| Verification | `VerificationEngine` (`verification/engine.py`): patch integrity (SHA-256), base freshness, patch apply, diff policy (binary changes are judged from the changed files' bytes, `src/autofix_os/security/binary_policy.py:105`), workspace check, syntax (`py_compile`), tests, originating-scanner rescan (host subprocess, `src/autofix_os/verification/engine.py:920`), secret rescan, new high/critical findings |
+| Verification | `VerificationEngine` (`verification/engine.py`): patch integrity (SHA-256), base freshness, patch apply, diff policy (binary changes are judged from the changed files' bytes, `src/autofix_os/security/binary_policy.py:105`), workspace check, syntax (`py_compile`), tests, originating-scanner rescan (through the same sandbox seam as everything else, `src/autofix_os/scanners/broker.py:206`), secret rescan, new high/critical findings |
 | Verification gate | A patch is `verified` only when the gate passes; skipped/inconclusive required checks never verify |
 | Independent verify | `autofix verify` re-runs the checks from a fresh worktree against the stored patch artifact |
-| Publication | Real `git push` + `gh pr create` on a dedicated `autofix/...` branch; non-force; draft by default; no auto-merge or deploy; the remote base is revalidated with `git ls-remote` and the remote URL is validated and passed after `--` (`src/autofix_os/github/publish.py:150`, `:551`). Validated against a local bare remote only (`tests/unit/test_github_publish_hardening.py`) |
-| Container test execution | **Implemented** via `sandbox/executor.py`; routing, preconditions and docker argv unit-tested, live daemon not exercised |
+| Publication | Real `git push` + `gh pr create` on a dedicated `autofix/...` branch; non-force; draft by default; no auto-merge or deploy; the remote base is revalidated with `git ls-remote` and the remote URL is validated and passed after `--` (`src/autofix_os/github/publish.py:150`, `:551`). The push is proven over a real transport against a local bare remote (`tests/integration/test_github_publish_local_push.py`); only the `gh` CLI boundary is stubbed, so the GitHub API and the PR step remain unproven |
+| Container test execution | **Implemented and proven** via `sandbox/executor.py`: the image was built and a real repository suite ran inside it (`tests/integration/test_sandbox_container_real.py`, `tests/integration/test_sandbox_prove_real.py`), and `autofix sandbox prove` exercises the same path on demand. No adversarial escape attempt has been made against the container boundary |
 
 Eligibility is restricted by policy (`allowed_repair_categories` defaults to
 `code_quality`, `lint`, `formatting`, `type_error`; risk tier allowlist defaults
@@ -158,7 +161,7 @@ are not auto-repaired.
 | Restore (verified, atomic, rollback) | `autofix backup restore DIR [--force]` | Implemented; checksum, schema and failed-swap rollback paths tested |
 | Integrity report | `autofix db check [--json]` | Implemented |
 | Audit log follow | `autofix logs --follow` | Implemented |
-| Audit chain anchor | `autofix doctor` | Implemented; an anchor (event count + head hash) is written with each event, so a deleted tail or a wiped table is reported as not-ok (`src/autofix_os/audit/audit.py:49`, `:312`; `tests/unit/test_audit_anchor.py::test_a_wiped_table_is_detected`). Tamper-evident, not signed |
+| Audit chain anchor | `autofix doctor` | Implemented; the entry hashes and the anchor (event count + head hash) are HMAC-SHA256 under a key held outside the database (`<config dir>/audit-chain.key`, or `AUTOFIX_AUDIT_KEY`), so a deleted tail or a wiped table is reported as not-ok and a database writer without the key can forge neither (`src/autofix_os/audit/audit.py`; `src/autofix_os/audit/chain_key.py`; `tests/unit/test_audit_anchor.py::test_a_wiped_table_is_detected`). Tamper-evident against a writer who does not hold the key; not signed, and a writer on the same OS account that can read the key file can still forge it |
 | Process-tree termination on timeout | scanner broker | Implemented; Windows branch tested, POSIX `killpg` tested through WSL |
 
 ## Explicitly out of scope for this release

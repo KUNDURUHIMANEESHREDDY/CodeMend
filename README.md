@@ -29,9 +29,13 @@ unless it was run and tested.
 > termination are implemented. Repository tests, `py_compile` and the
 > patch-generation tools run through one execution seam: a disposable Docker
 > container by default, or the host under the explicit trusted-local `process`
-> runtime. The container path is unit-tested - routing, fail-closed
-> preconditions and the docker argv - but no Docker daemon was available here,
-> so a live container run was not exercised. Read
+> runtime. The container path was proven on the machine this was built on: the
+> image was built, a real repository suite ran inside it
+> (`tests/integration/test_sandbox_container_real.py`,
+> `tests/integration/test_sandbox_prove_real.py`), and `autofix sandbox prove`
+> exercises the same production path on demand. What that proof does not cover:
+> no adversarial escape attempt has been made against the container boundary,
+> and the image carries the tool set, not a project's dependencies. Read
 > [Limitations and known gaps](#limitations-and-known-gaps) before using it on
 > anything you care about.
 
@@ -482,7 +486,9 @@ code and tests.
    on -- the image was built and the real-container tests ran instead of
    skipping. The image denies network and the root filesystem is read-only, so a
    repository with its own dependencies needs an image that carries them (or an
-   explicit prefetch step); the proof says "the suite could not be collected
+   explicit `autofix sandbox prefetch --repo PATH`, which resolves them on the
+   host, where the network is allowed, into a wheelhouse the container installs
+   from with `--no-index`); the proof says "the suite could not be collected
    inside the image" rather than reporting a failing suite.
    `runtime = "process"` remains a trusted-local opt-in and is **not** a
    hostile-code boundary.
@@ -521,11 +527,13 @@ code and tests.
     the configured runtime is unusable; `process` remains the explicit
     trusted-local opt-in. The legacy web layer itself is still out of scope for
     the terminal-first release.
-12. **The CI "real scanner" acceptance gate has never executed.** The 13
-    integration tests that prove the real scanner matrix works are skipped
-    unless `AUTOFIX_NETWORK_TESTS=1` is set, and CI does not set it. The
-    scanner matrix is therefore unit-tested against recorded output, not
-    proven against the live tools in CI.
+12. **The CI "real scanner" acceptance gate runs the real tools.** The
+    acceptance step runs the real-tool smoke over the phase-2 fixture and fails
+    the job when it reports a failure. The matrix integration tests next to it
+    need the real scanner binaries and the network gate
+    (`AUTOFIX_NETWORK_TESTS=1`, which pip-audit needs to read an advisory
+    database); without either they skip themselves with a named reason instead
+    of reporting a clean scan (`tests/integration/test_phase2_real_scanners.py`).
 
 Also true, and easy to misread: exit code `0` from a scan means "no
 policy-defined blocking condition among the scanners that ran". It is not a

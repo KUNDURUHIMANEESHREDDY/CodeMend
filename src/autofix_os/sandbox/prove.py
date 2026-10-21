@@ -16,12 +16,16 @@ a parallel implementation.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import re
+import tempfile
+import tomllib
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from autofix_os.config.schema import AutoFixConfig
-from autofix_os.domain.errors import RepositoryError, SandboxError
+from autofix_os.domain.errors import ConfigurationError, RepositoryError, SandboxError
 from autofix_os.sandbox.container_broker import ContainerSandboxBroker
 from autofix_os.sandbox.executor import build_executor
 from autofix_os.sandbox.preflight import require_repair_sandbox
@@ -32,6 +36,12 @@ DEFAULT_IMAGE = "autofix-sandbox:scanner-tools"
 
 #: Where the sandbox Dockerfile lives, relative to the repository root.
 IMAGE_CONTEXT = Path("docker") / "sandbox-image"
+
+#: The manifest that pins the scanner tool versions.
+MANIFEST_NAME = "scanner-versions.toml"
+
+#: The version number in a tool's ``--version`` output.
+_VERSION_RE = re.compile(r"\d+(?:\.\d+)+(?:[.\-+A-Za-z0-9]*)")
 
 #: The verdicts a proof can end in.
 PROVEN = "proven"
@@ -126,13 +136,175 @@ def validated_repo(repo: Path) -> Path:
         ) from exc
 
 
+def manifest_path() -> Path:
+    """Where the version manifest lives: the repository root."""
+    return Path(__file__).resolve().parents[3] / MANIFEST_NAME
+
+
+def build_arg_for(tool: str) -> str:
+    """The build argument a tool's version travels into the image build with."""
+    return f"{tool.upper().replace('-', '_')}_VERSION"
+
+
+#: The build argument the base image travels under.
+BASE_IMAGE_ARG = "BASE_IMAGE"
+
+
+def _read_manifest(path: Path | None = None) -> dict[str, Any]:
+    """The parsed manifest, or a named configuration error.
+
+    A malformed or missing manifest is never a silent default: a tool's
+    version is part of its behaviour, so guessing one would make the finding
+    set depend on the runtime again.
+    """
+    target = Path(path) if path is not None else manifest_path()
+    try:
+        raw = target.read_bytes()
+    except OSError as exc:
+        raise ConfigurationError(
+            f"The scanner version manifest {target} cannot be read: {exc}"
+        ) from exc
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        raise ConfigurationError(
+            f"The scanner version manifest {target} is malformed: {exc}"
+        ) from exc
+    return data
+
+
+def load_pinned_versions(path: Path | None = None) -> dict[str, str]:
+    """The pinned version of every tool in the manifest."""
+    target = Path(path) if path is not None else manifest_path()
+    tools = _read_manifest(target).get("tools")
+    if not isinstance(tools, dict) or not tools:
+        raise ConfigurationError(
+            f"The scanner version manifest {target} has no [tools] table."
+        )
+    pinned: dict[str, str] = {}
+    for name, version in tools.items():
+        if not isinstance(name, str) or not isinstance(version, str) or not version.strip():
+            raise ConfigurationError(
+                f"The scanner version manifest {target} has a malformed entry: "
+                f"{name!r} = {version!r}."
+            )
+        pinned[name.strip()] = version.strip()
+    return pinned
+
+
+def manifest_image(path: Path | None = None) -> dict[str, str]:
+    """The image settings the manifest names: the base image and the python.
+
+    The base image fixes the interpreter the prefetched wheels must match, so
+    it belongs to the same single source of truth as the tool versions.
+    """
+    target = Path(path) if path is not None else manifest_path()
+    image = _read_manifest(target).get("image")
+    if not isinstance(image, dict) or not image:
+        raise ConfigurationError(
+            f"The scanner version manifest {target} has no [image] table."
+        )
+    settings: dict[str, str] = {}
+    for name in ("base", "python"):
+        value = image.get(name)
+        if not isinstance(value, str) or not value.strip():
+            raise ConfigurationError(
+                f"The scanner version manifest {target} has a malformed [image] entry: "
+                f"{name!r}."
+            )
+        settings[name] = value.strip()
+    return settings
+
+
+def parse_tool_version(text: str) -> str | None:
+    """The version number in a tool's ``--version`` output."""
+    match = _VERSION_RE.search(text or "")
+    return match.group(0) if match else None
+
+
+def compare_tool_version(actual: str | None, pinned: str | None) -> str:
+    """``match``, ``mismatch``, ``unpinned`` or ``unknown`` for one tool.
+
+    A tool that is not in the manifest is *unpinned*: that is the honest word
+    for it, and it is not a mismatch.
+    """
+    if pinned is None:
+        return "unpinned"
+    if actual is None:
+        return "unknown"
+    return "match" if actual == pinned else "mismatch"
+
+
+def image_tool_versions(image: str, tools: Iterable[str]) -> dict[str, str | None]:
+    """The version of each tool inside *image* (None when it is absent)."""
+    broker = ContainerSandboxBroker(image=image)
+    versions: dict[str, str | None] = {}
+    with tempfile.TemporaryDirectory() as workdir:
+        for tool in tools:
+            result = broker.run_command(
+                [tool, "--version"], cwd=Path(workdir), timeout=120
+            )
+            versions[tool] = (
+                parse_tool_version(f"{result.stdout or ''} {result.stderr or ''}")
+                if result.exit_code == 0
+                else None
+            )
+    return versions
+
+
+def image_python_version(image: str) -> str | None:
+    """The major.minor Python the image runs (None when it cannot be read)."""
+    broker = ContainerSandboxBroker(image=image)
+    with tempfile.TemporaryDirectory() as workdir:
+        result = broker.run_command(
+            ["python", "--version"], cwd=Path(workdir), timeout=120
+        )
+    match = re.search(r"(\d+\.\d+)", f"{result.stdout or ''} {result.stderr or ''}")
+    return match.group(1) if match else None
+
+
+def verify_image_versions(image: str, pinned: dict[str, str] | None = None) -> list[str]:
+    """The tools in *image* that do not match the manifest.
+
+    An empty list means the image is the one the manifest describes. The
+    interpreter is checked as well: the base image fixes the Python the
+    prefetched wheels must match.
+    """
+    expected = pinned if pinned is not None else load_pinned_versions()
+    versions = image_tool_versions(image, list(expected))
+    mismatches: list[str] = []
+    for tool, wanted in expected.items():
+        actual = versions.get(tool)
+        if actual is None:
+            mismatches.append(
+                f"{tool}: not installed in the image (the manifest pins {wanted})"
+            )
+        elif actual != wanted:
+            mismatches.append(
+                f"{tool}: the image has {actual}, the manifest pins {wanted}"
+            )
+    wanted_python = manifest_image().get("python")
+    if wanted_python:
+        actual_python = image_python_version(image)
+        if actual_python != wanted_python:
+            mismatches.append(
+                f"python: the image runs {actual_python or 'unknown'}, the manifest "
+                f"pins {wanted_python}"
+            )
+    return mismatches
+
+
 def build_sandbox_image(image: str = DEFAULT_IMAGE, timeout: int = 1800) -> str:
-    """Build the sandbox image with the docker CLI.
+    """Build the sandbox image with the docker CLI, then verify it.
 
     A missing CLI or an unreachable daemon is a named failure with the
     sandbox exit code; a build that fails is a named failure too. There is
     no host-side fallback: the image exists so the container path can be
     exercised for real.
+
+    The image is built with the versions the manifest names and is then
+    checked against it: an image that is not the one the manifest describes
+    must never be reported as "Built sandbox image".
     """
     context = image_context_dir()
     dockerfile = context / "Dockerfile"
@@ -142,6 +314,8 @@ def build_sandbox_image(image: str = DEFAULT_IMAGE, timeout: int = 1800) -> str:
             f"({dockerfile}). Build the image yourself, or point --image at an "
             "image that already exists."
         )
+    pinned = load_pinned_versions()
+    image_settings = manifest_image()
     broker = ContainerSandboxBroker(image=image)
     ready, detail = broker.runtime_ready()
     if not ready:
@@ -149,11 +323,24 @@ def build_sandbox_image(image: str = DEFAULT_IMAGE, timeout: int = 1800) -> str:
             f"The sandbox image '{image}' cannot be built: {detail} "
             f"{broker.runtime_remediation()}"
         )
-    returncode, output = broker.build_image(context=context, image=image, timeout=timeout)
+    build_args = [
+        f"{build_arg_for(tool)}={version}" for tool, version in pinned.items()
+    ]
+    build_args.append(f"{BASE_IMAGE_ARG}={image_settings['base']}")
+    returncode, output = broker.build_image(
+        context=context, image=image, timeout=timeout, build_args=build_args
+    )
     if returncode != 0:
         raise SandboxError(
             f"Building the sandbox image '{image}' failed (docker build exited "
             f"{returncode}): {output.strip()[-500:]}"
+        )
+    mismatches = verify_image_versions(image, pinned)
+    if mismatches:
+        raise SandboxError(
+            f"The sandbox image '{image}' does not match {MANIFEST_NAME}: "
+            + "; ".join(mismatches)
+            + ". Rebuild the image after the manifest changes."
         )
     return image
 

@@ -299,6 +299,7 @@ HOST_SUBPROCESS_ALLOWLIST = {
     "autofix_os/github/runner.py",  # gh/git publishing tooling
     "autofix_os/cli/doctor.py",  # `--version` probes
     "autofix_os/llm/opencode.py",  # local CLI provider, scrubbed env
+    "autofix_os/sandbox/prefetch.py",  # the host-side dependency resolution
 }
 
 _EXEC_ATTRS = {

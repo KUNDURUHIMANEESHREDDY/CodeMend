@@ -27,9 +27,11 @@ from autofix_os.domain.errors import AutoFixError, PolicyViolationError
 from autofix_os.domain.exit_codes import ExitCode
 from autofix_os.persistence.database import get_session
 from autofix_os.policy.policy import eligible_for_autorepair
+from autofix_os.sandbox.prefetch import PrefetchError, prefetch_dependencies
 from autofix_os.sandbox.prove import (
     SUITE_COULD_NOT_RUN,
     build_sandbox_image,
+    manifest_image,
     prove_sandbox,
 )
 from autofix_os.telemetry.logging import sanitize_terminal_string
@@ -912,4 +914,81 @@ def register_application_commands(
                     if proof.verdict == SUITE_COULD_NOT_RUN
                     else ExitCode.REPAIR_UNVERIFIED_OR_REJECTED
                 )
+            )
+
+    @sandbox_app.command(name="prefetch")
+    def sandbox_prefetch_cmd(
+        repo: Path = typer.Option(
+            None,
+            "--repo",
+            help="Repository whose dependencies are resolved "
+            "(default: the current directory).",
+        ),
+        wheelhouse: Path = typer.Option(
+            None,
+            "--wheelhouse",
+            help="Directory the resolved wheels are written to "
+            "(default: the configured wheelhouse).",
+        ),
+    ) -> None:
+        """Resolve a repository's dependencies on the host into a wheelhouse.
+
+        The judging container denies network egress, so a repository whose test
+        dependencies are not in the image cannot be judged there. This command
+        resolves them on the host, where the network is allowed, into a
+        wheelhouse the container installs from with --no-index. Nothing is
+        downloaded unless this command asks for it.
+        """
+        ctx = get_ctx()
+        config, paths, _spec_mode, _internal_mode = resolve_config(get_ctx(), None)
+        target = Path(repo) if repo is not None else Path.cwd()
+        destination = (
+            Path(wheelhouse)
+            if wheelhouse is not None
+            else paths.artifacts_dir / config.sandbox.prefetch_wheelhouse
+        )
+        try:
+            # The manifest is the single source of truth for the image's
+            # interpreter, and the wheels must match it. A configured target
+            # that differs would resolve wheels the image cannot install, so it
+            # is refused here rather than failing later inside the container.
+            image = manifest_image()
+        except Exception:  # noqa: BLE001 - the manifest is optional here
+            image = {}
+        manifest_python = str(image.get("python") or "").strip()
+        if manifest_python and manifest_python != config.sandbox.prefetch_python_version:
+            _sandbox_failure(
+                ctx,
+                PrefetchError(
+                    "the configured prefetch target does not match the image: "
+                    f"scanner-versions.toml pins the image to Python "
+                    f"{manifest_python}, but the prefetch is configured for "
+                    f"{config.sandbox.prefetch_python_version}. Rebuild the "
+                    "image or point the prefetch at the interpreter it runs."
+                ),
+            )
+            return
+        try:
+            result = prefetch_dependencies(
+                target,
+                destination,
+                platform=config.sandbox.prefetch_platform,
+                python_version=config.sandbox.prefetch_python_version,
+                implementation=config.sandbox.prefetch_implementation,
+                abi=config.sandbox.prefetch_abi,
+            )
+        except PrefetchError as exc:
+            _sandbox_failure(ctx, exc)
+            return
+
+        if ctx.json_mode:
+            render_json({"status": "ok", **result.to_dict()}, ctx.console)
+        elif result.status == "nothing-to-prefetch":
+            ctx.console.print(
+                f"[bold yellow]Nothing to prefetch:[/bold yellow] {result.detail}"
+            )
+        else:
+            ctx.console.print(
+                f"[bold green]Prefetched[/bold green] {len(result.files)} file(s) "
+                f"from {result.source} into {result.wheelhouse}"
             )

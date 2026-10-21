@@ -148,6 +148,23 @@ class SandboxConfig(_StrictModel):
     memory_limit_mb: int = 4096
     process_limit: int = 128
     command_timeout_seconds: int = 300
+    #: Resolve the repository's dependencies on the host into a wheelhouse the
+    #: judging container installs from without network. Off by default:
+    #: nothing is downloaded unless the operator asked for it.
+    prefetch_dependencies: bool = False
+    #: The wheelhouse directory, relative to the artifacts directory.
+    prefetch_wheelhouse: str = "wheelhouse"
+    #: The writable area the prefetched environment needs, in megabytes. The
+    #: container's own scratch space is far too small for a real environment.
+    prefetch_venv_mb: int = 256
+    #: The platform the wheels are resolved for: the sandbox image is manylinux,
+    #: not the host's platform, and a host wheel will not install there.
+    prefetch_platform: str = "manylinux_2_17_x86_64"
+    #: The python version of the sandbox image the wheels are resolved for.
+    prefetch_python_version: str = "3.11"
+    #: The implementation and ABI of the target interpreter.
+    prefetch_implementation: str = "cp"
+    prefetch_abi: str = "cp311"
 
     @model_validator(mode="before")
     @classmethod

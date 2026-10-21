@@ -415,6 +415,19 @@ read-only, so a project that needs its own dependencies cannot be judged by
 it - the suite fails to collect, and the proof says so instead of calling it a
 failing suite.
 
+### `sandbox prefetch`
+
+```text
+autofix sandbox prefetch [--repo PATH] [--wheelhouse DIR]
+```
+
+Resolves a repository's test dependencies **on the host**, where the network is
+allowed, into a wheelhouse the judging container installs from with
+`--no-index`. The container itself stays network-denied: the prefetch never
+opens the network from inside it. Nothing is downloaded unless this command
+asks for it, and `--repo` defaults to the current directory.
+
+
 ---
 
 ## GitHub
@@ -539,8 +552,8 @@ network call. `anthropic` is explicitly unsupported. See [`llm.md`](llm.md).
 
 | Command | Gap |
 |---|---|
-| `repair` / `verify` | Require a usable sandbox: `docker` only with CLI + daemon + configured image, else the fail-closed preflight refuses; `process` is trusted-local, not isolation. Container path unit-tested with an injected broker, not against a live daemon |
-| `github publish` | Validated against a local bare remote/fake `gh`, not a live github.com repository |
+| `repair` / `verify` | Require a usable sandbox: `docker` only with CLI + daemon + configured image, else the fail-closed preflight refuses; `process` is trusted-local, not isolation. The container path was proven on the machine this was built on - the image was built and a real repository suite ran inside it (`tests/integration/test_sandbox_container_real.py`, `tests/integration/test_sandbox_prove_real.py`); no adversarial escape attempt has been made against the container boundary |
+| `github publish` | The push is proven over a real transport against a local bare remote (`tests/integration/test_github_publish_local_push.py`); only the `gh` CLI boundary is stubbed, so the GitHub API and the PR step are not exercised against live github.com |
 | `resume` | Checkpoint plumbing only; does not replay a full queue |
 | `report` / `export patch` | Do not re-run verification; pair with `autofix verify` |
 | LLM providers | No live-vendor validation, cost enforcement, or Anthropic support |
