@@ -71,6 +71,42 @@ def test_autofix_state_directories_are_rejected(
     assert validate_repo_path(sibling, []) == sibling.resolve()
 
 
+def test_a_repository_in_the_temporary_directory_is_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Scratch space is not a system tree.
+
+    On macOS the temporary directory lives under /var (a symlink to
+    /private/var), so the system-tree denylist would refuse every repository
+    created there -- a temporary checkout, a test fixture, a scratch clone.
+    """
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("TMPDIR", str(scratch))
+    repo = scratch / "repo"
+    repo.mkdir()
+    assert validate_repo_path(repo, []) == repo.resolve()
+
+
+def test_a_state_directory_in_the_temporary_directory_is_still_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tool's own state directories stay refused wherever they live."""
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("TMPDIR", str(scratch))
+    config_dir = scratch / "cfg"
+    data_dir = scratch / "data"
+    config_dir.mkdir()
+    data_dir.mkdir()
+    monkeypatch.setenv("AUTOFIX_CONFIG_DIR", str(config_dir))
+    monkeypatch.setenv("AUTOFIX_DATA_DIR", str(data_dir))
+
+    for state_dir in (config_dir, data_dir):
+        with pytest.raises(PathSafetyError, match="protected system/OS/application"):
+            validate_repo_path(state_dir, [])
+
+
 def test_allowed_roots_are_still_enforced(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()

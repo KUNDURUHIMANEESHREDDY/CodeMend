@@ -5,6 +5,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
+import tempfile
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -110,6 +111,19 @@ def _exact_protected_roots() -> list[Path]:
     return roots
 
 
+def _state_directories() -> list[Path]:
+    """The tool's own state directories, which are never a repository."""
+    try:
+        # Imported lazily to avoid a config<->security import cycle; the
+        # guardrail must degrade to the OS denylist, not fail the caller.
+        from autofix_os.config.paths import get_default_paths
+
+        paths = get_default_paths()
+    except Exception:  # noqa: BLE001 - guardrail is best-effort
+        return []
+    return [paths.config_dir, paths.data_dir]
+
+
 def _protected_trees() -> list[Path]:
     """System/OS/application trees whose contents are refused as a repository."""
     trees = [Path(d) for d in _POSIX_SYSTEM_DIRS]
@@ -117,16 +131,22 @@ def _protected_trees() -> list[Path]:
         value = os.environ.get(name)
         if value:
             trees.append(Path(value))
-    try:
-        # Imported lazily to avoid a config<->security import cycle; the
-        # guardrail must degrade to the OS denylist, not fail the caller.
-        from autofix_os.config.paths import get_default_paths
-
-        paths = get_default_paths()
-        trees.extend([paths.config_dir, paths.data_dir])
-    except Exception:  # noqa: BLE001 - guardrail is best-effort
-        pass
     return trees
+
+
+def _is_scratch_space(resolved: Path) -> bool:
+    """True when *resolved* is inside the operating system's temporary directory.
+
+    The temporary directory is scratch space by definition, and on macOS it
+    lives under /var (which is a symlink to /private/var), so the system-tree
+    denylist would otherwise refuse every repository created there -- a
+    temporary checkout, a test fixture, a scratch clone.
+    """
+    try:
+        temp_root = Path(tempfile.gettempdir()).resolve()
+    except OSError:
+        return False
+    return is_within(resolved, [temp_root])
 
 
 def _is_protected(resolved: Path) -> bool:
@@ -137,6 +157,15 @@ def _is_protected(resolved: Path) -> bool:
                 return True
         except OSError:
             continue
+    for state_dir in _state_directories():
+        try:
+            state_comps = _components(state_dir.resolve())
+        except OSError:
+            continue
+        if state_comps and comps[: len(state_comps)] == state_comps:
+            return True
+    if _is_scratch_space(resolved):
+        return False
     for tree in _protected_trees():
         try:
             tree_comps = _components(tree.resolve())
