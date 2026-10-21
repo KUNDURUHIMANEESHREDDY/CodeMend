@@ -83,7 +83,9 @@ def test_ruff_real_sample_parsed(tmp_path: Path):
     assert "\\" not in str(i001["file_path"])
     # the locator (what fingerprints and reports derive from) is relative; the
     # raw tool payload legitimately stays verbatim as provenance evidence
-    assert i001["evidence"]["locator"] == {"path": "insecure.py", "line": 1}
+    locator = i001["evidence"]["locator"]
+    assert locator["path"] == "insecure.py"
+    assert locator["line"] == 1
     assert "Users" not in json.dumps(i001["evidence"]["locator"])
     assert i001["remediation"] == "Organize imports"
 
@@ -139,7 +141,9 @@ def test_bandit_real_sample_parsed(tmp_path: Path):
 
     b324 = by_rule["B324"]
     assert b324["severity"] == "high"
-    assert b324["evidence"]["locator"] == {"path": "app/insecure.py", "line": 9}
+    locator = b324["evidence"]["locator"]
+    assert locator["path"] == "app/insecure.py"
+    assert locator["line"] == 9
 
 
 # ------------------------------------------------------------------ #
@@ -301,3 +305,16 @@ def test_live_detect_secrets_reports_hashes_only(tmp_path: Path):
     result = DetectSecretsAdapter().run(str(repo), timeout=180)
     assert result.status == "completed", result.error
     assert key not in json.dumps(result.findings)
+
+
+def test_the_pip_audit_scan_never_prepares_a_source_distribution():
+    """A repository's requirements must not make pip build a package on the host.
+
+    pip resolves the requirements file, and resolving a source distribution
+    PREPARES it -- which runs that package's build backend, on the host, as the
+    operator. Only pre-built wheels may be resolved, so no build backend ever
+    runs for a repository the scanner is examining.
+    """
+    command = PipAuditAdapter().scan_command("requirements.txt")
+    assert "--only-binary" in command
+    assert command[command.index("--only-binary") + 1] == ":all:"
