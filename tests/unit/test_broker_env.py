@@ -9,7 +9,9 @@ PASSWORD/KEY/CREDENTIAL, so ``AWS_PROFILE``, ``SSH_AUTH_SOCK``,
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import cast
@@ -41,13 +43,34 @@ def _child_env(tmp_path: Path, env_overrides: dict[str, str] | None = None) -> d
     return cast("dict[str, str]", json.loads(result.stdout))
 
 
+def _os_injected_names() -> set[str]:
+    """Names the operating system adds to a child process on its own.
+
+    macOS sets ``__CF_USER_TEXT_ENCODING`` in the environment of every
+    process it creates, so the child sees a name that was never in the
+    parent's environment and was never allowlisted. A child is launched
+    with a minimal environment here; whatever appears beyond it was added
+    by the OS.
+    """
+    result = subprocess.run(
+        [sys.executable, "-c", _DUMP_ENV],
+        env={"PATH": os.environ.get("PATH", "")},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
+    )
+    return set(json.loads(result.stdout)) - {"PATH"}
+
+
 def test_child_sees_only_allowlisted_vars(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for name in LEAKY_NAMES:
         monkeypatch.setenv(name, f"leak-{name}")
 
     child = _child_env(tmp_path)
 
-    assert set(child) <= set(ENV_ALLOWLIST) | set(ENV_FORCED)
+    assert set(child) <= set(ENV_ALLOWLIST) | set(ENV_FORCED) | _os_injected_names()
     for name in LEAKY_NAMES:
         assert name not in child, f"{name} reached the scanner child"
     assert "PATH" in child, "PATH must survive on Windows or every tool breaks"

@@ -208,10 +208,13 @@ def validate_repo_path(path: str | Path, allowed_roots: list[Path]) -> Path:
             f"refusing an aliased path spelling ({raw})"
         )
     resolved = canonicalize(raw)
-    if not resolved.exists() or not resolved.is_dir():
-        raise PathSafetyError("path does not exist or is not a directory")
+    # The protected check comes first: whether a system tree exists on this
+    # host is not a property of the path. /proc and /sys exist on Linux and
+    # not on macOS, and the same refusal must be reported for both.
     if _is_protected(resolved):
         raise PathSafetyError("refusing protected system/OS/application directory as repository")
+    if not resolved.exists() or not resolved.is_dir():
+        raise PathSafetyError("path does not exist or is not a directory")
     if allowed_roots and not is_within(resolved, allowed_roots):
         raise PathSafetyError("path is outside allowed repository roots")
     # symlink escape check: ensure resolved stays under a root after resolving
