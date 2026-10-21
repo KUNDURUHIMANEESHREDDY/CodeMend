@@ -37,7 +37,7 @@ from autofix_os.config.schema import AutoFixConfig
 from autofix_os.db.models import AnalysisRun, FindingEvidence, Repository, ScannerExecution
 from autofix_os.db.models import Finding as FindingORM
 from autofix_os.discovery.language_detector import detect_languages
-from autofix_os.domain.errors import ConfigurationError, RepositoryError, SandboxError
+from autofix_os.domain.errors import ConfigurationError, RepositoryError
 from autofix_os.domain.exit_codes import ExitCode
 from autofix_os.findings.models import Finding
 from autofix_os.findings.normalizer import evidence_as_json, group_findings, normalize_findings
@@ -59,7 +59,7 @@ from autofix_os.scanners.matrix import MATRIX_ID
 from autofix_os.scanners.registry import canonical_scanner_id, select_scanners
 from autofix_os.security.path_safety import PathSafetyError, validate_repo_path
 from autofix_os.security.redaction import redact_text
-from autofix_os.telemetry.logging import get_logger, sanitize_terminal_string
+from autofix_os.telemetry.logging import get_logger
 
 logger = get_logger("scan_service")
 
@@ -352,29 +352,17 @@ class ScanService:
         # again, so a later scan in the same process is back on the host path
         # instead of running against a broker that was gone.
         tool_executor, tool_reason = scanner_executor_for(self.config)
-        runtime = str(self.config.sandbox.runtime)
         scanner_runtime = "container"
         scanner_runtime_reason: str | None = None
         host_fallback_gap = ""
         if tool_reason:
-            # The configured container runtime could not be honoured.
-            if self.config.sandbox.required_for_code_execution:
-                # Fail closed: the operator declared that unattended execution
-                # needs a real isolation backend, and the backend is not
-                # available. Running the tools on the host behind a log line
-                # would present a host-executed scan as an isolated one.
-                raise SandboxError(
-                    "Scan refused: the scanner tools would have to execute on the "
-                    f"host because the configured runtime {runtime!r} is not usable. "
-                    f"{sanitize_terminal_string(tool_reason)} Start Docker and "
-                    "ensure the configured sandbox image is present, or -- for a "
-                    "trusted local repository only -- set "
-                    "sandbox.required_for_code_execution = false to accept a "
-                    'host-executed scan, or sandbox.runtime = "process" to run the '
-                    "tools on the host on purpose."
-                )
-            # The operator explicitly accepts a host-executed scan: take the
-            # host path, and say so in the report, not only in the log.
+            # The configured container runtime could not be honoured: the tools
+            # run on the host, and the report says so. A scan that cannot run
+            # isolated is not a scan that must be refused -- the REPAIR path is
+            # the one that executes repository code, and it refuses (see
+            # sandbox/preflight.py). What must never happen here is a
+            # host-executed scan that reads as an isolated one, so the runtime
+            # and the reason travel with the result and the gap list.
             tool_executor = None
             scanner_runtime = "host"
             scanner_runtime_reason = tool_reason

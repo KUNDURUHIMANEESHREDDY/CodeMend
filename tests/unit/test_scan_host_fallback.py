@@ -22,7 +22,6 @@ from sqlalchemy.orm import Session
 from autofix_os.application import scan_service as scan_service_module
 from autofix_os.application.scan_service import ScanService
 from autofix_os.config.schema import AutoFixConfig
-from autofix_os.domain.errors import SandboxError
 from autofix_os.persistence.database import create_sqlite_engine, ensure_schema
 from autofix_os.scanners.broker import ExecutionResult
 
@@ -76,10 +75,17 @@ def _docker_config() -> AutoFixConfig:
     return config
 
 
-def test_the_scan_is_refused_when_the_container_cannot_be_honoured(
+def test_a_scan_that_cannot_run_isolated_says_it_ran_on_the_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The operator asked for isolation: the scan must not run on the host."""
+    """The scan runs on the host and says so -- it never reads as isolated.
+
+    The REPAIR path is the one that executes repository code, and it refuses
+    when the sandbox cannot be honoured. A scan only reads the repository, so
+    it runs where it can -- and the result, the gaps and the summary all name
+    the runtime, so a host-executed scan cannot be mistaken for an isolated
+    one.
+    """
     service = ScanService(_docker_config(), tmp_path / "artifacts")
     monkeypatch.setattr(
         scan_service_module,
@@ -87,12 +93,17 @@ def test_the_scan_is_refused_when_the_container_cannot_be_honoured(
         lambda config: (None, DOCKER_DOWN),
     )
 
-    with pytest.raises(SandboxError) as excinfo:
-        service.execute_scan(_db(tmp_path), _repo(tmp_path), mode="report")
+    db = _db(tmp_path)
+    try:
+        result = service.execute_scan(db, _repo(tmp_path), mode="report")
+    finally:
+        db.close()
 
-    message = str(excinfo.value)
-    assert "host" in message.lower()
-    assert DOCKER_DOWN in message
+    assert result.scanner_runtime == "host"
+    assert result.scanner_runtime_reason
+    assert DOCKER_DOWN in result.scanner_runtime_reason
+    assert any("host" in gap.lower() for gap in result.gaps)
+    assert "host" in result.summary.lower()
 
 
 def test_an_explicitly_allowed_host_fallback_is_recorded(
