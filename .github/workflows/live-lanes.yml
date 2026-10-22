@@ -36,7 +36,12 @@ concurrency:
 
 defaults:
   run:
-    shell: bash
+    # Git Bash, by absolute path. A runner installed as a Windows service
+    # runs as LocalSystem, whose PATH resolves `bash` to
+    # C:\Windows\System32\bash.exe -- the WSL launcher -- and WSL is not
+    # supported for a local system account, so every step would die with
+    # "Running WSL as a local system is not supported".
+    shell: 'C:\Program Files\Git\bin\bash.exe --noprofile --norc -eo pipefail {0}'
 
 jobs:
   live-lanes:
