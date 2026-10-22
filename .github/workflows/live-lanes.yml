@@ -12,7 +12,7 @@ name: Live lanes
 # (src/autofix_os/github/runner.py, ENV_ALLOWLIST), so a GITHUB_TOKEN in the
 # job environment is NOT enough to authenticate the product's own `gh` calls.
 #
-# WHY `gh auth login --with-token` and not an environment variable: GH_TOKEN
+# WHY a credential store on disk and not an environment variable: GH_TOKEN
 # and GITHUB_TOKEN are scrubbed out of the child environment on purpose
 # (tests/unit/test_github_publish.py, tests/unit/test_github_service_env.py).
 # GH_CONFIG_DIR IS on that allowlist, so a credential store on disk is the
@@ -127,30 +127,29 @@ jobs:
           & .\.venv\Scripts\python.exe -m pip install -e '.[dev]'
           Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:GITHUB_WORKSPACE '.venv\Scripts')
 
-      - name: Authenticate gh into GH_CONFIG_DIR
+      - name: Put the token where the product's gh calls will find it
         env:
-          # Named something else on purpose: `gh auth login` refuses to store
-          # a token it found in GH_TOKEN/GITHUB_TOKEN, so the Actions token
-          # arrives under a name gh does not special-case.
           GH_LOGIN_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # `gh auth login` validates the token against the API, so a
-          # transient network failure must not lose the lane: try three
-          # times. Each attempt starts from an empty credential store,
-          # because `gh` refuses to re-authenticate an account it already
-          # holds without a prompt, and a prompt in a job is a hang until
-          # the timeout kills it.
-          $ok = $false
-          for ($attempt = 1; $attempt -le 3; $attempt++) {
-            Remove-Item -Recurse -Force $env:GH_CONFIG_DIR -ErrorAction SilentlyContinue
-            New-Item -ItemType Directory -Force -Path $env:GH_CONFIG_DIR | Out-Null
-            $env:GH_LOGIN_TOKEN | gh auth login --hostname github.com --with-token
-            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
-            Write-Output ('gh auth login failed (attempt ' + $attempt + ' of 3)')
-            Start-Sleep -Seconds 10
-          }
-          if (-not $ok) { throw 'gh auth login failed three times' }
-          gh auth status
+          # The store is written here rather than created with `gh auth
+          # login`, because that command authenticates as a USER and
+          # stores the credential in the Windows credential manager.
+          # Neither works for a runner that runs as a service account:
+          # the Actions token belongs to the github-actions bot, not to
+          # a user, and the service account has no keyring. A store on
+          # disk is what `gh` reads, and GH_CONFIG_DIR is on the
+          # product's allowlist.
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path $env:GH_CONFIG_DIR | Out-Null
+          $store = @(
+            'github.com:'
+            ('    oauth_token: ' + $env:GH_LOGIN_TOKEN)
+            '    user: github-actions[bot]'
+            '    git_protocol: https'
+          )
+          Set-Content -Path (Join-Path $env:GH_CONFIG_DIR 'hosts.yml') -Value $store -Encoding ascii
+          # Prove the token works before the lane depends on it.
+          gh api repos/${{ github.repository }} --jq .full_name
 
       - name: Prepare the branch the live pull request is opened from
         run: |
