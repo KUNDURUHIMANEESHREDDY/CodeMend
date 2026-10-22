@@ -41,7 +41,14 @@ concurrency:
 
 defaults:
   run:
-    shell: powershell
+    # Windows PowerShell, with the execution policy relaxed for this
+    # process only. The runner runs the step scripts as a local system
+    # account, which has no user policy of its own, so the machine
+    # policy applies to it and the runner's temporary script is refused
+    # with "running scripts is disabled on this system". The process
+    # scope wins over the machine scope (no domain policy is set), and
+    # nothing outside this job is affected.
+    shell: 'powershell -ExecutionPolicy Bypass -File "{0}"'
 
 jobs:
   live-lanes:
