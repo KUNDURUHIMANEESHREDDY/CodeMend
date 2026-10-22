@@ -154,6 +154,11 @@ jobs:
       - name: Prepare the branch the live pull request is opened from
         run: |
           $ErrorActionPreference = 'Stop'
+          # The workspace can be owned by another account -- it was
+          # created by an earlier run of this lane under the operator's
+          # account -- and git refuses to operate on a directory owned
+          # by someone else ("detected dubious ownership").
+          git config --global --add safe.directory $env:GITHUB_WORKSPACE
           git fetch origin main
           git checkout -B autofix/live-contract-check origin/main
           # The pull request needs a commit that main does not have, or the
