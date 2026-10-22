@@ -27,6 +27,10 @@ on:
     # Weekly, like the security workflow. The minute is off the hour so this
     # does not pile onto the same runner minute as every other cron.
     - cron: "17 6 * * 1"
+    # TEMPORARY: a short interval so a SCHEDULED run -- not a dispatched
+    # one -- can be observed end to end on the runner service. This line
+    # is removed again once the timer has been proven.
+    - cron: "*/11 * * * *"
   workflow_dispatch:
 
 permissions:
