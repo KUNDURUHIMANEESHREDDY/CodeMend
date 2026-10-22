@@ -65,6 +65,31 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Locate the tools the job needs
+        # A runner installed as a Windows service runs as LocalSystem,
+        # and LocalSystem's PATH does not contain a per-user Python
+        # install. Find the tools when they are not already on PATH, and
+        # put them there for the steps that follow.
+        run: |
+          set -euo pipefail
+          if ! command -v python > /dev/null 2>&1; then
+            found=""
+            for candidate in "C:/Users"/*/AppData/Local/Programs/Python/Python3*/python.exe; do
+              if [ -x "$candidate" ]; then found="$(dirname "$candidate")"; break; fi
+            done
+            if [ -z "$found" ]; then
+              echo "no python on PATH and none in a per-user install" >&2
+              exit 1
+            fi
+            echo "python: $found"
+            echo "$found" >> "$GITHUB_PATH"
+          fi
+          if ! command -v gh > /dev/null 2>&1; then
+            if [ -x "C:/Program Files/GitHub CLI/gh.exe" ]; then
+              echo "C:/Program Files/GitHub CLI" >> "$GITHUB_PATH"
+            fi
+          fi
+
       - name: Preflight - the tools this lane needs
         env:
           AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
