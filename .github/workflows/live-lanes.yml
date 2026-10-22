@@ -30,7 +30,7 @@ on:
     # TEMPORARY: a short interval so a SCHEDULED run -- not a dispatched
     # one -- can be observed end to end on the runner service. This line
     # is removed again once the timer has been proven.
-    - cron: "23 */2 * * *"
+    - cron: "7,37 * * * *"
   workflow_dispatch:
 
 permissions:
