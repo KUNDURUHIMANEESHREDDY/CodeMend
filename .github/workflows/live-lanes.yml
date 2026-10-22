@@ -17,6 +17,11 @@ name: Live lanes
 # (tests/unit/test_github_publish.py, tests/unit/test_github_service_env.py).
 # GH_CONFIG_DIR IS on that allowlist, so a credential store on disk is the
 # only thing the product's `gh` calls can use.
+#
+# WHY PowerShell and not bash: the runner runs as a Windows service, as
+# LocalSystem. On that PATH `bash` is C:\Windows\System32\bash.exe -- the
+# WSL launcher -- and WSL refuses to run as a local system account, so every
+# bash step dies before its first line. Windows PowerShell is always there.
 on:
   schedule:
     # Weekly, like the security workflow. The minute is off the hour so this
@@ -36,12 +41,7 @@ concurrency:
 
 defaults:
   run:
-    # Git Bash, by absolute path. A runner installed as a Windows service
-    # runs as LocalSystem, whose PATH resolves `bash` to
-    # C:\Windows\System32\bash.exe -- the WSL launcher -- and WSL is not
-    # supported for a local system account, so every step would die with
-    # "Running WSL as a local system is not supported".
-    shell: 'C:\Program Files\Git\bin\bash.exe --noprofile --norc -eo pipefail {0}'
+    shell: powershell
 
 jobs:
   live-lanes:
@@ -71,60 +71,54 @@ jobs:
           fetch-depth: 0
 
       - name: Locate the tools the job needs
-        # A runner installed as a Windows service runs as LocalSystem,
-        # and LocalSystem's PATH does not contain a per-user Python
-        # install. Find the tools when they are not already on PATH, and
-        # put them there for the steps that follow.
+        # The runner may run as a Windows service, as LocalSystem, and
+        # LocalSystem's PATH does not contain a per-user Python install.
+        # Find the tools when they are not on PATH, and put them there for
+        # the steps that follow.
         run: |
-          set -euo pipefail
-          if ! command -v python > /dev/null 2>&1; then
-            found=""
-            for candidate in "C:/Users"/*/AppData/Local/Programs/Python/Python3*/python.exe; do
-              if [ -x "$candidate" ]; then found="$(dirname "$candidate")"; break; fi
-            done
-            if [ -z "$found" ]; then
-              echo "no python on PATH and none in a per-user install" >&2
-              exit 1
-            fi
-            echo "python: $found"
-            echo "$found" >> "$GITHUB_PATH"
-          fi
-          if ! command -v gh > /dev/null 2>&1; then
-            if [ -x "C:/Program Files/GitHub CLI/gh.exe" ]; then
-              echo "C:/Program Files/GitHub CLI" >> "$GITHUB_PATH"
-            fi
-          fi
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
+            $python = Get-ChildItem 'C:\Users\*\AppData\Local\Programs\Python\Python3*\python.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $python) { throw 'no python on PATH and none in a per-user install' }
+            Write-Output ('python: ' + $python.FullName)
+            Add-Content -Path $env:GITHUB_PATH -Value $python.DirectoryName
+          }
+          if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+            $gh = 'C:\Program Files\GitHub CLI\gh.exe'
+            if (Test-Path $gh) { Add-Content -Path $env:GITHUB_PATH -Value (Split-Path $gh) }
+          }
 
       - name: Preflight - the tools this lane needs
         env:
           AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
         run: |
-          set -euo pipefail
+          $ErrorActionPreference = 'Stop'
           gh --version
           python --version
           # The router is on the RUNNER host, not on GitHub. If it is not
           # running the lane must fail here, loudly, and not look like a
           # product defect three steps later.
-          curl --fail --silent --show-error \
-            --header "Authorization: Bearer $AUTOFIX_LLM_API_KEY" \
-            "$AUTOFIX_LLM_ENDPOINT/models" > /dev/null \
-            || { echo "the LLM router is not reachable at $AUTOFIX_LLM_ENDPOINT"; exit 1; }
+          try {
+            Invoke-WebRequest -Uri ($env:AUTOFIX_LLM_ENDPOINT + '/models') -Headers @{ Authorization = 'Bearer ' + $env:AUTOFIX_LLM_API_KEY } -UseBasicParsing | Out-Null
+          } catch {
+            throw ('the LLM router is not reachable at ' + $env:AUTOFIX_LLM_ENDPOINT + ' : ' + $_.Exception.Message)
+          }
 
       - name: Install the project and the pinned test tools
         run: |
-          set -euo pipefail
+          $ErrorActionPreference = 'Stop'
           # A JOB-LOCAL virtualenv, and the reason is that a self-hosted
-          # runner is a SHARED machine. `pip install -e .` into the
-          # machine's own Python would replace the editable install that
-          # every other checkout on this host is using -- and the
-          # runner's own workspace is deleted when the job ends, so the
-          # machine would be left with an import that points at a
-          # directory that is gone. The venv goes on PATH for the steps
-          # that follow and disappears with the job.
+          # runner is a SHARED machine. `pip install -e .` into the machine's
+          # own Python would replace the editable install that every other
+          # checkout on this host is using, and the runner's own workspace
+          # is deleted when the job ends -- so the machine would be left
+          # with an import that points at a directory that is gone. The venv
+          # goes on PATH for the steps that follow and disappears with the
+          # job.
           python -m venv .venv
-          .venv/Scripts/python.exe -m pip install --upgrade pip
-          .venv/Scripts/python.exe -m pip install -e ".[dev]"
-          echo "$GITHUB_WORKSPACE/.venv/Scripts" >> "$GITHUB_PATH"
+          & .\.venv\Scripts\python.exe -m pip install --upgrade pip
+          & .\.venv\Scripts\python.exe -m pip install -e '.[dev]'
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:GITHUB_WORKSPACE '.venv\Scripts')
 
       - name: Authenticate gh into GH_CONFIG_DIR
         env:
@@ -133,38 +127,36 @@ jobs:
           # arrives under a name gh does not special-case.
           GH_LOGIN_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
           # `gh auth login` validates the token against the API, so a
           # transient network failure must not lose the lane: try three
           # times. Each attempt starts from an empty credential store,
           # because `gh` refuses to re-authenticate an account it already
-          # holds without a prompt, and a prompt in a job is a hang
-          # until the timeout kills it.
-          for attempt in 1 2 3; do
-            rm -rf "$GH_CONFIG_DIR"
-            mkdir -p "$GH_CONFIG_DIR"
-            if printf '%s' "$GH_LOGIN_TOKEN" | gh auth login --hostname github.com --with-token; then
-              gh auth status
-              exit 0
-            fi
-            echo "gh auth login failed (attempt $attempt of 3)"
-            sleep 10
-          done
-          exit 1
+          # holds without a prompt, and a prompt in a job is a hang until
+          # the timeout kills it.
+          $ok = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            Remove-Item -Recurse -Force $env:GH_CONFIG_DIR -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force -Path $env:GH_CONFIG_DIR | Out-Null
+            $env:GH_LOGIN_TOKEN | gh auth login --hostname github.com --with-token
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            Write-Output ('gh auth login failed (attempt ' + $attempt + ' of 3)')
+            Start-Sleep -Seconds 10
+          }
+          if (-not $ok) { throw 'gh auth login failed three times' }
+          gh auth status
 
       - name: Prepare the branch the live pull request is opened from
         run: |
-          set -euo pipefail
+          $ErrorActionPreference = 'Stop'
           git fetch origin main
           git checkout -B autofix/live-contract-check origin/main
           # The pull request needs a commit that main does not have, or the
           # API refuses it ("No commits between main and ..."). The head and
           # base are separate knobs (AUTOFIX_GITHUB_TEST_BRANCH /
           # AUTOFIX_GITHUB_TEST_BASE), and the defaults are both "main".
-          printf 'live contract check %s\n' "$(date -u +%FT%TZ)" > .autofix-live-contract-check.txt
+          ('live contract check ' + (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')) | Set-Content -Path '.autofix-live-contract-check.txt' -Encoding ascii
           git add .autofix-live-contract-check.txt
-          git -c user.name="AutoFix OS CI" -c user.email="ci@autofix-os.invalid" \
-            commit -m "chore: live contract check marker"
+          git -c user.name='AutoFix OS CI' -c user.email='ci@autofix-os.invalid' commit -m 'chore: live contract check marker'
           git push origin autofix/live-contract-check
 
       - name: Live GitHub contract - a real draft pull request
@@ -175,38 +167,42 @@ jobs:
           AUTOFIX_GITHUB_TEST_BRANCH: autofix/live-contract-check
           AUTOFIX_GITHUB_TEST_BASE: main
         run: |
-          set -euo pipefail
           # The live calls reach the real API: a transient failure is
-          # retried, and the cleanup step closes every pull request the
-          # lane opened on this branch.
-          for attempt in 1 2 3; do
-            python -m pytest tests/unit/test_github_contract.py -v && exit 0
-            echo "the live GitHub contract failed (attempt $attempt of 3)"
-            sleep 15
-          done
-          exit 1
+          # retried, and the cleanup step closes every pull request the lane
+          # opened on this branch.
+          $ok = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            python -m pytest tests/unit/test_github_contract.py -v
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            Write-Output ('the live GitHub contract failed (attempt ' + $attempt + ' of 3)')
+            Start-Sleep -Seconds 15
+          }
+          if (-not $ok) { throw 'the live GitHub contract failed three times' }
 
       - name: Close the draft pull request and delete the branch
         # ALWAYS: a lane that opens a pull request and then fails leaves a
         # draft pull request behind on every run.
         if: always()
         run: |
-          set -euo pipefail
-          for number in $(gh pr list --head autofix/live-contract-check --state open --json number --jq '.[].number'); do
-            gh pr close "$number" --comment "Closed by the AutoFix OS live lane." || true
-          done
-          git push origin --delete autofix/live-contract-check || true
+          # Never fail the job here: the cleanup must not mask the failure
+          # that made it necessary.
+          $ErrorActionPreference = 'Continue'
+          $prs = gh pr list --head autofix/live-contract-check --state open --json number --jq '.[].number'
+          foreach ($pr in $prs) { gh pr close $pr --comment 'Closed by the AutoFix OS live lane.' }
+          git push origin --delete autofix/live-contract-check
+          exit 0
 
       - name: Live LLM provider - a real call, a real usage report
         env:
           AUTOFIX_LIVE_LLM_TESTS: "1"
           AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
         run: |
-          set -euo pipefail
           # Same reasoning as the GitHub lane: the provider is real.
-          for attempt in 1 2 3; do
-            python -m pytest tests/unit/test_cost_limits.py -v && exit 0
-            echo "the live provider test failed (attempt $attempt of 3)"
-            sleep 15
-          done
-          exit 1
+          $ok = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            python -m pytest tests/unit/test_cost_limits.py -v
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            Write-Output ('the live provider test failed (attempt ' + $attempt + ' of 3)')
+            Start-Sleep -Seconds 15
+          }
+          if (-not $ok) { throw 'the live provider test failed three times' }
