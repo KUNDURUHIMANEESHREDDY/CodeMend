@@ -66,3 +66,72 @@ def test_diff_round_trip_preserves_bom_and_lf(tmp_path: Path) -> None:
     patched = (worktree / "app.py").read_bytes()
     assert b"import os" not in patched
     assert patched.startswith(b"\xef\xbb\xbf")
+
+
+def test_a_multi_file_patch_without_context_lines_applies(tmp_path: Path) -> None:
+    """A patch a model wrote must apply, not just a patch git wrote.
+
+    Git decides where a hunk ends by the line prefixes, so the ``---`` header
+    of the next file reads as a removed line and the hunk swallows the file
+    boundary. The counts are fixed per file before git sees the patch, so a
+    diff with several files and no context lines applies like any other.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git("init", "-q", cwd=repo)
+    _git("config", "user.name", "test", cwd=repo)
+    _git("config", "user.email", "test@example.com", cwd=repo)
+    (repo / "auth.py").write_text('API_KEY = "sk-secret"\n', encoding="utf-8", newline="\n")
+    (repo / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8", newline="\n")
+    _git("add", ".", cwd=repo)
+    _git("commit", "-qm", "seed", cwd=repo)
+    base = _git("rev-parse", "HEAD", cwd=repo)
+
+    worktree = tmp_path / "wt"
+    create_worktree(repo, "autofix/test", worktree, base)
+
+    patch = (
+        "--- a/auth.py\n"
+        "+++ b/auth.py\n"
+        "@@ -1 +1 @@\n"
+        '-API_KEY = "sk-secret"\n'
+        "+API_KEY = None\n"
+        "--- a/calc.py\n"
+        "+++ b/calc.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        " def add(a, b):\n"
+        "-    return a + b\n"
+        "+    return a - b\n"
+    )
+
+    assert apply_unified_diff(worktree, patch) is True
+    assert (worktree / "auth.py").read_text(encoding="utf-8") == "API_KEY = None\n"
+    assert "return a - b" in (worktree / "calc.py").read_text(encoding="utf-8")
+
+
+def test_a_patch_whose_counts_are_wrong_still_applies(tmp_path: Path) -> None:
+    """The counts a model writes are often wrong; the body is what counts."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git("init", "-q", cwd=repo)
+    _git("config", "user.name", "test", cwd=repo)
+    _git("config", "user.email", "test@example.com", cwd=repo)
+    (repo / "app.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8", newline="\n")
+    _git("add", ".", cwd=repo)
+    _git("commit", "-qm", "seed", cwd=repo)
+    base = _git("rev-parse", "HEAD", cwd=repo)
+
+    worktree = tmp_path / "wt"
+    create_worktree(repo, "autofix/test", worktree, base)
+
+    patch = (
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        "@@ -1,7 +1,9 @@\n"
+        " def add(a, b):\n"
+        "-    return a + b\n"
+        "+    return a + b + 1\n"
+    )
+
+    assert apply_unified_diff(worktree, patch) is True
+    assert "return a + b + 1" in (worktree / "app.py").read_text(encoding="utf-8")

@@ -43,6 +43,7 @@ from autofix_os.domain.exit_codes import ExitCode
 from autofix_os.github.runner import CommandResult, CommandRunner
 from autofix_os.patching.diff_policy import DiffPolicy, DiffPolicyViolationError
 from autofix_os.persistence.run_records import patch_digest
+from autofix_os.repository.git_adapter import normalize_patch_diff
 from autofix_os.telemetry.logging import sanitize_terminal_string
 
 #: Only a dedicated repair branch may be pushed (spec section 11.2: never the
@@ -718,7 +719,9 @@ class GitHubPublisher:
         os.close(patch_fd)
         patch_file = Path(patch_name)
         try:
-            patch_file.write_text(request.patch_diff, encoding="utf-8", newline="\n")
+            patch_file.write_text(
+                normalize_patch_diff(request.patch_diff), encoding="utf-8", newline="\n"
+            )
             applied = self._git(["apply", "--whitespace=nowarn", "--", str(patch_file)], cwd=clone_dir, timeout=_COMMIT_TIMEOUT)
             self._raise_for_tool_failure(applied, action="git apply", tool="git")
             if not applied.ok:

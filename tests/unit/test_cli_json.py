@@ -22,6 +22,7 @@ import autofix_os
 import autofix_os.cli.commands as commands_module
 from autofix_os.application.scan_service import ScanService
 from autofix_os.cli.main import app as APP
+from autofix_os.domain.errors import SandboxError
 from autofix_os.scanners.fake_adapter import FakeScannerAdapter
 
 REQUIRED_SCAN_KEYS = {
@@ -320,3 +321,58 @@ def test_init_is_idempotent_and_creates_schema(cli_env: tuple[Path, Path]) -> No
     finally:
         connection.close()
     assert {"analysis_runs", "findings", "finding_evidence", "artifacts"} <= tables
+
+
+def test_a_domain_error_in_json_mode_is_a_document_with_its_domain_exit_code(
+    cli_env: tuple[Path, Path],
+) -> None:
+    """A domain error is a result, not an exception.
+
+    The command is invoked directly through Typer, so nothing but the command
+    itself can turn the error into a result. Before, the error escaped as an
+    exception: stdout was empty and the exit code was a generic 1.
+    """
+    _repo, _data_dir = cli_env
+
+    result = CliRunner().invoke(APP, ["--json", "verify", "missing-run"])
+
+    assert result.exit_code == 5, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["status"] == "error"
+    assert payload["exit_code"] == 5
+    assert "not found" in payload["error"].lower()
+
+
+def test_a_domain_error_in_human_mode_prints_the_message_and_keeps_the_code(
+    cli_env: tuple[Path, Path],
+) -> None:
+    """The human-readable mode says what happened and exits with the same code."""
+    _repo, _data_dir = cli_env
+
+    result = CliRunner().invoke(APP, ["verify", "missing-run"])
+
+    assert result.exit_code == 5, result.stdout
+    assert "not found" in " ".join((result.stdout + result.stderr).split()).lower()
+
+
+def test_the_repair_command_reports_a_refusal_as_a_json_document(
+    cli_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The repair path refuses too, and it says so in the same shape."""
+
+    class _RefusingRepairService:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+        def execute_repair_for_finding(self, db: Any, *, run_id: str, finding_id: str) -> Any:
+            raise SandboxError("Scan refused: the container runtime is not usable")
+
+    monkeypatch.setattr(commands_module, "RepairService", _RefusingRepairService)
+
+    result = CliRunner().invoke(APP, ["--json", "repair", "run-1", "--finding", "finding-1"])
+
+    assert result.exit_code == 9, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["status"] == "error"
+    assert payload["exit_code"] == 9
+    assert "not usable" in payload["error"]

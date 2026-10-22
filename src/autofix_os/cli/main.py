@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import tomlkit
 import typer
+import typer.core
 from rich.table import Table
 
 from autofix_os.application.backup_service import BackupError, BackupService
@@ -25,7 +26,26 @@ from autofix_os.telemetry.logging import setup_logging
 
 __version__ = "0.1.0"
 
+class _DomainErrorGroup(typer.core.TyperGroup):
+    """Render a domain error the way the CLI promises, wherever it is raised.
+
+    ``main()`` renders an ``AutoFixError`` for the real process entry point,
+    but Typer can also be invoked directly -- the tests do it through
+    ``CliRunner`` -- and then an uncaught error leaves stdout empty and the
+    exit code at 1. Every command passes through the group, so this is the
+    one place where a refusal becomes a document plus its domain code.
+    """
+
+    def invoke(self, ctx: Any) -> Any:
+        try:
+            return super().invoke(ctx)
+        except AutoFixError as exc:
+            context = ctx.obj if isinstance(ctx.obj, CLIContext) else _get_context()
+            report_command_error(context, exc)
+
+
 app = typer.Typer(
+    cls=_DomainErrorGroup,
     name="repofix",
     help="RepoFixOS — Terminal-first autonomous repository analysis and verified code repair.",
     no_args_is_help=True,
@@ -475,7 +495,10 @@ def db_check_cmd(
 # ---------------------------------------------------------------------------
 # Import core application workflows
 # ---------------------------------------------------------------------------
-from autofix_os.cli.commands import register_application_commands  # noqa: E402
+from autofix_os.cli.commands import (  # noqa: E402
+    register_application_commands,
+    report_command_error,
+)
 from autofix_os.cli.spec_commands import register_spec_commands  # noqa: E402
 
 register_application_commands(app, export_app, github_app, github_auth_app, sandbox_app, _get_context)

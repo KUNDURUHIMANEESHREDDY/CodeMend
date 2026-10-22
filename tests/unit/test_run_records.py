@@ -18,8 +18,11 @@ import json
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -61,6 +64,7 @@ from autofix_os.persistence.run_records import (
     record_plan,
 )
 from autofix_os.policy.policy import policy_digest
+from autofix_os.scanners.adapter import ScannerStatus, failure_result
 from autofix_os.scanners.secrets_adapter import SecretsAdapter
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -687,3 +691,74 @@ def test_a_run_without_a_recorded_scan_walk_starts_at_triage(tmp_path: Path) -> 
         run = _run_row(db, tmp_path)
         tracker = RunStateTracker.resume(recorded_states(db, run.id))
         assert tracker.state_history == ["triage"]
+
+
+def test_a_scan_stops_at_its_wall_clock_budget_and_names_what_it_skipped(
+    tmp_path: Path,
+) -> None:
+    """A scan must reach a terminal state, even when a tool is slow.
+
+    The per-scanner budget bounds one tool; the run's own wall-clock budget
+    bounds the run. When the budget is spent the remaining scanners are
+    recorded as not run, so the report says what did not happen instead of
+    waiting for a tool that never comes back.
+    """
+    repo = _repo(tmp_path)
+    config = AutoFixConfig()
+    config.resources.wall_clock_timeout_seconds = 1
+    config.sandbox.runtime = "process"
+
+    class _BudgetBurner:
+        """A scanner that outlives the run's budget."""
+
+        name = "burner"
+        spec = SimpleNamespace(
+            display_name="Budget Burner",
+            category="lint",
+            capabilities=(),
+            requires_network=False,
+            supported=True,
+        )
+
+        def is_available(self) -> bool:
+            return True
+
+        def run(self, repo_path: str, timeout: int = 300, *, languages: Any = None) -> Any:
+            time.sleep(1.2)
+            return failure_result(
+                self.name,
+                status=ScannerStatus.TIMED_OUT,
+                error="the tool was still running when the budget ran out",
+                reason="timeout",
+                command=["burner"],
+            )
+
+    class _NeverRuns:
+        """A scanner that must not run once the budget is spent."""
+
+        name = "never-runs"
+        spec = SimpleNamespace(
+            display_name="Never Runs",
+            category="lint",
+            capabilities=(),
+            requires_network=False,
+            supported=True,
+        )
+
+        def is_available(self) -> bool:
+            return True
+
+        def run(self, repo_path: str, timeout: int = 300, *, languages: Any = None) -> Any:
+            raise AssertionError("a scanner must not run once the run's budget is spent")
+
+    with get_session(tmp_path / "state.db") as db:
+        result = ScanService(
+            config,
+            tmp_path / "artifacts",
+            adapters=[_BudgetBurner(), _NeverRuns()],
+        ).execute_scan(db, repo)
+
+    assert result.status == "incomplete"
+    assert "never-runs" in result.scanners_not_run
+    assert any("wall-clock budget" in gap for gap in result.gaps)
+    assert result.exit_code == ExitCode.SCANNER_OR_CHECK_FAILURE
