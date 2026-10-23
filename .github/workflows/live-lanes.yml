@@ -200,10 +200,36 @@ jobs:
               Write-Output ('candidate process PID=' + $process.Id + ' name=' + $process.ProcessName + ' path=' + $process.Path)
             }
           }
-          foreach ($name in @('opencode', 'ollama', 'lmstudio', 'cline')) {
+          foreach ($name in @('opencode', 'ollama', 'lmstudio', 'cline', 'litellm')) {
             $command = Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($command) {
               Write-Output ('CLI available: ' + $name + ' at ' + $command.Source)
+            }
+          }
+          # A Windows Actions service may not inherit the interactive user's PATH.
+          # Look only at common executable locations; do not inspect config files
+          # or print command-line arguments that might contain credentials.
+          $profiles = @(Get-ChildItem 'C:\Users' -Directory -ErrorAction SilentlyContinue)
+          $foundUserExecutables = @()
+          foreach ($profile in $profiles) {
+            foreach ($candidate in @(
+              (Join-Path $profile.FullName 'AppData\Roaming\npm\opencode.cmd'),
+              (Join-Path $profile.FullName 'AppData\Roaming\npm\opencode.ps1'),
+              (Join-Path $profile.FullName 'AppData\Local\Programs\OpenCode\opencode.exe'),
+              (Join-Path $profile.FullName 'AppData\Local\Programs\opencode\opencode.exe'),
+              (Join-Path $profile.FullName 'scoop\apps\opencode\current\opencode.exe'),
+              (Join-Path $profile.FullName 'AppData\Local\Microsoft\WinGet\Links\opencode.exe')
+            )) {
+              if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                $foundUserExecutables += $candidate
+              }
+            }
+          }
+          if ($foundUserExecutables.Count -eq 0) {
+            Write-Output 'no OpenCode executable found in common per-user install locations'
+          } else {
+            foreach ($candidate in $foundUserExecutables) {
+              Write-Output ('per-user OpenCode executable found: ' + $candidate)
             }
           }
 
