@@ -280,8 +280,8 @@ class OpenCodeCLIProvider:
     def _is_json_event(value: dict[str, Any]) -> bool:
         """Identify a JSON event emitted by the OpenCode CLI."""
         event_type = value.get("type")
-        return event_type in {"text", "step_start", "step_finish", "tool_use", "reasoning"} and (
-            "part" in value or "sessionID" in value or "timestamp" in value
+        return isinstance(event_type, str) and bool(event_type) and any(
+            key in value for key in ("part", "sessionID", "timestamp")
         )
 
     @classmethod
@@ -299,7 +299,7 @@ class OpenCodeCLIProvider:
             if not isinstance(event, dict):
                 return None
             events.append(event)
-        if events and all(cls._is_json_event(event) for event in events):
+        if events and any(cls._is_json_event(event) for event in events):
             return events
         return None
 
