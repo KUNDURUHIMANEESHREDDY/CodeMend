@@ -8,12 +8,14 @@ because the provider was selected.
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from autofix_os.llm import opencode
+from autofix_os.llm.llm import ProviderUnavailableError
 from autofix_os.llm.opencode import OpenCodeCLIProvider
 
 
@@ -53,3 +55,62 @@ def test_version_probe_scrubs_the_environment_too(monkeypatch: pytest.MonkeyPatc
     provider = OpenCodeCLIProvider(data_sharing_consent=True)
     assert provider.version() == "1.2.3"
     assert "GITHUB_TOKEN" not in captured["env"]
+
+def test_parse_opencode_newline_delimited_text_events() -> None:
+    events = [
+        {"type": "step_start", "sessionID": "ses_test", "timestamp": 1},
+        {
+            "type": "text",
+            "sessionID": "ses_test",
+            "timestamp": 2,
+            "part": {"type": "text", "text": '{"ok": '},
+        },
+        {
+            "type": "text",
+            "sessionID": "ses_test",
+            "timestamp": 3,
+            "part": {"type": "text", "text": "true}"},
+        },
+        {
+            "type": "step_finish",
+            "sessionID": "ses_test",
+            "timestamp": 4,
+            "part": {"type": "step-finish", "reason": "stop"},
+        },
+    ]
+    stdout = "\\n".join(json.dumps(event) for event in events)
+
+    provider = OpenCodeCLIProvider(data_sharing_consent=True)
+
+    assert provider._parse(stdout) == {"ok": True}
+
+
+def test_parse_single_opencode_text_event() -> None:
+    stdout = json.dumps(
+        {
+            "type": "text",
+            "sessionID": "ses_test",
+            "timestamp": 1,
+            "part": {"type": "text", "text": '{"ok": true}'},
+        }
+    )
+    provider = OpenCodeCLIProvider(data_sharing_consent=True)
+
+    assert provider._parse(stdout) == {"ok": True}
+
+
+def test_parse_opencode_event_stream_without_text_fails_closed() -> None:
+    events = [
+        {"type": "step_start", "sessionID": "ses_test", "timestamp": 1},
+        {
+            "type": "step_finish",
+            "sessionID": "ses_test",
+            "timestamp": 2,
+            "part": {"type": "step-finish", "reason": "stop"},
+        },
+    ]
+    stdout = "\\n".join(json.dumps(event) for event in events)
+    provider = OpenCodeCLIProvider(data_sharing_consent=True)
+
+    with pytest.raises(ProviderUnavailableError, match="no text completion"):
+        provider._parse(stdout)
