@@ -30,7 +30,7 @@ jobs:
       GH_PROMPT_DISABLED: "1"
       PYTHONIOENCODING: "utf-8"
       AUTOFIX_LLM_ENDPOINT: ${{ vars.AUTOFIX_LLM_ENDPOINT || 'http://localhost:20128/v1' }}
-      AUTOFIX_LLM_MODEL: ${{ vars.AUTOFIX_LLM_MODEL || 'cl/minimax/minimax-m3.1-flash:free' }}
+      AUTOFIX_LLM_MODEL: ${{ vars.AUTOFIX_LLM_MODEL || 'openrouter/qwen/qwen3.8-27b:free' }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7
