@@ -29,7 +29,6 @@ jobs:
       GH_PROMPT_DISABLED: "1"
       PYTHONIOENCODING: "utf-8"
       AUTOFIX_LLM_PROVIDER: "opencode"
-      AUTOFIX_LLM_MODEL: "opencode/big-pickle"
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7
@@ -182,7 +181,31 @@ jobs:
             $version = & $opencodePath --version
             if ($LASTEXITCODE -ne 0) { throw ('opencode --version exited with code ' + $LASTEXITCODE) }
             Write-Output ('OpenCode CLI version: ' + (($version | Select-Object -First 1) -join ''))
-            Write-Output ('OpenCode model selected for the live test: ' + $env:AUTOFIX_LLM_MODEL)
+            $availableModels = & $opencodePath models opencode
+            if ($LASTEXITCODE -ne 0) {
+              throw ('opencode models opencode exited with code ' + $LASTEXITCODE)
+            }
+            $availableText = $availableModels -join "`n"
+            # Prefer the current free catalog and never fall back to a paid
+            # OpenCode model or a third-party HTTP router.
+            $freeCandidates = @(
+              'opencode/big-pickle',
+              'opencode/glm-5.3-flash-free',
+              'opencode/deepseek-v4.1-flash-free',
+              'opencode/beam-free',
+              'opencode/flint-40b-free',
+              'opencode/longcat-2.5-preview-free',
+              'opencode/mimo-v2.6-flash-free',
+              'opencode/nemotron-3-ultra-free',
+              'opencode/nemotron-3.5-lightning-free',
+              'opencode/nemotron-3.5-super-vl-free'
+            )
+            $selectedModel = $freeCandidates | Where-Object { $availableText.Contains($_) } | Select-Object -First 1
+            if ([string]::IsNullOrWhiteSpace($selectedModel)) {
+              throw 'OpenCode CLI did not advertise a supported free model from the approved catalog.'
+            }
+            Add-Content -Path $env:GITHUB_ENV -Value ('AUTOFIX_LLM_MODEL=' + $selectedModel)
+            Write-Output ('OpenCode free model selected for the live test: ' + $selectedModel)
           } catch {
             throw ('OpenCode CLI preflight failed: ' + $_.Exception.Message)
           }
@@ -192,7 +215,6 @@ jobs:
         env:
           AUTOFIX_LIVE_LLM_TESTS: "1"
           AUTOFIX_LLM_PROVIDER: "opencode"
-          AUTOFIX_LLM_MODEL: "opencode/big-pickle"
         run: |
           $ErrorActionPreference = 'Stop'
           $ok = $false
