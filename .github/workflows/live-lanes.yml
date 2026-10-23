@@ -99,21 +99,11 @@ jobs:
             if (Test-Path $gh) { Add-Content -Path $env:GITHUB_PATH -Value (Split-Path $gh) }
           }
 
-      - name: Preflight - the tools this lane needs
-        env:
-          AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
+      - name: Preflight - GitHub contract prerequisites
         run: |
           $ErrorActionPreference = 'Stop'
           gh --version
           python --version
-          # The router is on the RUNNER host, not on GitHub. If it is not
-          # running the lane must fail here, loudly, and not look like a
-          # product defect three steps later.
-          try {
-            Invoke-WebRequest -Uri ($env:AUTOFIX_LLM_ENDPOINT + '/models') -Headers @{ Authorization = 'Bearer ' + $env:AUTOFIX_LLM_API_KEY } -UseBasicParsing | Out-Null
-          } catch {
-            throw ('the LLM router is not reachable at ' + $env:AUTOFIX_LLM_ENDPOINT + ' : ' + $_.Exception.Message)
-          }
 
       - name: Install the project and the pinned test tools
         run: |
@@ -217,6 +207,20 @@ jobs:
           foreach ($pr in $prs) { gh pr close $pr --comment 'Closed by the AutoFix OS live lane.' }
           git push origin --delete autofix/live-contract-check
           exit 0
+
+      - name: Preflight - LLM router
+        env:
+          AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:AUTOFIX_LLM_API_KEY)) {
+            throw 'AUTOFIX_LLM_API_KEY secret is not configured'
+          }
+          try {
+            Invoke-WebRequest -Uri ($env:AUTOFIX_LLM_ENDPOINT + '/models') -Headers @{ Authorization = 'Bearer ' + $env:AUTOFIX_LLM_API_KEY } -UseBasicParsing | Out-Null
+          } catch {
+            throw ('the LLM router is not reachable at ' + $env:AUTOFIX_LLM_ENDPOINT + ' : ' + $_.Exception.Message)
+          }
 
       - name: Live LLM provider - a real call, a real usage report
         env:
