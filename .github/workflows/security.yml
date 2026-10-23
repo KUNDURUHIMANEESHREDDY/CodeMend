@@ -1,10 +1,7 @@
 name: Security
 
-# Supply-chain checks for AutoFix OS itself (spec section 14.3).
-#
-# These jobs scan the PROJECT's own dependencies and source. They are not a
-# substitute for the sandboxed scanning of target repositories that the CLI
-# performs at runtime.
+# Supply-chain checks for AutoFix OS itself.
+# Dependency vulnerabilities and missing SBOM evidence fail the workflow.
 on:
   push:
     branches: [main]
@@ -26,8 +23,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # gitleaks posts a review comment on the pull request that leaked a
-      # secret, so it needs to read and write pull request comments.
       pull-requests: write
     steps:
       - uses: actions/checkout@v7
@@ -51,15 +46,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
           python -m pip install pip-audit
-      # Advisory until Phase 7 hardening. A red result here means one of our
-      # own dependencies has a published advisory; it does not block the
-      # Phase 0 gate, but it is reported on every run.
       - name: Audit installed dependencies
-        continue-on-error: true
         run: python -m pip_audit --progress-spinner off
-
       - name: Audit the locked runtime set
-        continue-on-error: true
         run: python -m pip_audit --progress-spinner off -r lockfile
 
   sbom:
@@ -79,4 +68,4 @@ jobs:
         with:
           name: autofix-os-sbom
           path: sbom.cdx.json
-          if-no-files-found: warn
+          if-no-files-found: error
