@@ -22,6 +22,8 @@ concurrency:
 jobs:
   gate:
     name: gate (${{ matrix.os }} / py${{ matrix.python-version }})
+    # The ephemeral live contract is tested in Live lanes, not by a full matrix.
+    if: ${{ github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -116,6 +118,7 @@ jobs:
 
   locked-install:
     name: locked install (ubuntu / py3.11)
+    if: ${{ github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
