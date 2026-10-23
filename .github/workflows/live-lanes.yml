@@ -1,7 +1,7 @@
 name: Live lanes
 
-# Opt-in live contract checks. The GitHub contract and LLM provider checks
-# have separate prerequisites; a missing router must not block GitHub API tests.
+# Opt-in live contract checks. GitHub contract and OpenCode CLI checks run independently.
+# A missing CLI must not block the live GitHub API contract.
 on:
   schedule:
     - cron: "17 6 * * 1"
@@ -28,8 +28,7 @@ jobs:
       GH_CONFIG_DIR: ${{ github.workspace }}/.gh-config
       GH_PROMPT_DISABLED: "1"
       PYTHONIOENCODING: "utf-8"
-      AUTOFIX_LLM_ENDPOINT: ${{ vars.AUTOFIX_LLM_ENDPOINT || 'http://localhost:20128/v1' }}
-      AUTOFIX_LLM_MODEL: ${{ vars.AUTOFIX_LLM_MODEL || 'openrouter/qwen/qwen3.8-27b:free' }}
+      AUTOFIX_LLM_PROVIDER: "opencode"
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7
@@ -48,6 +47,36 @@ jobs:
           if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
             $gh = 'C:\Program Files\GitHub CLI\gh.exe'
             if (Test-Path $gh) { Add-Content -Path $env:GITHUB_PATH -Value (Split-Path $gh) }
+          }
+          # OpenCode is optional for the GitHub contract. Discover it here when
+          # installed, but defer any absence/failure to the separate LLM preflight.
+          $opencode = Get-Command opencode -ErrorAction SilentlyContinue
+          if (-not $opencode) {
+            $patterns = @(
+              'C:\Users\*\AppData\Local\Programs\opencode\opencode.exe',
+              'C:\Users\*\AppData\Local\opencode\opencode.exe',
+              'C:\Users\*\scoop\shims\opencode.exe',
+              'C:\Users\*\AppData\Roaming\npm\opencode.cmd'
+            )
+            foreach ($pattern in $patterns) {
+              $candidate = Get-ChildItem -Path $pattern -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($candidate) {
+                $env:PATH = $candidate.DirectoryName + ';' + $env:PATH
+                Add-Content -Path $env:GITHUB_PATH -Value $candidate.DirectoryName
+                $opencode = Get-Command $candidate.FullName -ErrorAction SilentlyContinue
+                if (-not $opencode) { $opencode = $candidate }
+                break
+              }
+            }
+          }
+          if ($opencode) {
+            $opencodePath = if ($opencode.Source) { $opencode.Source } else { $opencode.Definition }
+            if (-not [string]::IsNullOrWhiteSpace($opencodePath)) {
+              Add-Content -Path $env:GITHUB_ENV -Value ('REPOFIX_OPENCODE_BIN=' + $opencodePath)
+              Write-Output ('OpenCode CLI candidate located: ' + $opencodePath)
+            }
+          } else {
+            Write-Output 'OpenCode CLI not found during discovery; the separate preflight will report this.'
           }
 
       - name: Preflight - GitHub contract prerequisites
@@ -135,59 +164,70 @@ jobs:
           git push origin --delete autofix/live-contract-check 2>$null
           exit 0
 
-      - name: Preflight - LLM router
+      - name: Preflight - OpenCode CLI
         id: llm_preflight
         if: ${{ always() && steps.install_project.outcome == 'success' }}
-        env:
-          AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ([string]::IsNullOrWhiteSpace($env:AUTOFIX_LLM_API_KEY)) {
-            throw 'AUTOFIX_LLM_API_KEY secret is not configured'
+          $opencodePath = $env:REPOFIX_OPENCODE_BIN
+          if ([string]::IsNullOrWhiteSpace($opencodePath)) {
+            $command = Get-Command opencode -ErrorAction SilentlyContinue
+            if ($command) { $opencodePath = if ($command.Source) { $command.Source } else { $command.Definition } }
+          }
+          if ([string]::IsNullOrWhiteSpace($opencodePath)) {
+            throw 'OpenCode CLI is not installed or not visible to the self-hosted runner. Install it for this runner account and ensure its free-model access is configured.'
           }
           try {
-            $modelsResponse = Invoke-RestMethod -Uri ($env:AUTOFIX_LLM_ENDPOINT + '/models') -Headers @{ Authorization = 'Bearer ' + $env:AUTOFIX_LLM_API_KEY } -Method Get -TimeoutSec 15
+            $version = & $opencodePath --version
+            if ($LASTEXITCODE -ne 0) { throw ('opencode --version exited with code ' + $LASTEXITCODE) }
+            Write-Output ('OpenCode CLI version: ' + (($version | Select-Object -First 1) -join ''))
+            $availableModels = & $opencodePath models opencode
+            if ($LASTEXITCODE -ne 0) {
+              throw ('opencode models opencode exited with code ' + $LASTEXITCODE)
+            }
+            $availableText = $availableModels -join "`n"
+            # Prefer the current free catalog and never fall back to a paid
+            # OpenCode model or a third-party HTTP router.
+            $freeCandidates = @(
+              'opencode/big-pickle',
+              'opencode/glm-5.3-flash-free',
+              'opencode/deepseek-v4.1-flash-free',
+              'opencode/beam-free',
+              'opencode/flint-40b-free',
+              'opencode/longcat-2.5-preview-free',
+              'opencode/mimo-v2.6-flash-free',
+              'opencode/nemotron-3-ultra-free',
+              'opencode/nemotron-3.5-lightning-free',
+              'opencode/nemotron-3.5-super-vl-free'
+            )
+            $selectedModel = $freeCandidates | Where-Object { $availableText.Contains($_) } | Select-Object -First 1
+            if ([string]::IsNullOrWhiteSpace($selectedModel)) {
+              throw 'OpenCode CLI did not advertise a supported free model from the approved catalog.'
+            }
+            Add-Content -Path $env:GITHUB_ENV -Value ('AUTOFIX_LLM_MODEL=' + $selectedModel)
+            Write-Output ('OpenCode free model selected for the live test: ' + $selectedModel)
           } catch {
-            throw ('the LLM router models endpoint failed at ' + $env:AUTOFIX_LLM_ENDPOINT + ' : ' + $_.Exception.Message)
-          }
-          $modelIds = @()
-          if ($null -ne $modelsResponse.data) {
-            $modelIds = @($modelsResponse.data | ForEach-Object { [string]$_.id } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-          } elseif ($null -ne $modelsResponse.models) {
-            $modelIds = @($modelsResponse.models | ForEach-Object { if ($_ -is [string]) { $_ } else { [string]$_.id } } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-          }
-          if ($modelIds.Count -eq 0) {
-            throw 'the LLM router /models response contained no recognizable model IDs'
-          }
-          Write-Output ('LLM router advertised model count: ' + $modelIds.Count)
-          $freeModels = @($modelIds | Where-Object { $_ -match 'free' } | Select-Object -First 12)
-          if ($freeModels.Count -gt 0) {
-            Write-Output ('LLM router advertised free model IDs: ' + ($freeModels -join ', '))
-          } else {
-            Write-Output 'LLM router did not advertise model IDs containing "free"'
-          }
-          if ($modelIds -notcontains $env:AUTOFIX_LLM_MODEL) {
-            throw ('configured AUTOFIX_LLM_MODEL is not advertised by the router: ' + $env:AUTOFIX_LLM_MODEL + '. Select a model ID returned by /models.')
+            throw ('OpenCode CLI preflight failed: ' + $_.Exception.Message)
           }
 
-      - name: Live LLM provider - a real call, a real usage report
+      - name: Live OpenCode Free model - a real structured completion
         if: ${{ always() && steps.llm_preflight.outcome == 'success' }}
         env:
           AUTOFIX_LIVE_LLM_TESTS: "1"
-          AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
+          AUTOFIX_LLM_PROVIDER: "opencode"
         run: |
           $ErrorActionPreference = 'Stop'
           $ok = $false
           for ($attempt = 1; $attempt -le 3; $attempt++) {
-            python -m pytest tests/unit/test_cost_limits.py -v --junitxml=live-llm-junit.xml
+            python -m pytest tests/unit/test_live_opencode_provider.py -v --junitxml=live-llm-junit.xml
             if ($LASTEXITCODE -eq 0) { $ok = $true; break }
-            Write-Output ('the live provider test failed (attempt ' + $attempt + ' of 3)')
+            Write-Output ('the live OpenCode test failed (attempt ' + $attempt + ' of 3)')
             Start-Sleep -Seconds 15
           }
-          if (-not $ok) { throw 'the live provider test failed three times' }
+          if (-not $ok) { throw 'the live OpenCode test failed three times' }
           $report = [xml](Get-Content -Raw 'live-llm-junit.xml')
           $cases = @($report.SelectNodes('//testcase'))
           $skipped = @($cases | Where-Object { $null -ne $_.skipped })
           Write-Output ('live cases: ' + $cases.Count + ', skipped: ' + $skipped.Count)
-          if ($cases.Count -lt 12) { throw ('the live provider run collected only ' + $cases.Count + ' cases') }
-          if ($skipped.Count -gt 0) { throw ('the live provider run SKIPPED ' + $skipped.Count + ' case(s)') }
+          if ($cases.Count -lt 1) { throw ('the live OpenCode run collected only ' + $cases.Count + ' cases') }
+          if ($skipped.Count -gt 0) { throw ('the live OpenCode run SKIPPED ' + $skipped.Count + ' case(s)') }
