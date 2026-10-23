@@ -78,7 +78,7 @@ def test_parse_opencode_newline_delimited_text_events() -> None:
             "part": {"type": "step-finish", "reason": "stop"},
         },
     ]
-    stdout = "\\n".join(json.dumps(event) for event in events)
+    stdout = "\n".join(json.dumps(event) for event in events)
 
     provider = OpenCodeCLIProvider(data_sharing_consent=True)
 
@@ -109,7 +109,7 @@ def test_parse_opencode_event_stream_without_text_fails_closed() -> None:
             "part": {"type": "step-finish", "reason": "stop"},
         },
     ]
-    stdout = "\\n".join(json.dumps(event) for event in events)
+    stdout = "\n".join(json.dumps(event) for event in events)
     provider = OpenCodeCLIProvider(data_sharing_consent=True)
 
     with pytest.raises(ProviderUnavailableError, match="no text completion"):
