@@ -1,0 +1,245 @@
+name: Live lanes
+
+# The two opt-in lanes the committed CI does NOT run:
+#   * a real GitHub pull request (a draft PR in this repository), and
+#   * a real LLM call against a real provider.
+#
+# WHY self-hosted: the LLM lane talks to an OpenAI-compatible router that
+# runs on the operator's machine (http://localhost:20128 by default), and a
+# GitHub-hosted runner cannot reach a localhost endpoint at all. The GitHub
+# lane needs a `gh` that owns its credentials, and the product deliberately
+# strips token environment variables from every child process
+# (src/autofix_os/github/runner.py, ENV_ALLOWLIST), so a GITHUB_TOKEN in the
+# job environment is NOT enough to authenticate the product's own `gh` calls.
+#
+# WHY a credential store on disk and not an environment variable: GH_TOKEN
+# and GITHUB_TOKEN are scrubbed out of the child environment on purpose
+# (tests/unit/test_github_publish.py, tests/unit/test_github_service_env.py).
+# GH_CONFIG_DIR IS on that allowlist, so a credential store on disk is the
+# only thing the product's `gh` calls can use.
+#
+# WHY PowerShell and not bash: the runner runs as a Windows service, as
+# LocalSystem. On that PATH `bash` is C:\Windows\System32\bash.exe -- the
+# WSL launcher -- and WSL refuses to run as a local system account, so every
+# bash step dies before its first line. Windows PowerShell is always there.
+on:
+  schedule:
+    # Weekly, like the security workflow. The minute is off the hour so this
+    # does not pile onto the same runner minute as every other cron.
+    - cron: "17 6 * * 1"
+    # TEMPORARY: a short interval so a SCHEDULED run -- not a dispatched
+    # one -- can be observed end to end on the runner service. This line
+    # is removed again once the timer has been proven.
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+
+permissions:
+  # The draft pull request needs a branch pushed (contents) and a pull
+  # request opened and closed (pull-requests).
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: live-lanes
+  cancel-in-progress: false
+
+defaults:
+  run:
+    # Windows PowerShell, with the execution policy relaxed for this
+    # process only. The runner runs the step scripts as a local system
+    # account, which has no user policy of its own, so the machine
+    # policy applies to it and the runner's temporary script is refused
+    # with "running scripts is disabled on this system". The process
+    # scope wins over the machine scope (no domain policy is set), and
+    # nothing outside this job is affected.
+    shell: 'powershell -ExecutionPolicy Bypass -File "{0}"'
+
+jobs:
+  live-lanes:
+    name: live lanes (self-hosted)
+    # The runner must carry the labels below AND have `gh`, Python 3.11+ and
+    # the LLM router running on the host.
+    runs-on: [self-hosted, windows]
+    timeout-minutes: 30
+    env:
+      # On the ENV_ALLOWLIST, so the product's own `gh` calls find the
+      # credential store. Every step must use the SAME directory.
+      GH_CONFIG_DIR: ${{ github.workspace }}/.gh-config
+      # A prompt would hang the job until the timeout kills it.
+      GH_PROMPT_DISABLED: "1"
+      PYTHONIOENCODING: "utf-8"
+      # The endpoint and the model are configuration, not secrets: they can be
+      # repository variables, and the fallback is what the lane was proven on.
+      AUTOFIX_LLM_ENDPOINT: ${{ vars.AUTOFIX_LLM_ENDPOINT || 'http://localhost:20128/v1' }}
+      AUTOFIX_LLM_MODEL: ${{ vars.AUTOFIX_LLM_MODEL || 'cl/minimax/minimax-m3.1-flash:free' }}
+    steps:
+      - name: Check out the repository
+        # v7, the version every other workflow in this repository uses. An
+        # older checkout runs on the deprecated Node 20 runtime and the job
+        # is refused before it starts.
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Locate the tools the job needs
+        # The runner may run as a Windows service, as LocalSystem, and
+        # LocalSystem's PATH does not contain a per-user Python install.
+        # Find the tools when they are not on PATH, and put them there for
+        # the steps that follow.
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
+            $python = Get-ChildItem 'C:\Users\*\AppData\Local\Programs\Python\Python3*\python.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $python) { throw 'no python on PATH and none in a per-user install' }
+            Write-Output ('python: ' + $python.FullName)
+            Add-Content -Path $env:GITHUB_PATH -Value $python.DirectoryName
+          }
+          if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+            $gh = 'C:\Program Files\GitHub CLI\gh.exe'
+            if (Test-Path $gh) { Add-Content -Path $env:GITHUB_PATH -Value (Split-Path $gh) }
+          }
+
+      - name: Preflight - the tools this lane needs
+        env:
+          AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh --version
+          python --version
+          # The router is on the RUNNER host, not on GitHub. If it is not
+          # running the lane must fail here, loudly, and not look like a
+          # product defect three steps later.
+          try {
+            Invoke-WebRequest -Uri ($env:AUTOFIX_LLM_ENDPOINT + '/models') -Headers @{ Authorization = 'Bearer ' + $env:AUTOFIX_LLM_API_KEY } -UseBasicParsing | Out-Null
+          } catch {
+            throw ('the LLM router is not reachable at ' + $env:AUTOFIX_LLM_ENDPOINT + ' : ' + $_.Exception.Message)
+          }
+
+      - name: Install the project and the pinned test tools
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # A JOB-LOCAL virtualenv, and the reason is that a self-hosted
+          # runner is a SHARED machine. `pip install -e .` into the machine's
+          # own Python would replace the editable install that every other
+          # checkout on this host is using, and the runner's own workspace
+          # is deleted when the job ends -- so the machine would be left
+          # with an import that points at a directory that is gone. The venv
+          # goes on PATH for the steps that follow and disappears with the
+          # job.
+          python -m venv .venv
+          & .\.venv\Scripts\python.exe -m pip install --upgrade pip
+          & .\.venv\Scripts\python.exe -m pip install -e '.[dev]'
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:GITHUB_WORKSPACE '.venv\Scripts')
+
+      - name: Put the token where the product's gh calls will find it
+        env:
+          GH_LOGIN_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # The store is written here rather than created with `gh auth
+          # login`, because that command authenticates as a USER and
+          # stores the credential in the Windows credential manager.
+          # Neither works for a runner that runs as a service account:
+          # the Actions token belongs to the github-actions bot, not to
+          # a user, and the service account has no keyring. A store on
+          # disk is what `gh` reads, and GH_CONFIG_DIR is on the
+          # product's allowlist.
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path $env:GH_CONFIG_DIR | Out-Null
+          $store = @(
+            'github.com:'
+            ('    oauth_token: ' + $env:GH_LOGIN_TOKEN)
+            '    user: github-actions[bot]'
+            '    git_protocol: https'
+          )
+          Set-Content -Path (Join-Path $env:GH_CONFIG_DIR 'hosts.yml') -Value $store -Encoding ascii
+          # Prove the token works before the lane depends on it.
+          gh api repos/${{ github.repository }} --jq .full_name
+
+      - name: Prepare the branch the live pull request is opened from
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # The workspace can be owned by another account -- it was
+          # created by an earlier run of this lane under the operator's
+          # account -- and git refuses to operate on a directory owned
+          # by someone else ("detected dubious ownership").
+          git config --global --add safe.directory $env:GITHUB_WORKSPACE
+          git fetch origin main
+          git checkout -B autofix/live-contract-check origin/main
+          # The pull request needs a commit that main does not have, or the
+          # API refuses it ("No commits between main and ..."). The head and
+          # base are separate knobs (AUTOFIX_GITHUB_TEST_BRANCH /
+          # AUTOFIX_GITHUB_TEST_BASE), and the defaults are both "main".
+          ('live contract check ' + (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')) | Set-Content -Path '.autofix-live-contract-check.txt' -Encoding ascii
+          git add .autofix-live-contract-check.txt
+          git -c user.name='AutoFix OS CI' -c user.email='ci@autofix-os.invalid' commit -m 'chore: live contract check marker'
+          git push origin autofix/live-contract-check
+
+      - name: Live GitHub contract - a real draft pull request
+        env:
+          AUTOFIX_LIVE_GITHUB_TESTS: "1"
+          AUTOFIX_GITHUB_LIVE_PR: "1"
+          AUTOFIX_GITHUB_TEST_REPO: ${{ github.repository }}
+          AUTOFIX_GITHUB_TEST_BRANCH: autofix/live-contract-check
+          AUTOFIX_GITHUB_TEST_BASE: main
+        run: |
+          # The live calls reach the real API: a transient failure is
+          # retried, and the cleanup step closes every pull request the lane
+          # opened on this branch.
+          $ok = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            python -m pytest tests/unit/test_github_contract.py -v --junitxml=live-github-junit.xml
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            Write-Output ('the live GitHub contract failed (attempt ' + $attempt + ' of 3)')
+            Start-Sleep -Seconds 15
+          }
+          if (-not $ok) { throw 'the live GitHub contract failed three times' }
+          # A green pytest step is not proof. The live tests SKIP themselves
+          # when their gate is not set, and a skipped gate is a green run
+          # that proved nothing. The report has to show that the live cases
+          # are there and that not one of them was skipped.
+          $ErrorActionPreference = 'Stop'
+          $report = [xml](Get-Content -Raw 'live-github-junit.xml')
+          $cases = @($report.SelectNodes('//testcase'))
+          $skipped = @($cases | Where-Object { $null -ne $_.skipped })
+          Write-Output ('live cases: ' + $cases.Count + ', skipped: ' + $skipped.Count)
+          if ($cases.Count -lt 17) { throw ('the live contract collected only ' + $cases.Count + ' cases') }
+          if ($skipped.Count -gt 0) { throw ('the live contract SKIPPED ' + $skipped.Count + ' case(s): a skipped gate proves nothing') }
+
+      - name: Close the draft pull request and delete the branch
+        # ALWAYS: a lane that opens a pull request and then fails leaves a
+        # draft pull request behind on every run.
+        if: always()
+        run: |
+          # Never fail the job here: the cleanup must not mask the failure
+          # that made it necessary.
+          $ErrorActionPreference = 'Continue'
+          $prs = gh pr list --head autofix/live-contract-check --state open --json number --jq '.[].number'
+          foreach ($pr in $prs) { gh pr close $pr --comment 'Closed by the AutoFix OS live lane.' }
+          git push origin --delete autofix/live-contract-check
+          exit 0
+
+      - name: Live LLM provider - a real call, a real usage report
+        env:
+          AUTOFIX_LIVE_LLM_TESTS: "1"
+          AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
+        run: |
+          # Same reasoning as the GitHub lane: the provider is real.
+          $ok = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            python -m pytest tests/unit/test_cost_limits.py -v --junitxml=live-llm-junit.xml
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            Write-Output ('the live provider test failed (attempt ' + $attempt + ' of 3)')
+            Start-Sleep -Seconds 15
+          }
+          if (-not $ok) { throw 'the live provider test failed three times' }
+          # The same proof the GitHub lane demands: the live test must be in
+          # the report and must not be a skip. Without a key the live test
+          # skips itself, and the lane would be a green run that proved
+          # nothing.
+          $ErrorActionPreference = 'Stop'
+          $report = [xml](Get-Content -Raw 'live-llm-junit.xml')
+          $cases = @($report.SelectNodes('//testcase'))
+          $skipped = @($cases | Where-Object { $null -ne $_.skipped })
+          Write-Output ('live cases: ' + $cases.Count + ', skipped: ' + $skipped.Count)
+          if ($cases.Count -lt 12) { throw ('the live provider run collected only ' + $cases.Count + ' cases') }
+          if ($skipped.Count -gt 0) { throw ('the live provider run SKIPPED ' + $skipped.Count + ' case(s): a skipped gate proves nothing') }

@@ -36,7 +36,8 @@ selected
 
 ## 2. Configuration
 
-Existing config fields are sufficient; no schema change is required.
+Existing config fields are sufficient; the price table below is the one
+addition.
 
 ```toml
 [llm]
@@ -46,8 +47,30 @@ endpoint = "https://api.openai.com/v1"  # optional for openai/ollama, required f
 api_key = "..."                  # or AUTOFIX_LLM_API_KEY / OPENAI_API_KEY
 request_timeout_seconds = 60
 token_budget_per_run = 100000
+cost_ceiling_cents = 500.0       # the run-level cumulative cost cap
 data_sharing_consent = true      # mandatory for every provider except none/mock
+
+# Prices, in cents per million tokens. The shipped table covers the common
+# OpenAI models; override any entry, and add any model you use.
+[llm.prices.gpt-4o]
+input_cents_per_million = 250.0
+output_cents_per_million = 1000.0
+
+[llm.prices.gpt-4o-mini]
+input_cents_per_million = 15.0
+output_cents_per_million = 60.0
 ```
+
+A model id is matched against the table exactly, then against the **longest**
+entry it starts with, so `gpt-4o` covers `gpt-4o-2024-08-06` and
+`gpt-4o-mini` is not priced as `gpt-4o` when both are listed. A model with no
+entry falls back to `llm.default_price`, which is zero: the token caps still
+apply to it, its **cost** cap cannot.
+
+The shipped prices are a **snapshot** of the public list prices, not a live
+feed (`config/schema.py`, `DEFAULT_MODEL_PRICES`). A stale price makes the cap
+wrong, not merely imprecise: check the vendor's price list and override the
+entry in `config.toml`.
 
 The proposal's `[provider]` section is accepted as an alias for `[llm]`: the
 loader maps `name`, `request_timeout_seconds`, `max_context_chars` and
@@ -205,6 +228,28 @@ omits the key.
   5) with exponential backoff capped at 5 seconds; timeouts, 401/403, malformed
   output and schema errors are never retried.
 
+### The cost caps are enforced, not just reported
+
+The cost of a call is computed from the **token usage the vendor reported** and
+the price table, and it is checked twice (`src/autofix_os/llm/budget.py`):
+
+1. **Before the call.** The worst case for the request is priced (the prompt
+   as it will be sent, plus the maximum completion the request may produce)
+   and compared with the per-request cap (`BudgetConfig.max_cost_cents`) and
+   with the run-level cap (`llm.cost_ceiling_cents`). If the worst case does
+   not fit, the request is **not sent** and `BudgetExceededError` is raised.
+2. **After the call.** The reported usage is charged against the same caps. A
+   call that went over raises `BudgetExceededError`; the money it really cost
+   is still recorded, because refusing to account for it would make the cap a
+   lie.
+
+Either refusal **ends the workflow**: the provider instance is marked
+exhausted and every later call raises before it reaches the vendor. A call
+refused before it was sent costs nothing and is not billed onward.
+
+The provider reports the running total in its audit metadata
+(`total_cost_cents`, `cost_budget_cents`, `estimated_cost_cents`).
+
 ## 9. What does **not** work (residual gaps)
 
 - **Anthropic is not implemented.** No fake shim exists; it fails loudly.
@@ -212,8 +257,13 @@ omits the key.
   requested and the object is validated locally. Servers that reject
   `response_format` return HTTP 400 and surface as `ProviderFailureError`.
 - **No caller-facing streaming or tool/function calling.**
-- **No cost enforcement.** `llm.cost_ceiling_cents` is not enforced because no
-  price table exists; `estimated_cost_cents` is always `0.0`.
+- **The cost cap only binds for a priced model.** A model that is not in
+  `llm.prices` and has no `llm.default_price` is treated as free, so its cost
+  cap cannot bite; its token caps still do. The shipped price table is a
+  snapshot, not a live feed.
+- **The `opencode` CLI reports no token usage.** Its usage is estimated from
+  the size of what it printed, so its cost is an estimate of the completion
+  size; the caps still apply to that estimate.
 - **No automatic fallback chain.** `FallbackLLMProvider` is available for
   explicit composition only.
 - **No retries by default**, and no jitter when retries are enabled.
@@ -255,7 +305,7 @@ omits the key.
 ## 10. Tests
 
 ```powershell
-python -m pytest tests/unit/test_llm_provider.py tests/unit/test_llm.py tests/unit/test_no_model_deterministic_path.py tests/unit/test_opencode_env.py -q
+python -m pytest tests/unit/test_llm_provider.py tests/unit/test_llm.py tests/unit/test_no_model_deterministic_path.py tests/unit/test_opencode_env.py tests/unit/test_cost_limits.py -q
 python -m ruff check src/autofix_os/llm tests/unit/test_llm_provider.py
 python -m mypy
 ```
@@ -277,7 +327,32 @@ Covered without sockets or real keys:
 - prompt redaction for GitHub tokens, `sk-` keys, passwords, Bearer headers and
   the configured key; context path exclusion/redaction;
 - metadata contains no prompt/API key; bounded retry and default zero retries;
-- token budget enforcement.
+- token budget enforcement;
+- the cost caps: a call refused before it is sent, a call refused after the
+  vendor's own usage is known, the cumulative run budget, and the fact that a
+  refused call is not billed onward (`tests/unit/test_cost_limits.py`).
+
+The live provider test is **opt in** and never runs by default:
+
+```powershell
+$env:AUTOFIX_LIVE_LLM_TESTS = "1"   # plus AUTOFIX_LLM_API_KEY / OPENAI_API_KEY
+python -m pytest tests/unit/test_cost_limits.py -q
+```
+
+It sends one 512-token completion to the configured endpoint and asserts that
+the vendor's own usage was reported and priced. The budget is deliberately
+generous: a reasoning model (a "flash" model that thinks) spends its first
+tokens on `reasoning_content`, and a small cap truncates the answer into an
+EMPTY completion, which the provider reports as a malformed response.
+
+A local OpenAI-compatible router, with a free reasoning model:
+
+```powershell
+$env:AUTOFIX_LLM_ENDPOINT = "http://localhost:20128/v1"
+$env:AUTOFIX_LLM_MODEL = "cl/minimax/minimax-m3.1-flash:free"
+$env:AUTOFIX_LLM_API_KEY = "<router key>"
+python -m pytest tests/unit/test_cost_limits.py -q
+```
 
 The same request/response contract is exercised over a real socket -- a
 loopback server, no vendor account, no key but a fake one:
