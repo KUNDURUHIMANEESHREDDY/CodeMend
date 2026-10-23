@@ -170,6 +170,43 @@ jobs:
             throw ('configured AUTOFIX_LLM_MODEL is not advertised by the router: ' + $env:AUTOFIX_LLM_MODEL + '. Select a model ID returned by /models.')
           }
 
+      - name: Diagnose local LLM router when health preflight fails
+        if: ${{ always() && steps.llm_preflight.outcome == 'failure' }}
+        run: |
+          # Emit only process/listener metadata. Never dump environment variables,
+          # command-line arguments, router credentials, or response headers.
+          $ErrorActionPreference = 'Continue'
+          $uri = [Uri]$env:AUTOFIX_LLM_ENDPOINT
+          $port = $uri.Port
+          Write-Output ('router diagnostic port: ' + $port)
+          $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
+          if ($listeners.Count -eq 0) {
+            Write-Output ('no TCP listener found on port ' + $port)
+          } else {
+            foreach ($listener in $listeners) {
+              $process = Get-Process -Id $listener.OwningProcess -ErrorAction SilentlyContinue
+              if ($process) {
+                Write-Output ('listener PID=' + $process.Id + ' name=' + $process.ProcessName + ' path=' + $process.Path)
+              } else {
+                Write-Output ('listener PID=' + $listener.OwningProcess + ' process details unavailable')
+              }
+            }
+          }
+          $routerProcesses = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '(?i)opencode|ollama|lmstudio|router|cline|continuedev' })
+          if ($routerProcesses.Count -eq 0) {
+            Write-Output 'no process with a known LLM-router name found'
+          } else {
+            foreach ($process in $routerProcesses) {
+              Write-Output ('candidate process PID=' + $process.Id + ' name=' + $process.ProcessName + ' path=' + $process.Path)
+            }
+          }
+          foreach ($name in @('opencode', 'ollama', 'lmstudio', 'cline')) {
+            $command = Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($command) {
+              Write-Output ('CLI available: ' + $name + ' at ' + $command.Source)
+            }
+          }
+
       - name: Live LLM provider - a real call, a real usage report
         if: ${{ always() && steps.llm_preflight.outcome == 'success' }}
         env:
