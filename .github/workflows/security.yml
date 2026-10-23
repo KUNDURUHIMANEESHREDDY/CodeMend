@@ -74,7 +74,8 @@ jobs:
   # repository rules so failures in any security evidence job block merging.
   release-gate:
     name: release gate
-    if: ${{ always() }}
+    # Run after upstream failures, but allow manual/concurrency cancellation.
+    if: ${{ !cancelled() }}
     needs:
       - secret-scan
       - dependency-audit
