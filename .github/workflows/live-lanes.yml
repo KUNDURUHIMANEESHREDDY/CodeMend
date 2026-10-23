@@ -147,9 +147,28 @@ jobs:
             throw 'AUTOFIX_LLM_API_KEY secret is not configured'
           }
           try {
-            Invoke-WebRequest -Uri ($env:AUTOFIX_LLM_ENDPOINT + '/models') -Headers @{ Authorization = 'Bearer ' + $env:AUTOFIX_LLM_API_KEY } -UseBasicParsing | Out-Null
+            $modelsResponse = Invoke-RestMethod -Uri ($env:AUTOFIX_LLM_ENDPOINT + '/models') -Headers @{ Authorization = 'Bearer ' + $env:AUTOFIX_LLM_API_KEY } -Method Get -TimeoutSec 15
           } catch {
-            throw ('the LLM router is not reachable at ' + $env:AUTOFIX_LLM_ENDPOINT + ' : ' + $_.Exception.Message)
+            throw ('the LLM router models endpoint failed at ' + $env:AUTOFIX_LLM_ENDPOINT + ' : ' + $_.Exception.Message)
+          }
+          $modelIds = @()
+          if ($null -ne $modelsResponse.data) {
+            $modelIds = @($modelsResponse.data | ForEach-Object { [string]$_.id } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+          } elseif ($null -ne $modelsResponse.models) {
+            $modelIds = @($modelsResponse.models | ForEach-Object { if ($_ -is [string]) { $_ } else { [string]$_.id } } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+          }
+          if ($modelIds.Count -eq 0) {
+            throw 'the LLM router /models response contained no recognizable model IDs'
+          }
+          Write-Output ('LLM router advertised model count: ' + $modelIds.Count)
+          $freeModels = @($modelIds | Where-Object { $_ -match 'free' } | Select-Object -First 12)
+          if ($freeModels.Count -gt 0) {
+            Write-Output ('LLM router advertised free model IDs: ' + ($freeModels -join ', '))
+          } else {
+            Write-Output 'LLM router did not advertise model IDs containing "free"'
+          }
+          if ($modelIds -notcontains $env:AUTOFIX_LLM_MODEL) {
+            throw ('configured AUTOFIX_LLM_MODEL is not advertised by the router: ' + $env:AUTOFIX_LLM_MODEL + '. Select a model ID returned by /models.')
           }
 
       - name: Live LLM provider - a real call, a real usage report
