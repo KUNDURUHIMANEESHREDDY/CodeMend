@@ -11,6 +11,10 @@ permissions:
   contents: write
   pull-requests: write
 
+env:
+  # Unique per run so cleanup can never close or delete a user's pre-existing branch.
+  AUTOFIX_LIVE_BRANCH: autofix/live-contract-check-${{ github.run_id }}
+
 concurrency:
   group: live-lanes
   cancel-in-progress: false
@@ -117,18 +121,18 @@ jobs:
           $ErrorActionPreference = 'Stop'
           git config --global --add safe.directory $env:GITHUB_WORKSPACE
           git fetch origin main
-          git checkout -B autofix/live-contract-check origin/main
+          git checkout -B $env:AUTOFIX_LIVE_BRANCH origin/main
           ('live contract check ' + (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')) | Set-Content -Path '.autofix-live-contract-check.txt' -Encoding ascii
           git add .autofix-live-contract-check.txt
           git -c user.name='AutoFix OS CI' -c user.email='ci@autofix-os.invalid' commit -m 'chore: live contract check marker'
-          git push origin autofix/live-contract-check
+          git push origin $env:AUTOFIX_LIVE_BRANCH
 
       - name: Live GitHub contract - a real draft pull request
         env:
           AUTOFIX_LIVE_GITHUB_TESTS: "1"
           AUTOFIX_GITHUB_LIVE_PR: "1"
           AUTOFIX_GITHUB_TEST_REPO: ${{ github.repository }}
-          AUTOFIX_GITHUB_TEST_BRANCH: autofix/live-contract-check
+          AUTOFIX_GITHUB_TEST_BRANCH: ${{ env.AUTOFIX_LIVE_BRANCH }}
           AUTOFIX_GITHUB_TEST_BASE: main
         run: |
           $ErrorActionPreference = 'Stop'
@@ -156,12 +160,12 @@ jobs:
           # there may be no PR or branch if preparation failed part-way through.
           $ErrorActionPreference = 'Continue'
           if (Get-Command gh -ErrorAction SilentlyContinue) {
-            $prs = gh pr list --head autofix/live-contract-check --state open --json number --jq '.[].number' 2>$null
+            $prs = gh pr list --head $env:AUTOFIX_LIVE_BRANCH --state open --json number --jq '.[].number' 2>$null
             foreach ($pr in $prs) {
               gh pr close $pr --comment 'Closed by the AutoFix OS live lane.' 2>$null
             }
           }
-          git push origin --delete autofix/live-contract-check 2>$null
+          git push origin --delete $env:AUTOFIX_LIVE_BRANCH 2>$null
           exit 0
 
       - name: Preflight - OpenCode CLI
