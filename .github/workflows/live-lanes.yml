@@ -30,7 +30,7 @@ on:
     # TEMPORARY: a short interval so a SCHEDULED run -- not a dispatched
     # one -- can be observed end to end on the runner service. This line
     # is removed again once the timer has been proven.
-    - cron: "23 */2 * * *"
+    - cron: "7,37 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -187,12 +187,23 @@ jobs:
           # opened on this branch.
           $ok = $false
           for ($attempt = 1; $attempt -le 3; $attempt++) {
-            python -m pytest tests/unit/test_github_contract.py -v
+            python -m pytest tests/unit/test_github_contract.py -v --junitxml=live-github-junit.xml
             if ($LASTEXITCODE -eq 0) { $ok = $true; break }
             Write-Output ('the live GitHub contract failed (attempt ' + $attempt + ' of 3)')
             Start-Sleep -Seconds 15
           }
           if (-not $ok) { throw 'the live GitHub contract failed three times' }
+          # A green pytest step is not proof. The live tests SKIP themselves
+          # when their gate is not set, and a skipped gate is a green run
+          # that proved nothing. The report has to show that the live cases
+          # are there and that not one of them was skipped.
+          $ErrorActionPreference = 'Stop'
+          $report = [xml](Get-Content -Raw 'live-github-junit.xml')
+          $cases = @($report.SelectNodes('//testcase'))
+          $skipped = @($cases | Where-Object { $null -ne $_.skipped })
+          Write-Output ('live cases: ' + $cases.Count + ', skipped: ' + $skipped.Count)
+          if ($cases.Count -lt 17) { throw ('the live contract collected only ' + $cases.Count + ' cases') }
+          if ($skipped.Count -gt 0) { throw ('the live contract SKIPPED ' + $skipped.Count + ' case(s): a skipped gate proves nothing') }
 
       - name: Close the draft pull request and delete the branch
         # ALWAYS: a lane that opens a pull request and then fails leaves a
@@ -215,9 +226,20 @@ jobs:
           # Same reasoning as the GitHub lane: the provider is real.
           $ok = $false
           for ($attempt = 1; $attempt -le 3; $attempt++) {
-            python -m pytest tests/unit/test_cost_limits.py -v
+            python -m pytest tests/unit/test_cost_limits.py -v --junitxml=live-llm-junit.xml
             if ($LASTEXITCODE -eq 0) { $ok = $true; break }
             Write-Output ('the live provider test failed (attempt ' + $attempt + ' of 3)')
             Start-Sleep -Seconds 15
           }
           if (-not $ok) { throw 'the live provider test failed three times' }
+          # The same proof the GitHub lane demands: the live test must be in
+          # the report and must not be a skip. Without a key the live test
+          # skips itself, and the lane would be a green run that proved
+          # nothing.
+          $ErrorActionPreference = 'Stop'
+          $report = [xml](Get-Content -Raw 'live-llm-junit.xml')
+          $cases = @($report.SelectNodes('//testcase'))
+          $skipped = @($cases | Where-Object { $null -ne $_.skipped })
+          Write-Output ('live cases: ' + $cases.Count + ', skipped: ' + $skipped.Count)
+          if ($cases.Count -lt 12) { throw ('the live provider run collected only ' + $cases.Count + ' cases') }
+          if ($skipped.Count -gt 0) { throw ('the live provider run SKIPPED ' + $skipped.Count + ' case(s): a skipped gate proves nothing') }
