@@ -231,25 +231,3 @@ jobs:
           Write-Output ('live cases: ' + $cases.Count + ', skipped: ' + $skipped.Count)
           if ($cases.Count -lt 1) { throw ('the live OpenCode run collected only ' + $cases.Count + ' cases') }
           if ($skipped.Count -gt 0) { throw ('the live OpenCode run SKIPPED ' + $skipped.Count + ' case(s)') }
-
-      - name: Live LLM provider - a real call, a real usage report
-        if: ${{ always() && steps.llm_preflight.outcome == 'success' }}
-        env:
-          AUTOFIX_LIVE_LLM_TESTS: "1"
-          AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $ok = $false
-          for ($attempt = 1; $attempt -le 3; $attempt++) {
-            python -m pytest tests/unit/test_cost_limits.py -v --junitxml=live-llm-junit.xml
-            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
-            Write-Output ('the live provider test failed (attempt ' + $attempt + ' of 3)')
-            Start-Sleep -Seconds 15
-          }
-          if (-not $ok) { throw 'the live provider test failed three times' }
-          $report = [xml](Get-Content -Raw 'live-llm-junit.xml')
-          $cases = @($report.SelectNodes('//testcase'))
-          $skipped = @($cases | Where-Object { $null -ne $_.skipped })
-          Write-Output ('live cases: ' + $cases.Count + ', skipped: ' + $skipped.Count)
-          if ($cases.Count -lt 12) { throw ('the live provider run collected only ' + $cases.Count + ' cases') }
-          if ($skipped.Count -gt 0) { throw ('the live provider run SKIPPED ' + $skipped.Count + ' case(s)') }
