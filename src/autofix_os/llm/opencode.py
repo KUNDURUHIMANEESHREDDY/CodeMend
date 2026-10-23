@@ -218,19 +218,90 @@ class OpenCodeCLIProvider:
         return self._parse(stdout), stdout
 
     def _parse(self, stdout: str) -> dict[str, Any]:
+        """Parse a JSON payload or OpenCode's newline-delimited JSON events."""
         text = stdout.strip()
         if not text:
             raise ProviderUnavailableError("The opencode CLI returned no output.")
+
         try:
             parsed = json.loads(text)
         except json.JSONDecodeError:
-            parsed = self._parse_fenced(text)
-        if not isinstance(parsed, dict):
+            parsed = None
+
+        if parsed is not None:
+            if not isinstance(parsed, dict):
+                raise ProviderUnavailableError(
+                    "The opencode CLI returned a JSON value that is not an object; it cannot be "
+                    "validated against the requested schema."
+                )
+            if not self._is_json_event(parsed):
+                return parsed
+            events = [parsed]
+        else:
+            events = self._parse_json_event_lines(text)
+            if events is None:
+                # Retain compatibility with CLIs/wrappers that print a fenced or
+                # prefixed JSON object instead of emitting OpenCode's event stream.
+                parsed = self._parse_fenced(text)
+                if not isinstance(parsed, dict):
+                    raise ProviderUnavailableError(
+                        "The opencode CLI returned a JSON value that is not an object; it cannot be "
+                        "validated against the requested schema."
+                    )
+                return parsed
+
+        text_parts: list[str] = []
+        for event in events:
+            part = event.get("part")
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                if event.get("type") == "text" or part.get("type") == "text":
+                    text_parts.append(part["text"])
+                    continue
+            event_text = event.get("text")
+            if event.get("type") == "text" and isinstance(event_text, str):
+                text_parts.append(event_text)
+
+        completion = "".join(text_parts).strip()
+        if not completion:
             raise ProviderUnavailableError(
-                "The opencode CLI returned a JSON value that is not an object; it cannot be "
-                "validated against the requested schema."
+                "The opencode CLI returned JSON events but no text completion."
             )
-        return parsed
+        try:
+            parsed_completion = json.loads(completion)
+        except json.JSONDecodeError:
+            parsed_completion = self._parse_fenced(completion)
+        if not isinstance(parsed_completion, dict):
+            raise ProviderUnavailableError(
+                "The opencode CLI text completion was not a JSON object."
+            )
+        return parsed_completion
+
+    @staticmethod
+    def _is_json_event(value: dict[str, Any]) -> bool:
+        """Identify a JSON event emitted by the OpenCode CLI."""
+        event_type = value.get("type")
+        return event_type in {"text", "step_start", "step_finish", "tool_use", "reasoning"} and (
+            "part" in value or "sessionID" in value or "timestamp" in value
+        )
+
+    @classmethod
+    def _parse_json_event_lines(cls, text: str) -> list[dict[str, Any]] | None:
+        """Parse newline-delimited JSON objects, returning None for non-event text."""
+        events: list[dict[str, Any]] = []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                return None
+            if not isinstance(event, dict):
+                return None
+            events.append(event)
+        if events and all(cls._is_json_event(event) for event in events):
+            return events
+        return None
 
     @staticmethod
     def _parse_fenced(text: str) -> Any:
