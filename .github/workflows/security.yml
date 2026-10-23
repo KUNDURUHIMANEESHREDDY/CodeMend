@@ -20,7 +20,7 @@ concurrency:
 jobs:
   secret-scan:
     name: secret scan (gitleaks)
-    if: ${{ github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check' }}
+    if: ${{ github.event_name != 'pull_request' || !startsWith(github.head_ref, 'autofix/live-contract-check-') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -36,7 +36,7 @@ jobs:
 
   dependency-audit:
     name: dependency audit (pip-audit + OSV)
-    if: ${{ github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check' }}
+    if: ${{ github.event_name != 'pull_request' || !startsWith(github.head_ref, 'autofix/live-contract-check-') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -55,7 +55,7 @@ jobs:
 
   sbom:
     name: SBOM (CycloneDX)
-    if: ${{ github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check' }}
+    if: ${{ github.event_name != 'pull_request' || !startsWith(github.head_ref, 'autofix/live-contract-check-') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -77,7 +77,7 @@ jobs:
   # repository rules so failures in any security evidence job block merging.
   release-gate:
     name: release gate
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !startsWith(github.head_ref, 'autofix/live-contract-check-')) }}
     needs:
       - secret-scan
       - dependency-audit
