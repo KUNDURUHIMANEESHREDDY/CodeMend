@@ -349,7 +349,7 @@ A local OpenAI-compatible router, with a free reasoning model:
 
 ```powershell
 $env:AUTOFIX_LLM_ENDPOINT = "http://localhost:20128/v1"
-$env:AUTOFIX_LLM_MODEL = "cl/minimax/minimax-m3.1-flash:free"
+$env:AUTOFIX_LLM_MODEL = "openrouter/qwen/qwen3.8-27b:free"
 $env:AUTOFIX_LLM_API_KEY = "<router key>"
 python -m pytest tests/unit/test_cost_limits.py -q
 ```
