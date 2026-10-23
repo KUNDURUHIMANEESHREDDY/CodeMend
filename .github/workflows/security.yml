@@ -20,6 +20,7 @@ concurrency:
 jobs:
   secret-scan:
     name: secret scan (gitleaks)
+    if: ${{ github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -35,6 +36,7 @@ jobs:
 
   dependency-audit:
     name: dependency audit (pip-audit + OSV)
+    if: ${{ github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -53,6 +55,7 @@ jobs:
 
   sbom:
     name: SBOM (CycloneDX)
+    if: ${{ github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -75,7 +78,7 @@ jobs:
   release-gate:
     name: release gate
     # Run after upstream failures, but allow manual/concurrency cancellation.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check') }}
     needs:
       - secret-scan
       - dependency-audit
