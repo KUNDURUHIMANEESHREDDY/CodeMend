@@ -106,6 +106,7 @@ jobs:
           python --version
 
       - name: Install the project and the pinned test tools
+        id: install_project
         run: |
           $ErrorActionPreference = 'Stop'
           # A JOB-LOCAL virtualenv, and the reason is that a self-hosted
@@ -209,6 +210,8 @@ jobs:
           exit 0
 
       - name: Preflight - LLM router
+        id: llm_preflight
+        if: ${{ always() && steps.install_project.outcome == 'success' }}
         env:
           AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
         run: |
@@ -223,6 +226,7 @@ jobs:
           }
 
       - name: Live LLM provider - a real call, a real usage report
+        if: ${{ always() && steps.llm_preflight.outcome == 'success' }}
         env:
           AUTOFIX_LIVE_LLM_TESTS: "1"
           AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
