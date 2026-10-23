@@ -1,6 +1,6 @@
 # AutoFix OS Web Control Center
 
-This directory contains the first browser-based control center and Repair IDE shell for the existing AutoFix OS API.
+This directory contains the browser control center and Repair IDE for the existing AutoFix OS API.\n\nOpen `control-center.html` for the expanded workspace experience (repository explorer, source editor, findings, repair graph, activity timeline, security challenge catalog, verification evidence, audit trail, and fixed read-only Git inspection). `index.html` remains the original dashboard shell.
 
 ## Start the UI
 
@@ -13,6 +13,18 @@ python -m http.server 4173 --directory web
 Then open `http://127.0.0.1:4173`. In **Connection settings**, set the API base URL, enter the configured `AUTOFIX_API_KEY`, and select a repository. The API key is held in page memory only and is cleared when you disconnect or reload the page.
 
 The API must be started separately using the project's existing FastAPI entry point. Configure CORS for the exact UI origin before connecting from a different port. Do not expose an unauthenticated development API on a public interface.
+
+## Expanded workspace APIs
+
+The expanded control center uses these authenticated routes mounted by `src/autofix_os/main.py`:
+
+- `GET /workspace/{repository_id}/tree` — bounded repository file listing; excludes Git internals, dependency/cache directories, common secret files, symlinks, and oversized files.
+- `GET /workspace/{repository_id}/file?path=...` — read a UTF-8 file by repository-relative path.
+- `PUT /workspace/{repository_id}/file?path=...` — save a file with an optimistic concurrency check; requires admin role and writes an audit event.
+- `GET /workspace/{repository_id}/terminal/status`, `diff-stat`, `diff`, `head` — fixed read-only Git inspection commands; arbitrary shell commands are not accepted.
+- `GET /workspace/security/challenge-catalog` — approved challenge catalog only. It does **not** inject vulnerabilities or claim a resilience test ran.
+
+Workspace file operations currently require a registered local Git checkout. GitHub-hosted repository clone/fetch and secure disposable-worktree challenge execution are not yet implemented. Challenge execution remains disabled by design until an isolated runner, cleanup guarantees, and independent verification gates are available.
 
 ## Current integration
 
