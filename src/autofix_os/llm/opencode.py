@@ -140,7 +140,9 @@ def _run_bounded(
                         total_bytes += remaining
                     exceeded.set()
                     try:
-                        process.terminate()
+                        # Kill immediately: a child that ignores SIGTERM must
+                        # not keep consuming CPU after crossing the hard cap.
+                        process.kill()
                     except OSError:
                         pass
                 else:
