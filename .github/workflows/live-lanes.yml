@@ -170,6 +170,47 @@ jobs:
             throw ('configured AUTOFIX_LLM_MODEL is not advertised by the router: ' + $env:AUTOFIX_LLM_MODEL + '. Select a model ID returned by /models.')
           }
 
+      - name: Direct OpenRouter fallback when the local route fails
+        id: llm_direct_fallback
+        if: ${{ always() && steps.llm_preflight.outcome == 'failure' }}
+        env:
+          AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Never forward a credential to a different provider unless its format
+          # identifies that provider, and never use this fallback for a custom endpoint.
+          $configuredUri = [Uri]$env:AUTOFIX_LLM_ENDPOINT
+          if (-not $configuredUri.IsLoopback) {
+            throw 'direct fallback refused: the configured endpoint is not loopback'
+          }
+          $key = $env:AUTOFIX_LLM_API_KEY
+          if ([string]::IsNullOrWhiteSpace($key) -or -not $key.StartsWith('sk-or-v1-', [System.StringComparison]::Ordinal)) {
+            throw 'direct fallback not enabled: the credential is not recognizably an OpenRouter API key; no credential was printed or forwarded'
+          }
+          $configuredModel = $env:AUTOFIX_LLM_MODEL
+          if (-not $configuredModel.StartsWith('openrouter/', [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw 'direct fallback refused: the configured model is not explicitly OpenRouter-namespaced'
+          }
+          $directEndpoint = 'https://openrouter.ai/api/v1'
+          $directModel = $configuredModel.Substring('openrouter/'.Length)
+          try {
+            $modelsResponse = Invoke-RestMethod -Uri ($directEndpoint + '/models') -Headers @{ Authorization = 'Bearer ' + $key } -Method Get -TimeoutSec 20
+          } catch {
+            throw ('OpenRouter direct fallback preflight failed: ' + $_.Exception.Message)
+          }
+          $directModelIds = @()
+          if ($null -ne $modelsResponse.data) {
+            $directModelIds = @($modelsResponse.data | ForEach-Object { [string]$_.id } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+          }
+          if ($directModelIds -notcontains $directModel) {
+            throw ('OpenRouter did not advertise the configured model ID: ' + $directModel)
+          }
+          @(
+            ('endpoint=' + $directEndpoint)
+            ('model=' + $directModel)
+          ) | Add-Content -Path $env:GITHUB_OUTPUT
+          Write-Output 'Configured OpenRouter model is available through the direct OpenRouter endpoint; no credential was logged.'
+
       - name: Diagnose local LLM router when health preflight fails
         if: ${{ always() && steps.llm_preflight.outcome == 'failure' }}
         run: |
@@ -234,10 +275,12 @@ jobs:
           }
 
       - name: Live LLM provider - a real call, a real usage report
-        if: ${{ always() && steps.llm_preflight.outcome == 'success' }}
+        if: ${{ always() && (steps.llm_preflight.outcome == 'success' || steps.llm_direct_fallback.outcome == 'success') }}
         env:
           AUTOFIX_LIVE_LLM_TESTS: "1"
           AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
+          AUTOFIX_LLM_ENDPOINT: ${{ steps.llm_direct_fallback.outputs.endpoint || vars.AUTOFIX_LLM_ENDPOINT || 'http://localhost:20128/v1' }}
+          AUTOFIX_LLM_MODEL: ${{ steps.llm_direct_fallback.outputs.model || vars.AUTOFIX_LLM_MODEL || 'openrouter/qwen/qwen3.8-27b:free' }}
         run: |
           $ErrorActionPreference = 'Stop'
           $ok = $false
