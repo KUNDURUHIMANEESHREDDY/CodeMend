@@ -114,8 +114,8 @@ def test_version_probe_scrubs_the_environment_too(monkeypatch: pytest.MonkeyPatc
     ("stdout", "stderr", "expected"),
     [
         ("", "", None),
-        ("   \\n", "", None),
-        ("   \\n", "OpenCode 1.2.3\\n", "OpenCode 1.2.3"),
+        ("   \n", "", None),
+        ("   \n", "OpenCode 1.2.3\n", "OpenCode 1.2.3"),
     ],
 )
 def test_version_probe_handles_empty_or_whitespace_output(
