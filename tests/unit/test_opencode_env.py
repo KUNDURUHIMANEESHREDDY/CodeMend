@@ -168,6 +168,15 @@ def test_version_probe_handles_empty_or_whitespace_output(
     assert provider.version() == expected
 
 
+def test_version_probe_rejects_oversized_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = _capture(monkeypatch, stdout="v" * 5000)
+
+    provider = OpenCodeCLIProvider(data_sharing_consent=True)
+
+    assert provider.version() is None
+    assert captured.get("killed") is True
+
+
 def test_invoke_attaches_redacted_prompt_file_and_deletes_it_after_use(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -187,8 +196,8 @@ def test_invoke_attaches_redacted_prompt_file_and_deletes_it_after_use(
     assert not Path(captured["prompt_path"]).exists()
 
 
-@pytest.mark.parametrize("max_output_bytes", [0, -1])
-def test_provider_rejects_non_positive_output_limit(max_output_bytes: int) -> None:
+@pytest.mark.parametrize("max_output_bytes", [0, -1, True, 1.5, "10"])
+def test_provider_rejects_invalid_output_limit(max_output_bytes: Any) -> None:
     with pytest.raises(ValueError, match="max_output_bytes must be a positive integer"):
         OpenCodeCLIProvider(
             data_sharing_consent=True,
