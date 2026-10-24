@@ -76,6 +76,9 @@ T = TypeVar("T", bound=BaseModel)
 #: Default number of bytes of child output that are read.
 DEFAULT_MAX_OUTPUT_BYTES = 1_000_000
 
+#: Version probes are health checks and must not capture unbounded CLI output.
+DEFAULT_MAX_VERSION_OUTPUT_BYTES = 4096
+
 #: Environment variable that overrides the executable path.
 BIN_ENV_VAR = "REPOFIX_OPENCODE_BIN"
 
@@ -200,9 +203,9 @@ class OpenCodeCLIProvider:
         self.executable = executable or os.environ.get(BIN_ENV_VAR, "opencode")
         self.timeout_seconds = float(timeout_seconds)
         self.data_sharing_consent = data_sharing_consent
-        self.max_output_bytes = int(max_output_bytes)
-        if self.max_output_bytes < 1:
+        if type(max_output_bytes) is not int or max_output_bytes < 1:
             raise ValueError("max_output_bytes must be a positive integer")
+        self.max_output_bytes = max_output_bytes
         self.extra_args = tuple(extra_args)
         self.call_history: list[dict[str, Any]] = []
         # The CLI does not report token usage, so its cost is an estimate of
@@ -220,38 +223,36 @@ class OpenCodeCLIProvider:
 
     # -- health ------------------------------------------------------------
     def version(self) -> str | None:
-        """Return the installed CLI version, or ``None`` when it is absent."""
+        """Return the installed CLI version, or None when it is absent.
+
+        Health probes use the same streaming byte cap as completions. Even an
+        operator-configured executable is untrusted and must not be able to
+        allocate unbounded memory by flooding its version output.
+        """
         try:
-            result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            stdout, stderr, returncode, exceeded = _run_bounded(
                 [self.executable, "--version"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
                 timeout=15,
-                shell=False,
-                check=False,
+                max_output_bytes=DEFAULT_MAX_VERSION_OUTPUT_BYTES,
                 env=_CHILD_ENV(),
                 cwd=str(SAFE_CWD),
             )
         except (OSError, subprocess.SubprocessError):
             return None
-        if result.returncode != 0:
+        if returncode != 0 or exceeded:
             return None
         # Prefer non-empty stdout, then fall back to stderr. A successful CLI
         # may still emit only whitespace (or no output); health checks must
         # report that as unavailable rather than raising IndexError.
-        output = (result.stdout or "").strip()
-        if not output:
-            output = (result.stderr or "").strip()
+        output = stdout.strip() or stderr.strip()
         lines = output.splitlines()
         if not lines:
             return None
         # CLI version text is untrusted terminal output. Strip ANSI control
         # sequences and remaining control characters before exposing it in
         # health diagnostics or logs.
-        line = re.sub(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])", "", lines[0])
-        line = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", line).strip()
+        line = re.sub(r"\\x1b(?:[@-Z\\\\-_]|\\[[0-?]*[ -/]*[@-~])", "", lines[0])
+        line = re.sub(r"[\\x00-\\x1f\\x7f-\\x9f]", "", line).strip()
         return line[:200] or None
 
     def health_check(self) -> ProviderHealth:
