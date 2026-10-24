@@ -20,9 +20,12 @@ Safety properties, mirroring the HTTP provider in ``openai_compat``:
 * a malformed, empty, oversized or non-JSON response raises a typed error. The
   adapter never falls back to a mock provider and never invents a result.
 
-The expected CLI contract is ``opencode run --model <model> --format json``
-with the prompt on stdin, so a large prompt never hits the operating
-system's command-line length limit. Operators whose build differs can point
+The adapter follows OpenCode's documented CLI contract: it writes the
+redacted prompt to a temporary attachment file, invokes ``opencode run
+--model <model> --format json --file <prompt-file>``, and asks the model to
+follow that attached task. This avoids putting a potentially large prompt on
+the process command line. The temporary file is deleted after the call, even
+when the CLI fails or times out. Operators whose build differs can point
 ``REPOFIX_OPENCODE_BIN`` at a wrapper that normalises the flags.
 """
 
