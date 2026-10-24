@@ -308,5 +308,10 @@ def test_a_live_provider_reports_its_own_usage_and_cost() -> None:
     response = provider.generate_structured("reply with the word ok", _Payload, budget=budget)
 
     assert response.usage.total_tokens > 0, "the vendor must report its own usage"
-    assert response.usage.estimated_cost_cents > 0, "a priced model must produce a cost"
+    if model.endswith(":free"):
+        # A genuinely free model has a zero price by definition; requiring a
+        # positive cost here would reject the intended free-model path.
+        assert response.usage.estimated_cost_cents == 0.0
+    else:
+        assert response.usage.estimated_cost_cents > 0, "a priced model must produce a cost"
     assert provider.total_cost_cents == pytest.approx(response.usage.estimated_cost_cents)
