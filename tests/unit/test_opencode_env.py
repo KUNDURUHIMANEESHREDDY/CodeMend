@@ -78,7 +78,7 @@ def test_invoke_attaches_redacted_prompt_file_and_deletes_it_after_use(
     provider._invoke("diagnose with sk-secret-do-not-include", 5.0, max_tokens=100)
 
     argv = captured["argv"]
-    assert argv[1:7] == ["run", "--model", "default", "--format", "json",]
+    assert argv[1:6] == ["run", "--model", "default", "--format", "json"]
     assert "--file" in argv
     assert captured["prompt_exists_during_call"] is True
     assert "sk-secret-do-not-include" not in captured["prompt_content"]
