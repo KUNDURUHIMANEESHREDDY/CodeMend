@@ -201,6 +201,8 @@ class OpenCodeCLIProvider:
         self.timeout_seconds = float(timeout_seconds)
         self.data_sharing_consent = data_sharing_consent
         self.max_output_bytes = int(max_output_bytes)
+        if self.max_output_bytes < 1:
+            raise ValueError("max_output_bytes must be a positive integer")
         self.extra_args = tuple(extra_args)
         self.call_history: list[dict[str, Any]] = []
         # The CLI does not report token usage, so its cost is an estimate of
