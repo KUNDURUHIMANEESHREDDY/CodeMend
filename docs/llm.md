@@ -354,6 +354,22 @@ $env:AUTOFIX_LLM_API_KEY = "<router key>"
 python -m pytest tests/unit/test_cost_limits.py -q
 ```
 
+In GitHub Actions, Live lanes tries that loopback router first. If it fails,
+the job has a narrowly scoped direct OpenRouter fallback: it runs only when
+the configured endpoint is loopback, the model is explicitly prefixed
+`openrouter/`, and the secret has the documented OpenRouter key prefix
+`sk-or-v1-`. The workflow validates the normalized model against OpenRouter's
+`/models` endpoint before sending the synthetic live-test prompt. It does
+not log the key or route arbitrary/custom endpoint credentials to OpenRouter.
+This fallback avoids making the live check depend on a missing local service
+when the existing secret is already an OpenRouter key; it does **not** install
+or repair the persistent Windows router. Other credential types fail closed
+and still require the intended local router to be restored.
+
+For a model id ending in `:free`, the live test requires real nonzero token
+usage while correctly expecting zero estimated cost. Paid/priced models must
+continue to report positive estimated cost.
+
 The same request/response contract is exercised over a real socket -- a
 loopback server, no vendor account, no key but a fake one:
 
