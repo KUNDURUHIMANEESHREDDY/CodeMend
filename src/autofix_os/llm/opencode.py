@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -150,7 +151,14 @@ class OpenCodeCLIProvider:
         if not output:
             output = (result.stderr or "").strip()
         lines = output.splitlines()
-        return lines[0][:200] if lines else None
+        if not lines:
+            return None
+        # CLI version text is untrusted terminal output. Strip ANSI control
+        # sequences and remaining control characters before exposing it in
+        # health diagnostics or logs.
+        line = re.sub(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])", "", lines[0])
+        line = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", line).strip()
+        return line[:200] or None
 
     def health_check(self) -> ProviderHealth:
         """Probe the installed CLI (``--version``) and report readiness.
