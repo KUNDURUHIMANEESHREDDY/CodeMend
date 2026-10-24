@@ -8,6 +8,7 @@ because the provider was selected.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 from pathlib import Path
@@ -19,15 +20,20 @@ from pydantic import BaseModel
 
 from autofix_os.config.schema import LLMConfig
 from autofix_os.llm import opencode
+from autofix_os.llm.contract import ProviderContractError
 from autofix_os.llm.budget import PriceTable
 from autofix_os.llm.llm import BudgetConfig
 from autofix_os.llm.opencode import OpenCodeCLIProvider
 
 
-def _capture(monkeypatch: pytest.MonkeyPatch, stdout: str = '{"ok": 1}') -> dict[str, Any]:
+def _capture(
+    monkeypatch: pytest.MonkeyPatch,
+    stdout: str = '{"ok": 1}',
+    stderr: str = "",
+) -> dict[str, Any]:
     captured: dict[str, Any] = {}
 
-    def fake_run(argv: Any, **kwargs: Any) -> SimpleNamespace:  # noqa: ANN401, ARG001
+    def record_invocation(argv: Any, kwargs: dict[str, Any]) -> None:  # noqa: ANN401
         captured.update(kwargs)
         captured["argv"] = argv
         if "--file" in argv:
@@ -35,9 +41,34 @@ def _capture(monkeypatch: pytest.MonkeyPatch, stdout: str = '{"ok": 1}') -> dict
             captured["prompt_path"] = str(prompt_path)
             captured["prompt_content"] = prompt_path.read_text(encoding="utf-8")
             captured["prompt_exists_during_call"] = prompt_path.is_file()
-        return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+
+    def fake_run(argv: Any, **kwargs: Any) -> SimpleNamespace:  # noqa: ANN401, ARG001
+        record_invocation(argv, kwargs)
+        return SimpleNamespace(returncode=0, stdout=stdout, stderr=stderr)
+
+    class FakeProcess:
+        def __init__(self) -> None:
+            self.stdout = io.BytesIO(stdout.encode("utf-8"))
+            self.stderr = io.BytesIO(stderr.encode("utf-8"))
+            self.returncode = 0
+
+        def wait(self, timeout: float | None = None) -> int:  # noqa: ARG002
+            return self.returncode
+
+        def terminate(self) -> None:
+            captured["terminated"] = True
+            self.returncode = -15
+
+        def kill(self) -> None:
+            captured["killed"] = True
+            self.returncode = -9
+
+    def fake_popen(argv: Any, **kwargs: Any) -> FakeProcess:  # noqa: ANN401
+        record_invocation(argv, kwargs)
+        return FakeProcess()
 
     monkeypatch.setattr(opencode.subprocess, "run", fake_run)
+    monkeypatch.setattr(opencode.subprocess, "Popen", fake_popen)
     return captured
 
 
@@ -154,6 +185,22 @@ def test_invoke_attaches_redacted_prompt_file_and_deletes_it_after_use(
     assert "[REDACTED_API_KEY]" in captured["prompt_content"]
     assert captured.get("input") is None
     assert not Path(captured["prompt_path"]).exists()
+
+
+def test_invoke_terminates_child_when_combined_output_exceeds_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = _capture(monkeypatch, stdout="x" * 11, stderr="")
+
+    provider = OpenCodeCLIProvider(
+        data_sharing_consent=True,
+        max_output_bytes=10,
+    )
+    with pytest.raises(ProviderContractError) as excinfo:
+        provider._invoke("small prompt", 5.0, max_tokens=100)
+
+    assert excinfo.value.reason.value == "output_too_large"
+    assert captured.get("terminated") is True
 
 
 def test_parse_accepts_open_code_newline_delimited_text_events() -> None:
