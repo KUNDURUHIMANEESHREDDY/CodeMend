@@ -118,6 +118,11 @@ class OpenCodeCLIProvider:
             max_cost_cents_per_run=cost_budget_cents,
         )
 
+    @property
+    def total_cost_cents(self) -> float:
+        """The cost charged to this provider instance so far, in cents."""
+        return self._ledger.total_cost_cents
+
     # -- health ------------------------------------------------------------
     def version(self) -> str | None:
         """Return the installed CLI version, or ``None`` when it is absent."""
