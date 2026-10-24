@@ -251,8 +251,8 @@ class OpenCodeCLIProvider:
         # CLI version text is untrusted terminal output. Strip ANSI control
         # sequences and remaining control characters before exposing it in
         # health diagnostics or logs.
-        line = re.sub(r"\\x1b(?:[@-Z\\\\-_]|\\[[0-?]*[ -/]*[@-~])", "", lines[0])
-        line = re.sub(r"[\\x00-\\x1f\\x7f-\\x9f]", "", line).strip()
+        line = re.sub(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])", "", lines[0])
+        line = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", line).strip()
         return line[:200] or None
 
     def health_check(self) -> ProviderHealth:
