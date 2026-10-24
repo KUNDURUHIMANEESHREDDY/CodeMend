@@ -92,11 +92,11 @@ def test_parse_accepts_open_code_newline_delimited_text_events() -> None:
     events = [
         {
             "type": "text",
-            "part": {"id": "msg-part", "type": "text", "text": "{\\"ok\\":"},
+            "part": {"id": "msg-part", "type": "text", "text": '{"ok":'},
         },
         {
             "type": "text",
-            "part": {"id": "msg-part", "type": "text", "text": "{\\"ok\\": true}"},
+            "part": {"id": "msg-part", "type": "text", "text": '{"ok": true}'},
         },
         {
             "type": "step_finish",
@@ -104,7 +104,7 @@ def test_parse_accepts_open_code_newline_delimited_text_events() -> None:
         },
     ]
 
-    assert provider._parse("\\n".join(json.dumps(event) for event in events)) == {"ok": True}
+    assert provider._parse("\n".join(json.dumps(event) for event in events)) == {"ok": True}
 
 
 class _LiveOpenCodePayload(BaseModel):
