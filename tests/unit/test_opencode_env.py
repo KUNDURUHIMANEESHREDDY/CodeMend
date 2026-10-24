@@ -62,6 +62,27 @@ def test_provider_exposes_public_cost_accounting(monkeypatch: pytest.MonkeyPatch
     assert captured["prompt_exists_during_call"] is True
 
 
+def test_provider_cost_accounting_accumulates_across_completions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _capture(monkeypatch, stdout='{"ok": true}')
+    provider = OpenCodeCLIProvider(
+        model="test-model",
+        data_sharing_consent=True,
+        price_table=PriceTable.from_flat_rate(0.01),
+    )
+    budget = BudgetConfig(max_tokens=64, timeout_seconds=5, max_cost_cents=100.0)
+
+    first = provider.generate_structured("first task", _LiveOpenCodePayload, budget=budget)
+    second = provider.generate_structured("second task", _LiveOpenCodePayload, budget=budget)
+
+    expected_total = first.usage.estimated_cost_cents + second.usage.estimated_cost_cents
+    assert first.usage.estimated_cost_cents > 0
+    assert second.usage.estimated_cost_cents > 0
+    assert provider.total_cost_cents == pytest.approx(expected_total)
+    assert provider.total_cost_cents > first.usage.estimated_cost_cents
+
+
 def test_invoke_scrubs_credentials_from_the_child_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
