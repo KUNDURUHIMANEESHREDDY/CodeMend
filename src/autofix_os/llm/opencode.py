@@ -143,7 +143,14 @@ class OpenCodeCLIProvider:
             return None
         if result.returncode != 0:
             return None
-        return (result.stdout or result.stderr or "").strip().splitlines()[0][:200] or None
+        # Prefer non-empty stdout, then fall back to stderr. A successful CLI
+        # may still emit only whitespace (or no output); health checks must
+        # report that as unavailable rather than raising IndexError.
+        output = (result.stdout or "").strip()
+        if not output:
+            output = (result.stderr or "").strip()
+        lines = output.splitlines()
+        return lines[0][:200] if lines else None
 
     def health_check(self) -> ProviderHealth:
         """Probe the installed CLI (``--version``) and report readiness.
