@@ -121,6 +121,15 @@ class ScanResult:
     finding_groups: int = 0
     #: SHA-256 of the effective, secrets-redacted policy this run executed under.
     policy_digest: str | None = None
+    #: Which runtime executed the scanner tools: ``container`` (the configured
+    #: isolation was honoured), ``host`` (the tools ran on the operator's
+    #: machine because the operator explicitly allowed it) or ``process`` (the
+    #: operator's own trusted-local runtime). A host-executed scan is a
+    #: different claim, so the report says which one it is.
+    scanner_runtime: str = "unknown"
+    #: Why the tools ran on the host, when they did. Empty when the configured
+    #: runtime was honoured.
+    scanner_runtime_reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Machine-readable scan document (spec section 2.4)."""
@@ -130,6 +139,10 @@ class ScanResult:
             "repository_id": self.repository_id,
             "matrix_id": self.matrix_id,
             "policy_digest": self.policy_digest,
+            # Which runtime executed the scanner tools: a host-executed scan is
+            # a different claim from an isolated one, so it is in the document.
+            "scanner_runtime": self.scanner_runtime,
+            "scanner_runtime_reason": self.scanner_runtime_reason,
             "base_commit_sha": self.base_commit_sha,
             "is_dirty": self.is_dirty,
             "languages": self.languages,
@@ -339,6 +352,39 @@ class ScanService:
         if not repo_status.is_git_repo and mode != "report":
             raise RepositoryError(f"Repair mode requires a Git repository, but {abs_path} is not a Git repo.")
 
+        # 0. Resolve the runtime the scanner tools must run under. It happens
+        # before anything is written: a scan that cannot be isolated must
+        # refuse, not leave a half-created run behind. The seam is
+        # context-local: it is installed for the scanner run and removed
+        # again, so a later scan in the same process is back on the host path
+        # instead of running against a broker that was gone.
+        tool_executor, tool_reason = scanner_executor_for(self.config)
+        scanner_runtime = "container"
+        scanner_runtime_reason: str | None = None
+        if tool_reason:
+            # The configured container runtime could not be honoured: the tools
+            # run on the host, and the report says so. A scan that cannot run
+            # isolated is not a scan that must be refused -- the REPAIR path is
+            # the one that executes repository code, and it refuses (see
+            # sandbox/preflight.py). What must never happen here is a
+            # host-executed scan that reads as an isolated one, so the runtime
+            # and the reason travel with the result and the gap list.
+            tool_executor = None
+            scanner_runtime = "host"
+            scanner_runtime_reason = tool_reason
+            logger.warning(
+                "Scanner tools are running on the host: the configured container "
+                "runtime could not be honoured (%s).",
+                tool_reason,
+            )
+        elif tool_executor is None:
+            # The operator chose the trusted-local runtime: the host path is
+            # what they asked for, so it is not a degradation.
+            scanner_runtime = "process"
+        # The seam is told explicitly what it may do: isolation in force, or an
+        # accepted host run.
+        seam_required = scanner_runtime == "container"
+
         # 1. Register or retrieve repository entity
         canonical_location = str(abs_path)
         repo = db.query(Repository).filter(Repository.canonical_location == canonical_location).first()
@@ -400,20 +446,14 @@ class ScanService:
         required_failed: list[str] = []
         gaps: list[str] = []
         errors: list[str] = []
+        # The runtime the tools ran under is NOT a coverage gap: every scanner
+        # ran, so the scan is complete and its result is not "incomplete" for
+        # something that is not a scanner. The runtime and the reason travel
+        # with the result (scanner_runtime, scanner_runtime_reason) and the
+        # summary names them, so a scan that ran on the host never reads as one
+        # that ran isolated.
         scanner_documents: list[dict[str, Any]] = []
         all_findings: list[Finding] = []
-
-        # The scanner tools follow the operator's runtime decision. The seam is
-        # context-local: it is installed for the scanner run and removed again,
-        # so a later scan in the same process is back on the host path instead
-        # of running against a broker that was gone.
-        tool_executor, tool_reason = scanner_executor_for(self.config)
-        if tool_reason:
-            logger.warning(
-                "Scanner tools are running on the host: the configured container "
-                "runtime could not be honoured (%s).",
-                tool_reason,
-            )
 
         # A scan must always reach a terminal state. The per-scanner budget
         # bounds one tool; this bounds the run as a whole, so a slow tool
@@ -488,7 +528,7 @@ class ScanService:
             db.commit()
 
             try:
-                with scanner_seam_scope(tool_executor):
+                with scanner_seam_scope(tool_executor, required=seam_required):
                     result = adapter.run(str(abs_path), timeout=timeout, languages=languages)
             except Exception as exc:  # noqa: BLE001 - an adapter bug must not abort the run
                 scanner_exec.status = "failed"
@@ -657,6 +697,10 @@ class ScanService:
         run.scanner_summary = json.dumps(
             {
                 "matrix_id": MATRIX_ID,
+                # Which runtime executed the tools: the stored record must not
+                # read as an isolated scan when it ran on the host.
+                "scanner_runtime": scanner_runtime,
+                "scanner_runtime_reason": scanner_runtime_reason,
                 "scanners": scanner_documents,
                 "scanners_run": scanners_run,
                 "scanners_failed": scanners_failed,
@@ -708,6 +752,8 @@ class ScanService:
             scanners_truncated=scanners_truncated,
             cap=int(self.config.scanners.max_output_bytes),
             clean=clean,
+            scanner_runtime=scanner_runtime,
+            scanner_runtime_reason=scanner_runtime_reason,
         )
 
         return ScanResult(
@@ -735,6 +781,8 @@ class ScanService:
             clean=clean,
             finding_groups=len(grouped),
             policy_digest=run.policy_digest,
+            scanner_runtime=scanner_runtime,
+            scanner_runtime_reason=scanner_runtime_reason,
         )
 
     # -- serialization -----------------------------------------------------
@@ -799,6 +847,8 @@ class ScanService:
         scanners_truncated: list[str] | None = None,
         cap: int = 0,
         clean: bool,
+        scanner_runtime: str = "unknown",
+        scanner_runtime_reason: str | None = None,
     ) -> str:
         parts = [
             f"Scan finished: {findings_count} finding(s) "
@@ -815,6 +865,13 @@ class ScanService:
                 f"Truncated scanner report(s) at the {cap} byte output cap: "
                 f"{', '.join(scanners_truncated)}. Those reports were cut, so their "
                 "findings may be incomplete; this is not a tool failure."
+            )
+        if scanner_runtime == "host":
+            parts.append(
+                "The scanner tools ran on the host"
+                + (f": {scanner_runtime_reason}" if scanner_runtime_reason else "")
+                + ". The configured container runtime could not be honoured, so "
+                "this scan was not isolated."
             )
         if clean:
             parts.append("No blocking condition was found by the scanners that ran.")

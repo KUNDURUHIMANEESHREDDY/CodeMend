@@ -75,8 +75,10 @@ package_install = "required"
 ```toml
 [sandbox]
 runtime = "docker"                    # docker | process
-required_for_code_execution = true    # unattended execution needs isolation
-network = "disabled"                  # disabled | enabled | allowlist
+network = "enabled"                   # the prefetch resolution container's egress
+derived_image = "..."                 # an image carrying the repository's dependencies
+prefetch_on_host = false              # resolve on the host instead of in a container
+prefetch_index_url = ""               # the index the resolution container may reach
 allow_host_home_mount = false
 allow_credential_mounts = false
 cpu_limit = 2

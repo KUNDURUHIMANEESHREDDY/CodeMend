@@ -16,7 +16,12 @@ import pytest
 from typer.testing import CliRunner
 
 from autofix_os.cli.main import app as APP
-from autofix_os.sandbox.prove import DEFAULT_IMAGE, IMAGE_CONTEXT
+from autofix_os.sandbox.prove import (
+    DEFAULT_IMAGE,
+    IMAGE_CONTEXT,
+    build_arg_for,
+    load_pinned_versions,
+)
 
 
 def _docker() -> str:
@@ -58,8 +63,11 @@ def test_the_cli_proof_runs_the_suite_inside_the_container(
     monkeypatch.setenv("AUTOFIX_CONFIG_DIR", str(config_dir))
 
     context = Path(__file__).resolve().parents[2] / IMAGE_CONTEXT
+    build_args: list[str] = []
+    for tool, version in load_pinned_versions().items():
+        build_args += ["--build-arg", f"{build_arg_for(tool)}={version}"]
     build = subprocess.run(
-        [_docker(), "build", "-t", DEFAULT_IMAGE, str(context)],
+        [_docker(), "build", "-t", DEFAULT_IMAGE, *build_args, str(context)],
         capture_output=True,
         text=True,
         check=False,

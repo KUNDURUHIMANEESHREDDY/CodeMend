@@ -10,6 +10,7 @@ run, compiler invocation and formatter call on the repair path goes through it.
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import shutil
 import subprocess
@@ -20,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from autofix_os.domain.errors import SandboxError
 from autofix_os.scanners.broker import ExecutionResult as ExecutionResult
 from autofix_os.security.path_safety import PathSafetyError
 from autofix_os.security.redaction import redact_text
@@ -27,6 +29,17 @@ from autofix_os.security.redaction import redact_text
 #: Mount path components that must never be exposed to a container: they hold
 #: credentials or grant control of the container runtime itself if mounted.
 FORBIDDEN_MOUNT_PARTS = frozenset({".ssh", ".aws", ".azure", ".kube", ".gnupg", ".docker"})
+
+#: How long the daemon probe may take. A cold Docker Desktop answers
+#: ``docker info`` in tens of seconds (39 on the machine this was measured on),
+#: and the scan path is fail-closed: a probe that gives up early turns a
+#: working runtime into an "unusable" one and refuses the scan with exit 9.
+PROBE_TIMEOUT_SECONDS = 60
+
+#: How long the image probe may take. The daemon is warm by then, and the
+#: same reasoning applies: an early give-up would refuse a scan the runtime
+#: could have served.
+IMAGE_PROBE_TIMEOUT_SECONDS = 30
 
 #: Mount basenames for runtime control sockets and Windows named pipes.
 FORBIDDEN_MOUNT_NAMES = frozenset({"docker.sock", "podman.sock", "docker_engine"})
@@ -47,6 +60,75 @@ FORBIDDEN_MOUNT_PATTERNS = (
 )
 
 
+@dataclass(frozen=True)
+class TmpfsArea:
+    """One writable tmpfs area of the container.
+
+    The size is per area, because the areas are not alike: the scratch spaces
+    stay small and refuse to execute code, while the area a prefetched
+    environment is created in must be big enough for a virtualenv and must let
+    the interpreter run - ``noexec`` would stop it from loading the C
+    extensions of the installed packages.
+    """
+
+    path: str
+    size_mb: int = 64
+    noexec: bool = True
+    nosuid: bool = True
+
+    def docker_option(self) -> str:
+        """The ``--tmpfs`` value for this area."""
+        options = ["rw", f"size={self.size_mb}m"]
+        if self.noexec:
+            options.append("noexec")
+        if self.nosuid:
+            options.append("nosuid")
+        return f"{self.path}:{','.join(options)}"
+
+
+#: The smallest writable area a prefetched virtualenv can be created in. An
+#: empty virtualenv with its own interpreter is already larger than that, so a
+#: smaller area is refused before the container starts rather than failing
+#: inside it.
+MINIMUM_VENV_SIZE_MB = 64
+
+#: Where a prefetched environment's virtualenv is created inside the container.
+DEFAULT_VENV_AREA_PATH = "/autofix-venv"
+
+
+def writable_area_problem(policy: ContainerPolicy) -> str | None:
+    """Why the writable areas cannot hold a prefetched environment, if they cannot.
+
+    ``None`` means they can. The message names the size in force and the
+    smallest one that works, so the operator can fix the configuration
+    instead of finding out inside the container.
+    """
+    area = policy.venv_area
+    if area is None:
+        return None
+    if area.size_mb < MINIMUM_VENV_SIZE_MB:
+        return (
+            f"the writable area for the prefetched environment ({area.path}) is "
+            f"{area.size_mb} MB, but a virtualenv needs at least "
+            f"{MINIMUM_VENV_SIZE_MB} MB: raise sandbox.prefetch_venv_mb"
+        )
+    return None
+
+
+def writable_area_summary(policy: ContainerPolicy) -> str:
+    """One line describing the writable areas in force."""
+    parts = [
+        f"{area.path}={area.size_mb}MB" + ("" if area.noexec else " (exec allowed)")
+        for area in policy.tmpfs
+    ]
+    area = policy.venv_area
+    if area is not None:
+        parts.append(
+            f"{area.path}={area.size_mb}MB" + ("" if area.noexec else " (exec allowed)")
+        )
+    return ", ".join(parts)
+
+
 @dataclass
 class ContainerPolicy:
     network_mode: str = "none"
@@ -55,7 +137,17 @@ class ContainerPolicy:
     cpu_limit: str = "1"
     pids_limit: int = 256
     read_only_root: bool = True
-    tmpfs: list[str] = field(default_factory=lambda: ["/tmp", "/var/tmp"])
+    #: The scratch areas. Each carries its own size.
+    tmpfs: list[TmpfsArea] = field(
+        default_factory=lambda: [TmpfsArea("/tmp"), TmpfsArea("/var/tmp")]
+    )
+    #: The writable area a prefetched environment is created in. It is the one
+    #: area without ``noexec``: the interpreter has to run there.
+    venv_area: TmpfsArea = field(
+        default_factory=lambda: TmpfsArea(
+            DEFAULT_VENV_AREA_PATH, size_mb=256, noexec=False
+        )
+    )
     cap_drop: list[str] = field(default_factory=lambda: ["ALL"])
     security_opt: list[str] = field(default_factory=lambda: ["no-new-privileges:true"])
     extra_args: list[str] = field(default_factory=list)
@@ -125,13 +217,84 @@ class ContainerSandboxBroker:
         img = image or self.image
         bin_path = shutil.which(self.docker_bin) or self.docker_bin
         returncode, _ = self.run_captured(
-            [bin_path, "image", "inspect", img], timeout=15
+            [bin_path, "image", "inspect", img], timeout=IMAGE_PROBE_TIMEOUT_SECONDS
         )
         return returncode == 0
 
+    def image_digest(self, image: str | None = None) -> str | None:
+        """The immutable digest of a local image, or None when it is absent.
+
+        The digest is the anchor: a tag can be moved, a digest cannot. The
+        registry digest is preferred, because that is the one an
+        ``image@sha256:...`` reference resolves to; the image id is the
+        fallback for an image that was built locally.
+        """
+        img = image or self.image
+        bin_path = shutil.which(self.docker_bin) or self.docker_bin
+        returncode, output = self.run_captured(
+            [
+                bin_path,
+                "image",
+                "inspect",
+                "--format",
+                "{{json .RepoDigests}}|{{.Id}}",
+                img,
+            ],
+            timeout=IMAGE_PROBE_TIMEOUT_SECONDS,
+        )
+        if returncode != 0:
+            return None
+        raw, _, image_id = output.strip().partition("|")
+        try:
+            digests = json.loads(raw.strip() or "[]")
+        except json.JSONDecodeError:
+            digests = []
+        if isinstance(digests, list) and digests:
+            first = str(digests[0])
+            if "@" in first:
+                return first.split("@", 1)[1]
+        return image_id.strip() or None
+
+    def image_labels(self, image: str | None = None) -> dict[str, str]:
+        """The labels an image carries.
+
+        A derived image records what it installed under a label, so the image
+        can be checked against what it was built from. An image that is absent
+        or carries no labels gives an empty mapping, never a guess.
+        """
+        img = image or self.image
+        bin_path = shutil.which(self.docker_bin) or self.docker_bin
+        returncode, output = self.run_captured(
+            [
+                bin_path,
+                "image",
+                "inspect",
+                "--format",
+                "{{json .Config.Labels}}",
+                img,
+            ],
+            timeout=IMAGE_PROBE_TIMEOUT_SECONDS,
+        )
+        if returncode != 0:
+            return {}
+        try:
+            data = json.loads(output.strip() or "{}")
+        except json.JSONDecodeError:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {str(key): str(value) for key, value in data.items()}
+
     def is_available(self) -> bool:
         bin_path = shutil.which(self.docker_bin) or self.docker_bin
-        returncode, _ = self.run_captured([bin_path, "info"], timeout=10)
+        returncode, _ = self.run_captured(
+            [bin_path, "info"],
+            # A cold Docker Desktop answers `docker info` in tens of seconds (39
+            # on the machine this was built on). The scan path is fail-closed,
+            # so a probe that gives up too early turns a working runtime into
+            # an "unusable" one and refuses the scan.
+            timeout=PROBE_TIMEOUT_SECONDS,
+        )
         return returncode == 0
 
     def runtime_ready(self) -> tuple[bool, str]:
@@ -159,8 +322,13 @@ class ContainerSandboxBroker:
         image: str | None = None,
         timeout: int = 1800,
         tail_chars: int = 4000,
+        build_args: Sequence[str] | None = None,
     ) -> tuple[int, str]:
         """Build *image* from the Dockerfile in *context* with the docker CLI.
+
+        ``build_args`` are passed to the build as ``--build-arg`` pairs, so
+        the tool versions the manifest names reach the image instead of
+        whatever is latest.
 
         Returns ``(returncode, output)``. The build's *real* outcome is
         reported: a build that exits 0 but leaves no image behind is a
@@ -171,7 +339,10 @@ class ContainerSandboxBroker:
         """
         img = image or self.image
         bin_path = shutil.which(self.docker_bin) or self.docker_bin
-        cmd = [bin_path, "build", "-t", img, str(context)]
+        cmd = [bin_path, "build", "-t", img]
+        for arg in build_args or []:
+            cmd += ["--build-arg", str(arg)]
+        cmd.append(str(context))
         returncode, output = self.run_captured(
             cmd, timeout=timeout, tail_chars=tail_chars
         )
@@ -326,6 +497,11 @@ class ContainerSandboxBroker:
     ) -> list[str]:
         pol = policy or self.policy
         img = image or self.image
+        # A writable area that cannot hold the environment is a named
+        # precondition failure, not a surprise inside the container.
+        problem = writable_area_problem(pol)
+        if problem is not None:
+            raise SandboxError(problem)
         docker = shutil.which(self.docker_bin) or self.docker_bin
         args: list[str] = [docker, "run", "--rm", "--init"]
 
@@ -351,9 +527,14 @@ class ContainerSandboxBroker:
         if pol.read_only_root:
             args += ["--read-only"]
 
-        # tmpfs scratch space
-        for t in pol.tmpfs:
-            args += ["--tmpfs", f"{t}:rw,noexec,nosuid,size=64m"]
+        # Writable areas: the scratch spaces, and - when the operator prefetches
+        # an environment - the area its virtualenv is created in. The scratch
+        # spaces refuse to execute code; the venv area does not, because the
+        # interpreter has to run there.
+        for area in pol.tmpfs:
+            args += ["--tmpfs", area.docker_option()]
+        if pol.venv_area is not None:
+            args += ["--tmpfs", pol.venv_area.docker_option()]
 
         # repository mount check and mount
         self._validate_mount(str(cwd))

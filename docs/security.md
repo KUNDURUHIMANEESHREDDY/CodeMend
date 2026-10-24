@@ -169,6 +169,54 @@ Repair-side commands (the patch-generation ruff calls, `py_compile`, tests)
 run through the executor seam described below, not through this broker
 directly.
 
+### The container boundary, attacked
+
+The container path was exercised (a real repository suite ran inside the
+image) and it is also **attacked**.
+`tests/integration/test_sandbox_escape_attempts.py` runs nine real escape
+attempts against the real container, through the production broker, and every
+one of them was refused:
+
+| Vector | Test | Refused by |
+|---|---|---|
+| Read a host file outside the mounted repository | `test_the_host_filesystem_is_not_readable_outside_the_mount` | only the repository is mounted |
+| Reach the container runtime's control socket | `test_the_docker_socket_is_not_reachable` | the socket is never mounted |
+| Act as root | `test_the_container_does_not_run_as_root` | `--user 1000:1000` |
+| Write into the image's own filesystem | `test_the_image_filesystem_is_not_writable_outside_the_scratch_areas` | `--read-only`, plus tmpfs scratch areas |
+| Reach the network | `test_the_container_has_no_network` | `--network none` |
+| Read the operator's environment | `test_the_operator_environment_is_not_visible` | a positive allow-list of environment variables |
+| Write from the container onto the host | `test_repository_content_cannot_escape_to_the_host` | the scratch areas are tmpfs and the root is read-only |
+| Use more memory than the policy allows | `test_the_resource_limits_are_in_force` | the cgroup limit; a clear overrun is killed |
+| Leave a container running | `test_no_container_is_left_behind` | `--rm` |
+| Follow a symlink in the repository out to the host | `test_a_symlink_in_the_repository_cannot_reach_the_host` | the link resolves inside the container's namespace |
+| Read the host through `/proc` | `test_proc_does_not_expose_the_host_and_is_not_a_way_out` | the container's own pid namespace; `/proc/<pid>/root` is its own root |
+| Create a device node | `test_the_container_cannot_create_a_device_node` | dropped capabilities |
+| Write through the read-write mount | `test_a_write_into_the_workspace_lands_in_the_repository_and_nowhere_else` | the write lands in the repository and nowhere else |
+| Fill or execute from a scratch area | `test_the_scratch_areas_are_bounded_and_refuse_to_execute` | the tmpfs is bounded and `noexec` |
+| Run forever | `test_a_container_that_runs_forever_is_killed_by_the_timeout` | the run timeout ends it |
+| Take more CPU than the policy allows | `test_the_cpu_limit_bounds_the_workload` | the cgroup quota carries the policy's limit |
+| Read the operator's environment | `test_the_operator_environment_is_not_visible_beyond_the_allowlist` | a positive allow-list; the OS-injected names too |
+
+Every attack also has to *reach* the container before its refusal is checked, so a
+container that failed to start cannot make an assertion pass vacuously. The suite
+skips with an explicit reason when no daemon answers or the image is not built:
+a boundary that was never attacked is not a boundary that held.
+
+The vectors the suite does **not** name, and therefore does not claim to have
+refused: a malicious image (the suite runs the project's own image), a
+kernel-level escape, a compromised Docker daemon, and the scanner tools' own
+path when the sandbox seam is unavailable - that fallback runs them on the host
+and the scan says so. They are named here so the boundary is not oversold.
+
+The honest remainder: this is a regression guard over the vectors it names, not a
+proof of safety. It shows that these vectors were refused on the day they ran; it
+cannot show that no other vector exists. One measured caveat: on this host the
+memory limit bit only on a clear overrun (a 1.4x overrun was not killed), so the
+limit is configured and visible in the container's cgroup but only approximately
+enforced by Docker Desktop for Windows. The CPU quota, by contrast, reaches the
+container and is enforced (18.2s of CPU work against a 1-CPU quota, 12.6s
+against 2).
+
 ### Where subprocess safety stops
 
 - Scanning and the repair rescan route the operator's scanner binaries
@@ -273,10 +321,14 @@ failures, HTTP errors, timeouts and invalid JSON are typed errors. The provider
 is built lazily on first diagnosis, so a broken `[llm]` section does not block
 scan-only runs.
 
-**Validated with a mocked HTTP transport only.** No live vendor account was
-used, so real-world latency, rate limits, billing and provider-side retention
-are unproven. Prompt-injection resistance is structural but has no adversarial
-test corpus. The structure is explicit: `llm.build_agent_prompt` places the
+**Exercised over real HTTP against a loopback OpenAI-compatible server.** The
+transport, the redacted context and the schema instruction in the request, the
+parsed and schema-validated response, the typed errors, the consent gate
+sending no request at all, and the absence of a key in the audit metadata are
+all covered (`tests/integration/test_llm_provider_live_loopback.py`). No live
+vendor account was used, so real-world latency, rate limits, billing and
+provider-side retention are unproven. Prompt-injection resistance is structural
+but has no adversarial test corpus. The structure is explicit: `llm.build_agent_prompt` places the
 trusted policy preamble, then a nonce-delimited `UNTRUSTED DATA` block holding
 repository/scanner/model text, then the trusted task instructions; a forged
 closing marker inside repository text cannot close the block, and marker-shaped
@@ -290,19 +342,25 @@ text is neutralised. The diagnosis and planning engines both use it.
   before applying a patch.
 - Audit events record scan start/completion, repair state changes, patch
   application and GitHub publication. Each row is hash-chained per repository
-  (`prev_hash` -> previous `entry_hash`; SHA-256 over a canonical
-  serialization); `verify_chain` reports the first edited or deleted link and
-  `autofix doctor` runs it. The chain is tamper-evident, not signed, and events
-  written before it existed are reported as unverifiable.
+  (`prev_hash` -> previous `entry_hash`) and signed with **HMAC-SHA256** under
+  the chain key over a canonical serialization; `verify_chain` reports the first
+  edited or deleted link and `autofix doctor` runs it. The key lives outside
+  the database - `<config dir>/audit-chain.key`, or `AUTOFIX_AUDIT_KEY` for
+  managed deployments - and never appears in a row, a report or the doctor
+  output (`audit/chain_key.py`). Rotation is prepend-and-keep: the first line
+  is the active key, and every key in the file is accepted for verification. A
+  missing key is reported as *unverifiable* with a named reason, never as a
+  pass.
 - Each event also writes an **anchor** - the event count and the head hash -
-  in the same transaction (`audit/audit.py:49`, `:143`, `:246`), so deleting
-  the newest events or wiping the table is reported as not-ok by
-  `autofix doctor` (`audit/audit.py:312`; `cli/doctor.py:323`;
+  in the same transaction, and the anchor is keyed as well, so deleting the
+  newest events or wiping the table is reported as not-ok by `autofix doctor`
+  (`audit/audit.py`;
   `tests/unit/test_audit_anchor.py::test_a_deleted_tail_is_detected`,
   `::test_a_wiped_table_is_detected`,
-  `::test_the_doctor_reports_a_wiped_chain`). The anchor lives in the same
-  database, so a writer who can rewrite the database can recompute it as
-  well: this catches loss, it does not prove authorship.
+  `::test_the_doctor_reports_a_wiped_chain`). A database writer who does not
+  hold the key can forge neither the chain nor the anchor. The limit is honest:
+  a writer on the same OS account that can read the key file can still forge
+  both - the key is a secret, not a signature.
 - `db check` verifies SQLite integrity, foreign keys, WAL mode and artifact
   checksums; `backup restore` verifies manifest checksums before touching live
   state and rolls back a failed swap.
@@ -322,29 +380,48 @@ derived from model output. See [`operations.md`](operations.md#exit-codes).
    can be honoured. A scan that cannot use it falls back to the host and says
    so; the repair path refuses instead (`sandbox/preflight.py:64`). Under the
    trusted-local `process` runtime the scanner tools always run on the host.
-2. Container-backed repair/verification execution is wired and unit-tested with
-   an injected broker, but no live Docker daemon was exercised here, so the
-   isolation guarantee is unproven end to end. It is provable on demand:
+2. Container-backed repair/verification execution was proven on the machine
+   this was built on: the image was built and a real repository suite ran
+   inside it (`tests/integration/test_sandbox_container_real.py`,
+   `tests/integration/test_sandbox_prove_real.py`). It is provable on demand:
    `autofix sandbox build` builds the image and `autofix sandbox prove` runs a
    repository's own test suite inside the container through the same preflight
    and the same executor the repair uses (`sandbox/prove.py`). On a host
    without a daemon the proof exits `9` and the integration test that runs it
-   is skipped with that reason - the container path stays unproven there until
-   the proof is run.
+   is skipped with that reason. The boundary is also attacked: nine real escape
+   attempts against the real container were refused
+   (`tests/integration/test_sandbox_escape_attempts.py`, see "The container
+   boundary, attacked" above). What that does not cover: a container boundary
+   is not a proof of safety - the suite is a regression guard over the vectors it
+   names, and the memory limit was observed to bite only on a clear overrun on
+   this host.
+9. The **resolution container's network is unrestricted**: Docker's bridge
+   network has no per-host restriction, and that was measured on this host (it
+   reached pypi.org, example.com and a raw IP). What bounds it is the command
+   AutoFix OS builds, not the network: it carries no credentials, sees no host
+   filesystem, has a read-only root, runs non-root with dropped capabilities
+   and is disposable. An operator who needs the egress restricted to one host
+   must enforce it outside the container - a private index they control, or a
+   firewall on the host that runs the resolution.
 3. Redaction is pattern-based and best-effort; artifacts and the DB are
    unencrypted.
-4. The real LLM provider was validated only against a mocked transport; live
-   vendor behavior and prompt-injection resistance are unproven. Prompt text is
-   structurally fenced but there is no adversarial corpus.
-5. GitHub publication is real but was validated against a local bare remote and
-   a fake `gh`, not live GitHub
-   (`tests/unit/test_github_publish_hardening.py`).
+4. The real LLM provider is exercised over real HTTP against a loopback
+   OpenAI-compatible server
+   (`tests/integration/test_llm_provider_live_loopback.py`); live vendor
+   behaviour (latency, rate limits, billing, retention) and prompt-injection
+   resistance are unproven. Prompt text is structurally fenced but there is no
+   adversarial corpus.
+5. GitHub publication performs a real non-force push, proven over a real
+   transport against a local bare remote: the branch lands with the expected
+   commit, the push is not forced, the default branch is refused and a moved
+   base is refused as stale
+   (`tests/integration/test_github_publish_local_push.py`). Only the `gh` CLI
+   boundary is stubbed, so the GitHub API and the PR step are unproven.
 6. POSIX process-group termination is implemented but untested on this host.
 7. No central executable allowlist for scanner binaries.
-8. The container can only judge a repository whose test dependencies are
-   already in the image. The image denies the network by default and its root
-   filesystem is read-only, so a project with its own dependencies cannot be
-   judged by it: the suite fails to collect, and `autofix sandbox prove`
-   reports that the suite could not be collected rather than that it failed
-   (`sandbox/prove.py`). Such a project needs an image that carries its
-   dependencies, or an explicit prefetch step.
+8. A derived image carries the repository's own dependencies, and the
+   prefetch that fills the wheelhouse resolves them in a disposable container
+   (the host never fetches a dependency). What remains is the boundary
+   itself: `autofix sandbox prove` proves that a suite ran in the container,
+   not that the container is unbreakable. The escape suite is a regression
+   guard over the vectors it names, not a proof of safety.

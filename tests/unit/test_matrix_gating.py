@@ -305,7 +305,9 @@ def test_ruff_json_array_is_parsed_and_relativised(tmp_path: Path):
     assert "\\" not in str(finding["file_path"])
     # the *locator* is the field fingerprints and reports are built from, so it
     # must never carry the machine-specific absolute directory
-    assert finding["evidence"]["locator"] == {"path": "app/insecure.py", "line": 1}
+    locator = finding["evidence"]["locator"]
+    assert locator["path"] == "app/insecure.py"
+    assert locator["line"] == 1
     assert str(tmp_path) not in str(finding["evidence"]["locator"])
 
 

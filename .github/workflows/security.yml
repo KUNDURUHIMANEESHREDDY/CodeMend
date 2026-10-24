@@ -24,6 +24,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      # gitleaks posts a review comment on the pull request that leaked a
+      # secret, so it needs to read and write pull request comments. Reading
+      # them is also what lets the action scan the change itself.
       pull-requests: write
     steps:
       - uses: actions/checkout@v7

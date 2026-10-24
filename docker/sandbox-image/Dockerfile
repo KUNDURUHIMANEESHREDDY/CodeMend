@@ -12,19 +12,36 @@
 # The image name is the default of `sandbox.docker_image`. The preflight is
 # fail-closed on a missing image, so repair refuses until it is built.
 
-FROM python:3.11-slim
+# The base image is pinned by scanner-versions.toml and travels in as a build
+# argument; it fixes the interpreter the prefetched wheels must match.
+ARG BASE_IMAGE=python:3.11-slim
+FROM ${BASE_IMAGE}
 
 # The scanner tools of the validated matrix, plus pytest: the suite that
 # judges a repair patch runs inside this image. The operator may still point
 # a tool elsewhere with `scanners.tool_paths`; a tool that is neither in this
 # image nor on the host is reported as unavailable.
+#
+# The versions are NOT written here: they come from scanner-versions.toml at
+# the repository root, and `autofix sandbox build` passes them as build
+# arguments (and then verifies the built image against the manifest). A
+# manual `docker build` therefore needs --build-arg <TOOL>_VERSION=<version>
+# for every tool; without them the build fails instead of installing
+# whatever the package index happens to serve.
+ARG RUFF_VERSION
+ARG MYPY_VERSION
+ARG BANDIT_VERSION
+ARG DETECT_SECRETS_VERSION
+ARG PIP_AUDIT_VERSION
+ARG PYTEST_VERSION
+
 RUN pip install --no-cache-dir \
-        ruff \
-        mypy \
-        bandit \
-        detect-secrets \
-        pip-audit \
-        pytest
+        "ruff==${RUFF_VERSION}" \
+        "mypy==${MYPY_VERSION}" \
+        "bandit==${BANDIT_VERSION}" \
+        "detect-secrets==${DETECT_SECRETS_VERSION}" \
+        "pip-audit==${PIP_AUDIT_VERSION}" \
+        "pytest==${PYTEST_VERSION}"
 
 # The container runs as a non-root user (the broker passes `--user 1000:1000`).
 # `python:3.11-slim` ships no shadow-utils, so the package that provides

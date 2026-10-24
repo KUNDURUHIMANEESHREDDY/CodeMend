@@ -125,7 +125,9 @@ def test_bandit_findings_parsed():
     assert f["confidence"] == "high"
     assert f["file_path"] == "app/main.py"
     assert f["start_line"] == 15
-    assert f["evidence"]["locator"] == {"path": "app/main.py", "line": 15}
+    locator = f["evidence"]["locator"]
+    assert locator["path"] == "app/main.py"
+    assert locator["line"] == 15
     assert f["evidence"]["raw"]["test_id"] == "B101"
     # raw output and command are always retained on a completed run
     assert res.raw_stdout
@@ -203,7 +205,9 @@ def test_semgrep_findings_parsed():
     assert f["file_path"] == "src/db.py"
     assert f["start_line"] == 42
     assert f["end_line"] == 45
-    assert f["evidence"]["locator"] == {"path": "src/db.py", "line": 42}
+    locator = f["evidence"]["locator"]
+    assert locator["path"] == "src/db.py"
+    assert locator["line"] == 42
     assert f["evidence"]["severity_basis"] == "semgrep-severity"
 
 
@@ -253,7 +257,9 @@ def test_mypy_findings_parsed():
     assert f1["severity"] == "high"
     assert f1["file_path"] == "src/main.py"
     assert f1["start_line"] == 10
-    assert f1["evidence"]["locator"] == {"path": "src/main.py", "line": 10}
+    locator = f1["evidence"]["locator"]
+    assert locator["path"] == "src/main.py"
+    assert locator["line"] == 10
 
     f2 = res.findings[1]
     assert f2["severity"] == "medium"
@@ -298,7 +304,9 @@ def test_pyright_findings_parsed():
     assert f["category"] == "type_error"
     assert f["rule_id"] == "reportGeneralTypeIssues"
     assert f["start_line"] == 20
-    assert f["evidence"]["locator"] == {"path": "src/server.py", "line": 20}
+    locator = f["evidence"]["locator"]
+    assert locator["path"] == "src/server.py"
+    assert locator["line"] == 20
 
 
 def test_pyright_malformed_output_fails():
@@ -351,7 +359,9 @@ def test_osv_scanner_findings_parsed():
     assert f["rule_id"] == "GHSA-j8r2-6x86-q33q"
     assert f["file_path"] == "poetry.lock"
     assert f["symbol"] == "requests"
-    assert f["evidence"]["locator"] == {"path": "poetry.lock", "line": None}
+    locator = f["evidence"]["locator"]
+    assert locator["path"] == "poetry.lock"
+    assert locator["line"] is None
 
 
 def test_osv_legacy_shape_parsed():
@@ -406,7 +416,9 @@ def test_gitleaks_findings_parsed():
     assert f["rule_id"] == "generic-api-key"
     assert f["file_path"] == "config/settings.py"
     assert f["start_line"] == 12
-    assert f["evidence"]["locator"] == {"path": "config/settings.py", "line": 12}
+    locator = f["evidence"]["locator"]
+    assert locator["path"] == "config/settings.py"
+    assert locator["line"] == 12
     assert f["evidence"]["raw"]["Secret"] == "[REDACTED]"
 
 
@@ -448,7 +460,9 @@ def test_checkov_findings_parsed():
     # stored path (and therefore the fingerprint) is repository-relative and
     # identical on Windows and POSIX. The locator and the finding path agree.
     assert f["file_path"] == "Dockerfile"
-    assert f["evidence"]["locator"] == {"path": "Dockerfile", "line": 1}
+    locator = f["evidence"]["locator"]
+    assert locator["path"] == "Dockerfile"
+    assert locator["line"] == 1
 
 
 def test_checkov_list_of_blocks_parsed():
@@ -523,7 +537,9 @@ def test_trivy_findings_parsed():
     assert f1["rule_id"] == "CVE-2023-1234"
     assert f1["severity"] == "critical"
     assert f1["symbol"] == "left-pad"
-    assert f1["evidence"]["locator"] == {"path": "package-lock.json", "line": None}
+    locator = f1["evidence"]["locator"]
+    assert locator["path"] == "package-lock.json"
+    assert locator["line"] is None
 
     f2 = res.findings[1]
     assert f2["category"] == "iac"

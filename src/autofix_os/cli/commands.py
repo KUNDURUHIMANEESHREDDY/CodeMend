@@ -27,9 +27,12 @@ from autofix_os.domain.errors import AutoFixError, PolicyViolationError
 from autofix_os.domain.exit_codes import ExitCode
 from autofix_os.persistence.database import get_session
 from autofix_os.policy.policy import eligible_for_autorepair
+from autofix_os.sandbox.prefetch import PrefetchError, prefetch_dependencies
 from autofix_os.sandbox.prove import (
     SUITE_COULD_NOT_RUN,
+    build_derived_image,
     build_sandbox_image,
+    manifest_image,
     prove_sandbox,
 )
 from autofix_os.telemetry.logging import sanitize_terminal_string
@@ -923,4 +926,135 @@ def register_application_commands(
                     if proof.verdict == SUITE_COULD_NOT_RUN
                     else ExitCode.REPAIR_UNVERIFIED_OR_REJECTED
                 )
+            )
+
+    @sandbox_app.command(name="build-image")
+    def sandbox_build_image_cmd(
+        repo: Path = typer.Argument(
+            ...,
+            help="The repository whose dependencies the image carries.",
+        ),
+        image: str = typer.Option(
+            None,
+            "--image",
+            help="Image name to build (default: one derived from the repository).",
+        ),
+    ) -> None:
+        """Build the derived sandbox image that carries the repository's dependencies.
+
+        The image is built FROM the configured base sandbox image and installs
+        the prefetched wheelhouse with --no-index --find-links --require-hashes,
+        so the build needs no network. The image carries the scanner tools AND
+        this repository's dependencies, so the judging run needs no virtualenv,
+        no bind mount and no writable environment area. Exit code 9 when the
+        runtime or the build fails.
+        """
+        ctx = get_ctx()
+        config, paths, _spec_mode, _internal_mode = resolve_config(get_ctx(), None)
+        target = Path(repo)
+        wheelhouse = paths.artifacts_dir / config.sandbox.prefetch_wheelhouse
+        base = config.sandbox.docker_image
+        try:
+            plan = build_derived_image(target, wheelhouse, base_image=base, image=image)
+        except AutoFixError as exc:
+            _sandbox_failure(ctx, exc)
+            return
+
+        if ctx.json_mode:
+            render_json({"status": "ok", **plan.to_dict()}, ctx.console)
+        else:
+            ctx.console.print(f"[bold green]Built derived image:[/bold green] {plan.image}")
+            ctx.console.print(f"Base image: {plan.base_image}")
+            ctx.console.print(
+                f"Wheelhouse: {plan.wheelhouse} (lock sha256 {plan.lock_sha256})"
+            )
+            ctx.console.print(
+                f'Set sandbox.derived_image = "{plan.image}" to judge in it.'
+            )
+
+    @sandbox_app.command(name="prefetch")
+    def sandbox_prefetch_cmd(
+        repo: Path = typer.Option(
+            None,
+            "--repo",
+            help="Repository whose dependencies are resolved "
+            "(default: the current directory).",
+        ),
+        wheelhouse: Path = typer.Option(
+            None,
+            "--wheelhouse",
+            help="Directory the resolved wheels are written to "
+            "(default: the configured wheelhouse).",
+        ),
+    ) -> None:
+        """Resolve a repository's dependencies into a wheelhouse.
+
+        The judging container denies network egress, so a repository whose test
+        dependencies are not in the image cannot be judged there. This command
+        resolves them in a DISPOSABLE CONTAINER -- the host only orchestrates
+        and never fetches a dependency -- into a wheelhouse the container
+        installs from with --no-index --require-hashes. Nothing is downloaded
+        unless this command asks for it.
+        """
+        ctx = get_ctx()
+        config, paths, _spec_mode, _internal_mode = resolve_config(get_ctx(), None)
+        target = Path(repo) if repo is not None else Path.cwd()
+        destination = (
+            Path(wheelhouse)
+            if wheelhouse is not None
+            else paths.artifacts_dir / config.sandbox.prefetch_wheelhouse
+        )
+        try:
+            # The manifest is the single source of truth for the image's
+            # interpreter, and the wheels must match it. A configured target
+            # that differs would resolve wheels the image cannot install, so it
+            # is refused here rather than failing later inside the container.
+            image = manifest_image()
+        except Exception:  # noqa: BLE001 - the manifest is optional here
+            image = {}
+        manifest_python = str(image.get("python") or "").strip()
+        if manifest_python and manifest_python != config.sandbox.prefetch_python_version:
+            _sandbox_failure(
+                ctx,
+                PrefetchError(
+                    "the configured prefetch target does not match the image: "
+                    f"scanner-versions.toml pins the image to Python "
+                    f"{manifest_python}, but the prefetch is configured for "
+                    f"{config.sandbox.prefetch_python_version}. Rebuild the "
+                    "image or point the prefetch at the interpreter it runs."
+                ),
+            )
+            return
+        try:
+            result = prefetch_dependencies(
+                target,
+                destination,
+                platform=config.sandbox.prefetch_platform,
+                python_version=config.sandbox.prefetch_python_version,
+                implementation=config.sandbox.prefetch_implementation,
+                abi=config.sandbox.prefetch_abi,
+                image=config.sandbox.docker_image,
+                network=config.sandbox.network,
+                index_url=config.sandbox.prefetch_index_url,
+                allow_host=config.sandbox.prefetch_on_host,
+            )
+        except PrefetchError as exc:
+            _sandbox_failure(ctx, exc)
+            return
+
+        if ctx.json_mode:
+            render_json({"status": "ok", **result.to_dict()}, ctx.console)
+        elif result.status == "nothing-to-prefetch":
+            ctx.console.print(
+                f"[bold yellow]Nothing to prefetch:[/bold yellow] {result.detail}"
+            )
+        else:
+            where = (
+                "in a disposable container"
+                if result.resolved_on == "container"
+                else "on the HOST - the operator's explicit opt-in"
+            )
+            ctx.console.print(
+                f"[bold green]Prefetched[/bold green] {len(result.files)} file(s) "
+                f"from {result.source} into {result.wheelhouse} (resolved {where})"
             )

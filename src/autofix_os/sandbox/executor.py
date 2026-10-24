@@ -23,6 +23,7 @@ unavailable, never as a clean result.
 from __future__ import annotations
 
 import inspect
+import shutil
 import sys
 import time
 from collections.abc import Sequence
@@ -30,7 +31,14 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from autofix_os.config.schema import AutoFixConfig
-from autofix_os.sandbox.container_broker import ContainerPolicy, ContainerSandboxBroker
+from autofix_os.sandbox.container_broker import (
+    DEFAULT_VENV_AREA_PATH,
+    ContainerPolicy,
+    ContainerSandboxBroker,
+    TmpfsArea,
+    writable_area_problem,
+)
+from autofix_os.sandbox.prefetch import PrefetchedEnvironment, PrefetchError
 from autofix_os.sandbox.preflight import ContainerProbe, probe_container_sandbox
 from autofix_os.scanners.broker import ExecutionResult, run_command
 
@@ -51,6 +59,14 @@ def _accepts_max_output_bytes(target: Any) -> bool:
     return "max_output_bytes" in parameters
 
 
+def _first_line(text: str | None, limit: int = 400) -> str:
+    """The first meaningful line of a command's output."""
+    for line in (text or "").splitlines():
+        if line.strip():
+            return line.strip()[:limit]
+    return ""
+
+
 class SandboxExecutor(Protocol):
     """Runs one command under a declared isolation guarantee."""
 
@@ -68,6 +84,23 @@ class SandboxExecutor(Protocol):
 
     def python_command(self, *args: str) -> list[str]:
         """Interpreter prefix for this runtime (host path vs container ``python``)."""
+        ...
+
+    def use_prefetched_environment(
+        self, environment: PrefetchedEnvironment | None
+    ) -> None:
+        """Point the executor at a prefetched environment (or clear it)."""
+        ...
+
+    def prepare_prefetched_environment(
+        self, environment: PrefetchedEnvironment, cwd: Path
+    ) -> None:
+        """Build the prefetched environment this runtime judges in.
+
+        A runtime that cannot build one must refuse: a silent fall back to the
+        image's own packages would grade the patch against a different
+        environment than the operator asked for.
+        """
         ...
 
 
@@ -99,14 +132,46 @@ class ProcessExecutor:
     def python_command(self, *args: str) -> list[str]:
         return [sys.executable, *args]
 
+    def use_prefetched_environment(
+        self, environment: PrefetchedEnvironment | None
+    ) -> None:
+        """The host already has the dependencies: there is nothing to mount.
+
+        The prefetch is a container concern. On the host the suite runs under
+        the operator's own environment, and the report says exactly that.
+        """
+        return None
+
+    def prepare_prefetched_environment(
+        self, environment: PrefetchedEnvironment, cwd: Path
+    ) -> None:
+        """The host runtime refuses: it cannot build a prefetched environment.
+
+        The trusted-local runtime runs the suite under the operator's own
+        interpreter. Pretending that is the prefetched environment would blur
+        exactly the claim the report has to keep clear, so it refuses with a
+        named reason instead.
+        """
+        raise PrefetchError(
+            "the host runtime (runtime=process) cannot build a prefetched "
+            "environment: the suite runs under the operator's own interpreter. "
+            "Use the container runtime, or turn sandbox.prefetch_dependencies off."
+        )
+
 
 class ContainerExecutor:
     """Container execution through the disposable container broker."""
 
     runtime = "docker"
 
-    def __init__(self, broker: ContainerSandboxBroker) -> None:
+    def __init__(
+        self,
+        broker: ContainerSandboxBroker,
+        prefetch: PrefetchedEnvironment | None = None,
+    ) -> None:
         self._broker = broker
+        self._prefetch = prefetch
+        self._prefetch_ready = False
 
     def run(
         self,
@@ -117,24 +182,91 @@ class ContainerExecutor:
         writable: bool = False,
         max_output_bytes: int | None = None,
     ) -> ExecutionResult:
+        mounts = self._prefetch.mounts() if self._prefetch is not None else []
         if max_output_bytes is None:
             return self._broker.run_command(
                 list(command),
                 cwd=Path(cwd),
                 timeout=timeout,
                 writable=writable,
+                mounts=mounts,
             )
         return self._broker.run_command(
             list(command),
             cwd=Path(cwd),
             timeout=timeout,
             writable=writable,
+            mounts=mounts,
             max_output_bytes=max_output_bytes,
         )
+
+    @property
+    def prefetch(self) -> PrefetchedEnvironment | None:
+        """The prefetched environment this executor judges in, if any."""
+        return self._prefetch
+
+    def use_prefetched_environment(
+        self, environment: PrefetchedEnvironment | None
+    ) -> None:
+        """Point the executor at a prefetched environment (or clear it)."""
+        self._prefetch = environment
+        self._prefetch_ready = False
+
+    def prepare_prefetched_environment(
+        self, environment: PrefetchedEnvironment, cwd: Path
+    ) -> None:
+        """Create the virtualenv in the container and install the wheelhouse.
+
+        The environment is created inside the container, on a writable mount,
+        and installed from the wheelhouse with no network at all. A failure
+        here is a named failure: the judging run must not fall back to the
+        image's own packages, because that would grade the patch against a
+        different environment than the operator asked for.
+        """
+        if self._prefetch_ready:
+            return
+        problem = writable_area_problem(self._broker.policy)
+        if problem:
+            raise PrefetchError(problem)
+        venv_root = Path(environment.venv_root)
+        venv_root.mkdir(parents=True, exist_ok=True)
+        free = shutil.disk_usage(venv_root).free
+        if free < environment.min_bytes:
+            raise PrefetchError(
+                f"the prefetched environment needs {environment.min_bytes} bytes but "
+                f"only {free} are free on the volume holding {venv_root}"
+            )
+        created = self.run(
+            ["python", "-m", "venv", environment.container_venv],
+            cwd=Path(cwd),
+            timeout=600,
+            writable=True,
+        )
+        if created.exit_code != 0:
+            raise PrefetchError(
+                "could not create the prefetched virtualenv inside the container: "
+                f"{_first_line(created.stderr or created.stdout) or 'venv creation failed'}"
+            )
+        installed = self.run(
+            environment.install_argv(),
+            cwd=Path(cwd),
+            timeout=900,
+            writable=True,
+        )
+        if installed.exit_code != 0:
+            raise PrefetchError(
+                "could not install the prefetched dependencies inside the container: "
+                f"{_first_line(installed.stderr or installed.stdout) or 'the offline install failed'}"
+            )
+        self._prefetch_ready = True
 
     def python_command(self, *args: str) -> list[str]:
         # The image provides the interpreter; the host's sys.executable path
         # does not exist inside the container.
+        if self._prefetch is not None and self._prefetch_ready:
+            # The judging run uses the environment the operator prefetched on
+            # the host, not the image's own packages.
+            return [self._prefetch.interpreter, *args]
         return ["python", *args]
 
 
@@ -171,27 +303,50 @@ class ExecutorScannerBroker:
 
 
 def container_policy(config: AutoFixConfig) -> ContainerPolicy:
-    """Translate the operator's ``[sandbox]`` settings into a container policy."""
+    """The policy the JUDGING run uses.
+
+    It is network-denied, always: the judging run executes the repository's
+    own test suite and must not reach the network. The one run that may reach
+    an index is the dependency prefetch, and it has its own policy
+    (:func:`autofix_os.sandbox.prefetch.prefetch_policy`) -- the two are
+    separate on purpose.
+    """
     return ContainerPolicy(
-        network_mode="none" if config.sandbox.deny_network else "bridge",
+        network_mode="none",
         read_only_root=bool(config.sandbox.read_only_root),
         cap_drop=list(config.sandbox.drop_capabilities) or ["ALL"],
+        # The area a prefetched environment is created in: sized by the
+        # operator, and the one area that may execute code, because the
+        # interpreter and the C extensions of the installed packages live there.
+        venv_area=TmpfsArea(
+            DEFAULT_VENV_AREA_PATH,
+            size_mb=int(config.sandbox.prefetch_venv_mb),
+            noexec=False,
+        ),
     )
 
 
-def build_executor(config: AutoFixConfig) -> SandboxExecutor:
+def build_executor(
+    config: AutoFixConfig,
+    prefetch: PrefetchedEnvironment | None = None,
+) -> SandboxExecutor:
     """Build the executor for the configured runtime.
 
     Callers must run :func:`~autofix_os.sandbox.preflight.require_repair_sandbox`
     first: it is the fail-closed precondition check (Docker reachable, image
     present) that this factory relies on.
+
+    A *prefetch* is the environment the operator resolved on the host and the
+    judging run must use; the container mounts its wheelhouse read-only and
+    installs from it without network.
     """
     if str(config.sandbox.runtime) == ProcessExecutor.runtime:
         return ProcessExecutor()
     return ContainerExecutor(
         ContainerSandboxBroker(
             image=config.sandbox.docker_image, policy=container_policy(config)
-        )
+        ),
+        prefetch=prefetch,
     )
 
 

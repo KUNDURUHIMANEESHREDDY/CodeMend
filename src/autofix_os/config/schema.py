@@ -175,19 +175,62 @@ class LLMConfig(_StrictModel):
 class SandboxConfig(_StrictModel):
     runtime: Literal["docker", "process"] = "docker"
     docker_image: str = "autofix-sandbox:scanner-tools"
+    #: The derived sandbox image that carries this repository's own
+    #: dependencies.
+    #:
+    #: When it is set, the judging run uses it instead of
+    #: ``docker_image``: the image carries the scanner tools AND the
+    #: repository's dependencies, so the suite runs without a
+    #: virtualenv, a bind mount or a writable environment area. When it
+    #: is empty, the base image is the environment and the prefetched
+    #: virtualenv path (if any) is used.
+    derived_image: str | None = None
     deny_network: bool = True
     read_only_root: bool = True
     drop_capabilities: list[str] = Field(default_factory=lambda: ["ALL"])
     #: When true, unattended execution requires a real isolation backend.
     required_for_code_execution: bool = True
-    #: Network posture. ``disabled`` is equivalent to ``deny_network = true``.
-    network: Literal["disabled", "enabled", "allowlist"] = "disabled"
+    #: Network posture of the PREFETCH resolution container -- the one
+    #: run that may reach the network. The judging run is always
+    #: network-denied: it executes repository code, so it never gets
+    #: egress, whatever this says. ``disabled`` refuses the prefetch
+    #: outright; ``allowlist`` is refused by name, because the broker
+    #: cannot restrict egress to a list and unrestricted egress is not
+    #: what an allowlist means.
+    network: Literal["disabled", "enabled", "allowlist"] = "enabled"
     allow_host_home_mount: bool = False
     allow_credential_mounts: bool = False
     cpu_limit: int = 2
     memory_limit_mb: int = 4096
     process_limit: int = 128
     command_timeout_seconds: int = 300
+    #: Resolve the repository's dependencies on the host into a wheelhouse the
+    #: judging container installs from without network. Off by default:
+    #: nothing is downloaded unless the operator asked for it.
+    prefetch_dependencies: bool = False
+    #: The wheelhouse directory, relative to the artifacts directory.
+    prefetch_wheelhouse: str = "wheelhouse"
+    #: Resolve the dependencies on the HOST instead of in a disposable
+    #: container. Off by default: the host never fetches a dependency.
+    #: When it is on, the prefetch result, its manifest and the CLI
+    #: output name it.
+    prefetch_on_host: bool = False
+    #: The package index the resolution container may reach. Empty
+    #: means the index the image is configured with; a private index
+    #: is named here. The container gets this URL and nothing else
+    #: from the environment.
+    prefetch_index_url: str = ""
+    #: The writable area the prefetched environment needs, in megabytes. The
+    #: container's own scratch space is far too small for a real environment.
+    prefetch_venv_mb: int = 256
+    #: The platform the wheels are resolved for: the sandbox image is manylinux,
+    #: not the host's platform, and a host wheel will not install there.
+    prefetch_platform: str = "manylinux_2_17_x86_64"
+    #: The python version of the sandbox image the wheels are resolved for.
+    prefetch_python_version: str = "3.11"
+    #: The implementation and ABI of the target interpreter.
+    prefetch_implementation: str = "cp"
+    prefetch_abi: str = "cp311"
 
     @model_validator(mode="before")
     @classmethod

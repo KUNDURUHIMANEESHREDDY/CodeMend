@@ -141,6 +141,153 @@ def check_container_runtime(config: AutoFixConfig) -> DiagnosticResult:
         details=f"{probe.detail} Network disabled, read-only root, capabilities dropped.",
     )
 
+def check_derived_image(config: AutoFixConfig) -> DiagnosticResult:
+    """Name the derived sandbox image, when the operator configured one.
+
+    The derived image carries the repository's own dependencies next to the
+    scanner tools, so the judging run needs no virtualenv, no bind mount and
+    no writable environment area. A derived image that is not present is a
+    named precondition failure, like the base image.
+    """
+    image = config.sandbox.derived_image
+    if not image:
+        return DiagnosticResult(
+            category="Sandbox",
+            name="Derived Sandbox Image",
+            status="skipped",
+            message="No derived sandbox image is configured.",
+            details=(
+                "The base image carries the scanner tools; a derived image would "
+                "carry this repository's dependencies too."
+            ),
+            remediation="Build one with: autofix sandbox build-image --repo <path>",
+        )
+    broker = ContainerSandboxBroker(image=image)
+    if not broker.binary_available():
+        return DiagnosticResult(
+            category="Sandbox",
+            name="Derived Sandbox Image",
+            status="skipped",
+            message=(
+                f"Docker CLI not found, so the derived sandbox image '{image}' "
+                "cannot be checked."
+            ),
+            details="The Docker CLI is not on PATH; the image check needs it.",
+            remediation="Install Docker and re-run doctor.",
+        )
+    if not broker.image_present():
+        return DiagnosticResult(
+            category="Sandbox",
+            name="Derived Sandbox Image",
+            status="error" if str(config.sandbox.runtime) != "process" else "warning",
+            message=f"The derived sandbox image '{image}' is not present locally.",
+            details=(
+                "The judging run would fall back to the base image, where this "
+                "repository's dependencies are missing."
+            ),
+            remediation="Build it with: autofix sandbox build-image --repo <path>",
+        )
+    return DiagnosticResult(
+        category="Sandbox",
+        name="Derived Sandbox Image",
+        status="ok",
+        message=f"The derived sandbox image '{image}' is present.",
+        details=(
+            "The judging run uses it: the scanner tools and this repository's "
+            "dependencies travel in the image, with no virtualenv and no bind mount."
+        ),
+    )
+
+
+def check_sandbox_image_digest(config: AutoFixConfig) -> DiagnosticResult:
+    """Compare the local sandbox image with the digest the manifest anchors.
+
+    The manifest pins the tool VERSIONS and the image's DIGEST. A tag can be
+    moved; a digest cannot -- so the digest is what makes the manifest an
+    anchor for the image and not only a parity control between the host's
+    tools and the image's.
+    """
+    from autofix_os.domain.errors import ConfigurationError
+    from autofix_os.sandbox.prove import manifest_image_digest
+
+    image = str(config.sandbox.docker_image)
+    try:
+        expected = manifest_image_digest()
+    except ConfigurationError as exc:
+        return DiagnosticResult(
+            category="Sandbox",
+            name="Sandbox Image Digest",
+            status="error",
+            message=f"The scanner version manifest does not anchor the sandbox image: {exc}",
+            details=(
+                "The manifest pins the tool versions; the image needs its digest "
+                "too, so the build installs from the image the manifest names."
+            ),
+            remediation=(
+                "Record the image's sha256 digest in scanner-versions.toml "
+                "([image] sandbox_image_digest)."
+            ),
+        )
+    broker = ContainerSandboxBroker(image=image)
+    if not broker.binary_available():
+        return DiagnosticResult(
+            category="Sandbox",
+            name="Sandbox Image Digest",
+            status="skipped",
+            message=(
+                f"Docker CLI not found, so the digest of '{image}' cannot be checked."
+            ),
+            details="The Docker CLI is not on PATH; the digest check needs it.",
+            remediation="Install Docker and re-run doctor.",
+        )
+    seen = broker.image_digest(image)
+    if seen is None:
+        return DiagnosticResult(
+            category="Sandbox",
+            name="Sandbox Image Digest",
+            status="error",
+            message=(
+                f"The sandbox image '{image}' is not present locally, so its digest "
+                "cannot be checked."
+            ),
+            details="Without the local image there is nothing to compare with the manifest.",
+            remediation=(
+                f"Build it with: autofix sandbox build (or: docker build -t {image} "
+                "docker/sandbox-image)."
+            ),
+        )
+    if seen != expected:
+        return DiagnosticResult(
+            category="Sandbox",
+            name="Sandbox Image Digest",
+            status="error",
+            message=(
+                f"The sandbox image '{image}' has the digest {seen}, but "
+                f"scanner-versions.toml anchors {expected}."
+            ),
+            details=(
+                "The manifest anchors the image, not only the tool versions: the "
+                "derived image is built FROM this digest, so a moved tag must not "
+                "change what it installs."
+            ),
+            remediation=(
+                "Rebuild the sandbox image and update [image] sandbox_image_digest "
+                "in scanner-versions.toml deliberately, or restore the image the "
+                "manifest names."
+            ),
+        )
+    return DiagnosticResult(
+        category="Sandbox",
+        name="Sandbox Image Digest",
+        status="ok",
+        message=f"The sandbox image '{image}' is the one the manifest anchors ({expected}).",
+        details=(
+            "The build installs from this digest, so a moved tag cannot change what "
+            "the derived image carries."
+        ),
+    )
+
+
 def check_sandbox_image(config: AutoFixConfig) -> DiagnosticResult:
     """Name the configured sandbox image and say how to build it when missing.
 
@@ -237,6 +384,16 @@ def check_scanners(config: AutoFixConfig | None = None) -> list[DiagnosticResult
     configured_optional: set[str] = set()
     configured_required: set[str] = set()
     tool_paths: dict[str, str] = {}
+    # The version the manifest pins for each tool; a tool that is not in the
+    # manifest is "unpinned" (honest), never a mismatch.
+    pinned_versions: dict[str, str] = {}
+    try:
+        from autofix_os.domain.errors import ConfigurationError
+        from autofix_os.sandbox.prove import load_pinned_versions
+
+        pinned_versions = load_pinned_versions()
+    except (ConfigurationError, ImportError):
+        pinned_versions = {}
     if config is not None:
         configured_optional = {canonical_scanner_id(name) for name in config.scanners.optional}
         configured_required = {
@@ -274,7 +431,9 @@ def check_scanners(config: AutoFixConfig | None = None) -> list[DiagnosticResult
 
         details = (
             f"id={scanner_id}; tier={tier}; installed={installed}; "
-            f"version={version or 'unknown'}; required_by_default={required_by_default}; "
+            f"version={version or 'unknown'}; "
+            f"pinned={pinned_versions.get(executable, 'unpinned')}; "
+            f"required_by_default={required_by_default}; "
             f"required_for_run={required}; requires_network={needs_network}; "
             f"executable={declared_executable or 'builtin'}; category={spec.category}"
         )
@@ -309,6 +468,108 @@ def check_scanners(config: AutoFixConfig | None = None) -> list[DiagnosticResult
             )
         )
     return results
+
+
+def check_scanner_version_parity() -> list[DiagnosticResult]:
+    """The host's scanner tools against the version manifest.
+
+    A tool's version is part of its behaviour: the same repository scanned by
+    two ruff versions produced a different finding set, so the host and the
+    sandbox image must agree. A mismatch is a warning that names the tool,
+    both versions and the command that fixes it; when everything matches,
+    the check is quiet.
+    """
+    from autofix_os.domain.errors import ConfigurationError
+    from autofix_os.sandbox.prove import (
+        MANIFEST_NAME,
+        compare_tool_version,
+        load_pinned_versions,
+        parse_tool_version,
+    )
+
+    try:
+        pinned = load_pinned_versions()
+    except ConfigurationError as exc:
+        return [
+            DiagnosticResult(
+                category="Scanners",
+                name="Scanner tool versions",
+                status="warning",
+                message=f"The scanner version manifest cannot be read: {exc}",
+                remediation=(
+                    f"Fix {MANIFEST_NAME} at the repository root, or reinstall the "
+                    "tools it names."
+                ),
+            )
+        ]
+
+    results: list[DiagnosticResult] = []
+    for tool, wanted in pinned.items():
+        binary = shutil.which(tool)
+        if binary is None:
+            # The scanner rows already report a tool that is not installed.
+            continue
+        actual = parse_tool_version(_resolved_version(binary, ("--version",)) or "")
+        if compare_tool_version(actual, wanted) != "mismatch":
+            continue
+        results.append(
+            DiagnosticResult(
+                category="Scanners",
+                name=f"Scanner tool version: {tool}",
+                status="warning",
+                message=(
+                    f"{tool} {actual or 'unknown'} is installed on the host, but "
+                    f"{MANIFEST_NAME} pins {wanted}. The host and the sandbox image "
+                    "must agree, or the finding set depends on the runtime."
+                ),
+                remediation=f"pip install {tool}=={wanted}",
+            )
+        )
+    return results
+
+
+def check_sandbox_writable_areas(config: AutoFixConfig) -> DiagnosticResult:
+    """The container's writable areas: their sizes in force and the venv area.
+
+    An operator can only tell whether a prefetched environment will fit by
+    seeing the sizes the container actually gets, so the row states them - and
+    says so plainly when the area is too small for a virtualenv.
+    """
+    from autofix_os.sandbox.container_broker import (
+        MINIMUM_VENV_SIZE_MB,
+        writable_area_problem,
+        writable_area_summary,
+    )
+    from autofix_os.sandbox.executor import container_policy
+
+    policy = container_policy(config)
+    problem = writable_area_problem(policy)
+    if problem is not None:
+        return DiagnosticResult(
+            category="Sandbox",
+            name="Sandbox Writable Areas",
+            status="error",
+            message=problem,
+            details=(
+                "A prefetched environment is created in a virtualenv inside the "
+                "container. An area that cannot hold it fails the run before it "
+                "starts."
+            ),
+            remediation=(
+                f"Raise sandbox.prefetch_venv_mb to at least {MINIMUM_VENV_SIZE_MB}."
+            ),
+        )
+    return DiagnosticResult(
+        category="Sandbox",
+        name="Sandbox Writable Areas",
+        status="ok",
+        message=writable_area_summary(policy),
+        details=(
+            "The scratch areas refuse to execute code (noexec, nosuid); the "
+            "prefetched environment's area does not, because the interpreter has "
+            "to run there."
+        ),
+    )
 
 
 def check_github_cli() -> DiagnosticResult:
@@ -689,7 +950,11 @@ def run_all_doctor_checks(config: AutoFixConfig, paths: AppPaths) -> list[Diagno
     results.append(check_git())
     results.append(check_container_runtime(config))
     results.append(check_sandbox_image(config))
+    results.append(check_sandbox_image_digest(config))
+    results.append(check_derived_image(config))
+    results.append(check_sandbox_writable_areas(config))
     results.extend(check_scanners(config))
+    results.extend(check_scanner_version_parity())
     results.append(check_github_cli())
     results.extend(check_state_and_storage(paths))
     results.append(check_audit_chain(paths))

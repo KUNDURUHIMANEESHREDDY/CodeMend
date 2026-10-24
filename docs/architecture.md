@@ -161,7 +161,7 @@ No auto-merge, no deploy, no force push, and no token is written to the DB.
 
 ## Facts the diagram does not show
 
-### 1. Container execution is wired but not live-tested
+### 1. Container execution is proven on demand
 
 `require_repair_sandbox` is a fail-closed preflight, not a refusal in principle.
 For `docker` it checks that the CLI resolves, the daemon answers and the
@@ -180,11 +180,18 @@ trusted-local execution, not isolation. `doctor` reports the true guarantee:
 usable docker is PASS with the image name in `details`, an unusable docker runtime is ERROR
 naming the precondition, process is WARNING.
 
-Scanning is unchanged: scanner adapters still run as host subprocesses through
-`scanners/broker.py` with the positive environment allowlist. The container path
-is unit-tested with an injected broker and the docker argv is asserted, but no
-live daemon was available in this environment, so a real `docker run` was not
-exercised.
+The scanner tools follow the same decision: with a container runtime in force
+they run inside it through the context-local seam (`sandbox/executor.py:9`;
+`scanners/broker.py:206`), and the image carries the scanner tools, so a scanner
+run in the container is a real run of the operator's tools.
+
+The path was proven on the machine this was built on: the image was built and a
+real repository suite ran inside it
+(`tests/integration/test_sandbox_container_real.py`,
+`tests/integration/test_sandbox_prove_real.py`), and `autofix sandbox prove`
+exercises the same preflight and the same executor the repair uses. What that
+proof does not cover: no adversarial escape attempt has been made against the
+container boundary.
 
 ### 2. The LLM provider is real, optional, and lazy
 

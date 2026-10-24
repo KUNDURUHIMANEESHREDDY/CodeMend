@@ -26,6 +26,18 @@
 > artifacts are now stored unredacted with an exact checksum; display paths
 > redact at render time instead. The sections below are kept as history.
 > Current status: [`supported-matrix.md`](supported-matrix.md).
+>
+> **The container sentence above is superseded as well.** Since that paragraph
+> was written, the container path was proven on the machine this was built on:
+> the image was built and a real repository suite ran inside it
+> (`tests/integration/test_sandbox_container_real.py`,
+> `tests/integration/test_sandbox_prove_real.py`), and `autofix sandbox prove`
+> exercises the same preflight and executor the repair uses. The real LLM
+> provider is exercised over real HTTP against a loopback OpenAI-compatible
+> server (`tests/integration/test_llm_provider_live_loopback.py`). The
+> paragraphs above are kept as history; the current claims live in
+> [`supported-matrix.md`](supported-matrix.md) and
+> [`threat-model.md`](threat-model.md).
 
 ## 1. Environment
 

@@ -83,13 +83,20 @@ def test_container_executor_forwards_command_cwd_writable_and_timeout(tmp_path: 
     assert broker.calls == [(["python", "-m", "pytest", "-q"], tmp_path, 60, True)]
 
 
-def test_container_policy_reflects_sandbox_config() -> None:
+def test_the_judging_policy_is_network_denied_whatever_the_config_says() -> None:
+    """The judging run executes repository code: it never gets egress.
+
+    The one run that may reach the network is the prefetch's resolution
+    container, and it has its own policy. A configuration that asks for
+    network access in the judging run is not honoured -- the run is
+    network-denied either way.
+    """
     config = AutoFixConfig()
     config.sandbox.deny_network = False
     config.sandbox.read_only_root = False
     config.sandbox.drop_capabilities = ["NET_RAW"]
     policy = container_policy(config)
-    assert policy.network_mode == "bridge"
+    assert policy.network_mode == "none"
     assert policy.read_only_root is False
     assert policy.cap_drop == ["NET_RAW"]
     assert container_policy(AutoFixConfig()).network_mode == "none"
@@ -299,6 +306,7 @@ HOST_SUBPROCESS_ALLOWLIST = {
     "autofix_os/github/runner.py",  # gh/git publishing tooling
     "autofix_os/cli/doctor.py",  # `--version` probes
     "autofix_os/llm/opencode.py",  # local CLI provider, scrubbed env
+    "autofix_os/sandbox/prefetch.py",  # the host-side dependency resolution
 }
 
 _EXEC_ATTRS = {
@@ -338,3 +346,48 @@ def test_host_subprocess_sites_are_allowlisted() -> None:
         "these modules spawn a host process outside sandbox/executor.py: "
         + ", ".join(sorted(unexpected))
     )
+
+
+def test_a_slow_docker_daemon_is_still_honoured(monkeypatch) -> None:
+    """A cold daemon answers slowly; the probe must wait for it.
+
+    ``docker info`` took 39 seconds on the host where this was measured. The
+    scan path is fail-closed, so a probe that gives up early turns a working
+    runtime into an "unusable" one and refuses the scan with exit 9. The fake
+    answers after eleven seconds - longer than the ten the probe used to
+    allow - so it fails if the timeout is tightened again.
+    """
+    import subprocess
+    import time
+
+    from autofix_os.sandbox import container_broker as broker_module
+
+    class _SlowProc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):  # noqa: ANN001, ANN202
+        # Behave like subprocess.run: a slow child that outruns the budget
+        # raises TimeoutExpired, exactly as the real one does.
+        budget = kwargs.get("timeout")
+        started = time.monotonic()
+        time.sleep(11)
+        if budget is not None and time.monotonic() - started > budget:
+            raise subprocess.TimeoutExpired(cmd, budget)
+        return _SlowProc()
+
+    monkeypatch.setattr(broker_module.subprocess, "run", fake_run)
+    broker = broker_module.ContainerSandboxBroker(image="autofix-sandbox:test")
+
+    assert broker.is_available() is True
+
+
+def test_the_probe_timeouts_are_named_and_generous() -> None:
+    from autofix_os.sandbox.container_broker import (
+        IMAGE_PROBE_TIMEOUT_SECONDS,
+        PROBE_TIMEOUT_SECONDS,
+    )
+
+    assert PROBE_TIMEOUT_SECONDS >= 60
+    assert IMAGE_PROBE_TIMEOUT_SECONDS >= 30

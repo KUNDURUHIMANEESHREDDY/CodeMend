@@ -29,9 +29,13 @@ unless it was run and tested.
 > termination are implemented. Repository tests, `py_compile` and the
 > patch-generation tools run through one execution seam: a disposable Docker
 > container by default, or the host under the explicit trusted-local `process`
-> runtime. The container path is unit-tested - routing, fail-closed
-> preconditions and the docker argv - but no Docker daemon was available here,
-> so a live container run was not exercised. Read
+> runtime. The container path was proven on the machine this was built on: the
+> image was built, a real repository suite ran inside it
+> (`tests/integration/test_sandbox_container_real.py`,
+> `tests/integration/test_sandbox_prove_real.py`), and `autofix sandbox prove`
+> exercises the same production path on demand. What that proof does not cover:
+> no adversarial escape attempt has been made against the container boundary,
+> and the image carries the tool set, not a project's dependencies. Read
 > [Limitations and known gaps](#limitations-and-known-gaps) before using it on
 > anything you care about.
 
@@ -481,9 +485,13 @@ code and tests.
    only when it really ran there). It was proven on the machine this was built
    on -- the image was built and the real-container tests ran instead of
    skipping. The image denies network and the root filesystem is read-only, so a
-   repository with its own dependencies needs an image that carries them (or an
-   explicit prefetch step); the proof says "the suite could not be collected
-   inside the image" rather than reporting a failing suite.
+   repository with its own dependencies needs an image that carries them:
+   `autofix sandbox build-image --repo PATH` builds a **derived image** from
+   the prefetched wheelhouse with `--no-index --find-links --require-hashes`
+   and no network, and `autofix sandbox prefetch --repo PATH` fills that
+   wheelhouse in a disposable container (the host never fetches a
+   dependency). Without them the proof says "the suite could not be
+   collected inside the image" rather than reporting a failing suite.
    `runtime = "process"` remains a trusted-local opt-in and is **not** a
    hostile-code boundary.
 2. **No live github.com publication was tested.** The push is a real push to a
@@ -521,11 +529,40 @@ code and tests.
     the configured runtime is unusable; `process` remains the explicit
     trusted-local opt-in. The legacy web layer itself is still out of scope for
     the terminal-first release.
-12. **The CI "real scanner" acceptance gate has never executed.** The 13
-    integration tests that prove the real scanner matrix works are skipped
-    unless `AUTOFIX_NETWORK_TESTS=1` is set, and CI does not set it. The
-    scanner matrix is therefore unit-tested against recorded output, not
-    proven against the live tools in CI.
+12. **The CI "real scanner" acceptance gate really runs.** The acceptance step
+    opens the network gate (`AUTOFIX_NETWORK_TESTS=1`, which pip-audit needs to
+    read an advisory database), marks the gate required
+    (`AUTOFIX_PHASE2_REQUIRED=1`), and fails the job when a precondition is
+    missing or when any test was skipped - a gate that silently skipped was a
+    green run that proved nothing
+    (`tests/integration/test_phase2_gate_required.py`).
+13. **The container boundary is attacked, and one attack found a real limit.**
+    Seventeen real escape attempts run against the real container through the
+    production broker, each asserted to have failed
+    (`tests/integration/test_sandbox_escape_attempts.py`). What got through:
+    the **memory limit is only approximately enforced by Docker Desktop for
+    Windows** - 700 MB against a 512 MB limit survived, while a clear overrun
+    is killed; the CPU quota holds. A container boundary is not a proof of
+    safety: the suite is a regression guard over the vectors it names, and it
+    does not cover a malicious image, a kernel-level escape, a compromised
+    daemon or the seam's host fallback.
+14. **The dependency resolution's network is not restricted.** The resolution
+    container reaches whatever the host reaches - measured here: the package
+    index, an unrelated host and a raw IP alike - because Docker's bridge has
+    no per-host restriction. What bounds it is that the only command it runs
+    is the pip invocation we build (our parsed pins, the operator's index,
+    `--only-binary=:all:`, so nothing is ever built), that it carries no
+    credentials, sees no host filesystem, has a read-only root, runs non-root
+    with every capability dropped and is disposable. `sandbox.network =
+    "disabled"` refuses the prefetch outright - the only posture with no
+    egress at all; an operator who needs the egress bound to one host must
+    enforce it outside the container.
+15. **The manifest anchors the image, but the wheels are only as good as the
+    operator's own lock.** `scanner-versions.toml` records the base image's
+    `sha256` digest, the derived image is built `FROM <image>@sha256:...`, a
+    moved base is refused, and `autofix doctor` compares the local image's
+    digest with the manifest's. The wheels' hashes are the operator's own
+    lock: nothing outside this machine signs them.
 
 Also true, and easy to misread: exit code `0` from a scan means "no
 policy-defined blocking condition among the scanners that ran". It is not a

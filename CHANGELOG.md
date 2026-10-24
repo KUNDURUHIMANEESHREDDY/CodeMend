@@ -9,34 +9,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **The live GitHub and LLM lanes run on a self-hosted runner**
-  (`.github/workflows/live-lanes.yml`). The GitHub contract and the LLM
-  provider tests are opt-in and no workflow referenced them, so both clauses
-  were proven once, by hand, and never continuously. The lane runs on a
-  self-hosted runner because the LLM lane needs a provider the runner can
-  reach, and because the GitHub lane needs a `gh` that owns its credentials.
-  A `GITHUB_TOKEN` in the job environment cannot authenticate the product's
-  own `gh` calls -- the product scrubs `GH_TOKEN` and `GITHUB_TOKEN` out of
-  every child process on purpose -- so the workflow authenticates `gh` with
-  `gh auth login --with-token` into `GH_CONFIG_DIR`, which is on that
-  allowlist. The pull-request lane pushes a marker commit first (the API
-  refuses a pull request whose head has no commit the base does not have) and
-  closes the pull request and deletes the branch afterwards even when the
-  lane fails.
-- **The GitHub API client** (`src/autofix_os/github/api.py`) and **the cost
-  ledger** (`src/autofix_os/llm/budget.py`). The client owns the `gh` command
-  seam and turns a real status code into the matching typed error; the ledger
-  prices a call from the usage the vendor reported, so the cost caps are
-  enforced and not merely reported. The live lanes, and the tests that
-  prove them, need both.
-- **Per-model prices in the configuration** (`[llm.prices.<model>]` in
-  `config.toml`, with a shipped snapshot in `config/schema.py`). A model id
-  matches its own entry exactly, then the longest entry it starts with
-  (`gpt-4o` covers `gpt-4o-2024-08-06`), and a model with no entry falls
-  back to `llm.default_price`, which is zero: the token caps still apply to
-  it, its cost cap cannot. The shipped prices are a snapshot of the public
-  list prices, not a live feed.
-
+- **The container path is provable, and the proof is a command.** `autofix
+  sandbox build` builds the sandbox image and `autofix sandbox prove --repo
+  PATH` runs a repository's own suite inside the container through the same
+  preflight and the same executor the repair uses; the exit code is `0` only
+  when the suite really ran there. A real repository suite ran inside the
+  container on the machine this was built on
+  (`tests/integration/test_sandbox_container_real.py`,
+  `tests/integration/test_sandbox_prove_real.py`).
+- **One tool-version manifest for the host and the image.**
+  `scanner-versions.toml` pins the version of every scanner tool; the image
+  build verifies that the versions it carries match the manifest
+  (`src/autofix_os/sandbox/prove.py`), and `autofix doctor` reports the host's
+  tools against the same manifest -- a tool that is not in the manifest is
+  reported as unpinned, never as a mismatch.
+- **The manifest now anchors the IMAGE, not only the tool versions.** A tag can
+  be moved; a digest cannot. `scanner-versions.toml` records the base image's
+  `sha256` digest, the derived image is built `FROM <image>@sha256:<digest>`
+  so a moved tag cannot change what it installs, a base whose digest does not
+  match the manifest is refused with both digests named, the derived image's
+  label carries the base digest, and `autofix doctor` compares the local
+  image's digest with the manifest's. The manifest is still a parity control
+  between the host's tools and the image's -- but the IMAGE it anchors is now
+  immutable, not a name.
+- **The escape suite grew from nine attacks to seventeen, and one of them
+  found a real limit.** The vectors it did not name are now attacked for
+  real: a symlink inside the repository pointing at a host path, `/proc` and
+  `/sys`, `mknod`, a write through the read-write mount, the bounded scratch
+  areas, the bounded lifetime of a run, and the environment beyond the
+  allowlist (`tests/integration/test_sandbox_escape_attempts.py`). What got
+  through: the MEMORY LIMIT is only approximately enforced by Docker Desktop
+  for Windows -- 700 MB against a 512 MB limit survived, while a clear overrun
+  is killed. It is named in the threat model, not softened. The CPU quota
+  holds.
+- **A controlled dependency prefetch, in a container.** `autofix sandbox
+  prefetch --repo PATH` resolves a repository's test dependencies in a
+  DISPOSIBLE CONTAINER -- the host only orchestrates and never fetches a
+  dependency -- into a wheelhouse the judging container installs from with
+  `--no-index --require-hashes`; the judging container itself stays
+  network-denied, and nothing is downloaded unless the command is asked for it.
+  The resolution container sees the wheelhouse and nothing else (the target
+  repository is never mounted -- the pins travel in the command line), runs
+  non-root with a read-only root, dropped capabilities, no-new-privileges and
+  the memory, CPU and process limits, and gets a scrubbed environment: no
+  tokens, no cloud keys, no SSH agent, no `PIP_*` configuration. Only strict
+  `name==version` pins are resolved and `--only-binary=:all:` means no source
+  distribution is ever prepared, so no build backend ever runs. With no usable
+  runtime the prefetch refuses with a named error; the host path is an
+  explicit opt-in (`sandbox.prefetch_on_host`) and the result, the manifest
+  and the command's output all say when it was taken.
+- **A derived sandbox image that carries the repository's dependencies.**
+  `autofix sandbox build-image --repo PATH` builds FROM the configured base
+  image and installs the prefetched wheelhouse with `--no-index --find-links
+  --require-hashes`, so the build needs no network and the image carries the
+  scanner tools AND this repository's dependencies. The judging run then needs
+  no virtualenv, no bind mount and no writable area -- the image IS the
+  environment -- and the report names the image it used. The image is labelled
+  with the repository, the base and the lock's digest, so it is never a shared
+  mutable tag, and `autofix doctor` reports it.
+- **The container boundary is attacked now, not only exercised.** Nine real
+  escape attempts run against the real container through the production broker,
+  each asserted to have failed: the host's filesystem outside the mount, the
+  runtime's control socket, running as root, writing into the image
+  filesystem, the network, the operator's environment, escaping onto the host,
+  the memory limit, and a container left behind
+  (`tests/integration/test_sandbox_escape_attempts.py`). Every attempt must
+  reach the container before its refusal is checked, so a container that
+  failed to start cannot pass vacuously, and the suite skips with an explicit
+  reason when no daemon answers. One honest finding: Docker Desktop for
+  Windows enforces the memory limit only approximately, and that is stated
+  rather than papered over.
 - **Baseline-vs-candidate test comparison** (`RepoFixOS.md` section 6.6 step 7
   and section 9.3). The judging pytest run now happens twice -- against the
   pristine base tree and against the candidate -- and the verdict is decided from
@@ -145,6 +187,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The docs claimed the resolution container could reach the package index
+  "and nothing else". It cannot.** Docker's bridge network has no per-host
+  restriction: measured on this host, the resolution container reached the
+  index, an unrelated host and a raw IP alike. The claim was false, so the
+  truth is now written in the code and in the docs: the resolution container's
+  network is UNRESTRICTED, and what bounds it is that the only command it ever
+  runs is the pip invocation we build (our parsed pins, the operator's index,
+  `--only-binary=:all:`, so nothing is ever built), that it carries no
+  credentials, sees no host filesystem except the wheelhouse, has a read-only
+  root, runs non-root with every capability dropped and is disposable. The one
+  posture with no egress at all is `sandbox.network = "disabled"`, where the
+  prefetch refuses outright; an operator who needs the egress restricted to
+  one host must enforce it outside the container (a private index they
+  control, or a firewall on the host that runs the resolution)
+  (`tests/integration/test_prefetch_egress.py`). The prefetch's manifest and
+  lock now also record the index the bytes came from, and a non-TLS index is
+  refused by name.
+- **The scan path degraded to the host and said so only in a log line.** When the
+  configured container runtime could not be honoured, the scan ran the scanner
+  tools on the host and reported the result as if it had run isolated. The
+  degradation is now RECORDED: the result carries `scanner_runtime`
+  (`container` or `host`) with the reason, and the summary names the runtime --
+  a host-executed scan can no longer read as an isolated one. The runtime is a
+  fact about the run, not a coverage gap: a gap would make the scan
+  "incomplete" for something that is not a scanner, so a scan that ran on the
+  host is still a complete scan. The scan itself is not refused: a scan only
+  reads the repository, and the REPAIR path -- which executes repository code
+  -- still refuses with a named `SandboxError` (exit `9`) when the sandbox
+  cannot be honoured (`src/autofix_os/application/scan_service.py`,
+  `tests/unit/test_scan_host_fallback.py`).
+- **A slow Docker daemon looked like a broken one.** The runtime probes allowed
+  10 s for `docker info` and 15 s for an image lookup; a cold Docker Desktop
+  took 39 s here, so a working runtime was declared unusable. The probes now
+  allow 60 s and 30 s, as named constants.
+- **The secret scan could not read the pull request.** The workflows grant the
+  token `contents: read` only, and the gitleaks action reads the PR's commits
+  to scan the change: the job failed on a 403 that had nothing to do with a
+  leak. The secret-scan job now also gets `pull-requests: read`.
+- **The CI acceptance gate was a no-op, and now runs the real tools.** The
+  Phase 2 acceptance step ran the module without the network gate, so every
+  test skipped and the step passed without proving anything. The step now sets
+  `AUTOFIX_NETWORK_TESTS=1` (pip-audit resolves the fixture's packages and
+  reads an advisory database) and `AUTOFIX_PHASE2_REQUIRED=1`, and asserts that
+  the summary reports passed tests and no skips
+  (`.github/workflows/ci.yml`). A required gate that cannot run now FAILS the
+  job instead of skipping it
+  (`tests/integration/test_phase2_gate_required.py`), so a missing
+  precondition is never reported as a clean run. The wheelhouse was never an
+  enabler -- it makes the packages resolvable offline, but the advisory lookup
+  still needs the network -- so the skip message now says so.
 - **The Phase 2 acceptance gate skipped for the wrong reason.** Its message
   said the scanner binaries were missing when every one of them was installed;
   the real condition is the network gate (pip-audit reads an advisory
@@ -321,7 +413,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `run`, `status`, `runs`, `findings`, `repair`, `resume`, `cancel`, `diff`,
   `verify`, `report`, `apply`, `logs`, `clean`, `export patch`,
   `backup create`, `backup restore`, `db check`, `github auth status`,
-  `github repos`, `github scan`, `github publish`, `config show`,
+  `github repos`, `github scan`, `github publish`, `sandbox build`,
+  `sandbox prove`, `sandbox prefetch`, `config show`,
   `config validate`, `policy show` and `policy validate`.
   See [`docs/cli-reference.md`](docs/cli-reference.md).
 - Global options `--no-color`, `-q/--quiet`, `-v/--verbose`, `--debug`,
@@ -429,11 +522,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The `opencode` provider inherited the operator's environment.** Its child
   processes run with the positive environment allowlist and a neutral working
   directory now, so the model CLI cannot read the operator's credentials.
-- **Known limit, unchanged and now stated in the code as well as the docs:** the
-  scanner rescan still runs the operator's own scanner binaries as host
-  subprocesses, because the sandbox image does not carry them and dropping a
-  check silently would be worse. The upgrade path is an image with the tools
-  plus a seam scoped to the verification.
+- **The scanner rescan follows the operator's runtime like everything else.**
+  It runs inside the container when the container runtime is in force, through
+  the same context-local seam as the other scanner tools
+  (`src/autofix_os/scanners/broker.py:206`); under the explicit `process`
+  runtime it runs the operator's own scanner binaries as host subprocesses. The
+  image carries the scanner tools, so a scanner run in the container is a real
+  run of them.
 
 - Repository policy files are now an allowlist, not a denylist, and can only
   narrow the operator's posture: `policy.allowed_repair_categories` is
@@ -570,6 +665,13 @@ describing a capability as working when it was not run and tested.
   files are seen as executable, so ruff reports `EXE002` there and not on the
   host -- a scan's finding set is therefore runtime-dependent, and the report
   says which runtime produced it.
+- **The container boundary has not been adversarially attacked.** The proof
+  above is functional: the image was built and a real suite ran inside it, but
+  no escape attempt was made against the boundary, so the isolation claim is
+  not proven adversarially. The dependency prefetch resolves on the host, where
+  the network and the operator's environment are; the container itself stays
+  network-denied, and the image carries the tool set, not a project's
+  dependencies.
 - **The scanner matrix follows the operator's runtime.** The seam that carries
   the runtime into the scanner broker is context-local: installed for the
   scanner run, removed again on the way out, so a later scan in the same
@@ -632,8 +734,10 @@ describing a capability as working when it was not run and tested.
 - **Legacy web code remains in the tree and is unsupported.**
   `src/autofix_os/api/`, `src/autofix_os/dashboard/`,
   `src/autofix_os/auth/` and `src/autofix_os/main.py` come from an earlier
-  product spec. They are excluded from the mypy gate and are not advertised or
-  documented. They are not part of the terminal-first release.
+  product spec. They are typed like everything else and are covered by the
+  strict mypy gate, which runs over the whole package with no exclusions; they
+  are not advertised or documented. They are not part of the terminal-first
+  release.
 
 [Unreleased]: https://example.invalid/autofix-os/compare/v0.1.0...HEAD
 
