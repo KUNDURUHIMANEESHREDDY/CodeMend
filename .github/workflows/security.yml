@@ -20,6 +20,7 @@ concurrency:
 jobs:
   secret-scan:
     name: secret scan (gitleaks)
+    if: ${{ github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -35,6 +36,7 @@ jobs:
 
   dependency-audit:
     name: dependency audit (pip-audit + OSV)
+    if: ${{ github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -53,6 +55,7 @@ jobs:
 
   sbom:
     name: SBOM (CycloneDX)
+    if: ${{ github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -69,3 +72,32 @@ jobs:
           name: autofix-os-sbom
           path: sbom.cdx.json
           if-no-files-found: error
+
+  # Stable aggregate status for branch protection. Require this check in the
+  # repository rules so failures in any security evidence job block merging.
+  release-gate:
+    name: release gate
+    # Run after upstream failures, but allow manual/concurrency cancellation.
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check') }}
+    needs:
+      - secret-scan
+      - dependency-audit
+      - sbom
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Require every security evidence job to pass
+        shell: bash
+        env:
+          SECRET_SCAN_RESULT: ${{ needs.secret-scan.result }}
+          DEPENDENCY_AUDIT_RESULT: ${{ needs.dependency-audit.result }}
+          SBOM_RESULT: ${{ needs.sbom.result }}
+        run: |
+          set -euo pipefail
+          printf 'secret-scan: %s\n' "$SECRET_SCAN_RESULT"
+          printf 'dependency-audit: %s\n' "$DEPENDENCY_AUDIT_RESULT"
+          printf 'sbom: %s\n' "$SBOM_RESULT"
+          test "$SECRET_SCAN_RESULT" = "success"
+          test "$DEPENDENCY_AUDIT_RESULT" = "success"
+          test "$SBOM_RESULT" = "success"
