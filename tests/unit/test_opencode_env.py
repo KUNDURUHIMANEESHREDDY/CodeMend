@@ -157,13 +157,7 @@ def test_version_probe_handles_empty_or_whitespace_output(
     stderr: str,
     expected: str | None,
 ) -> None:
-    monkeypatch.setattr(
-        opencode.subprocess,
-        "run",
-        lambda *_args, **_kwargs: SimpleNamespace(
-            returncode=0, stdout=stdout, stderr=stderr
-        ),
-    )
+    _capture(monkeypatch, stdout=stdout, stderr=stderr)
     provider = OpenCodeCLIProvider(data_sharing_consent=True)
     assert provider.version() == expected
 
