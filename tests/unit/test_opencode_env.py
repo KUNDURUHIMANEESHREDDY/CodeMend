@@ -20,8 +20,8 @@ from pydantic import BaseModel
 
 from autofix_os.config.schema import LLMConfig
 from autofix_os.llm import opencode
-from autofix_os.llm.contract import ProviderContractError
 from autofix_os.llm.budget import PriceTable
+from autofix_os.llm.contract import ProviderContractError
 from autofix_os.llm.llm import BudgetConfig
 from autofix_os.llm.opencode import OpenCodeCLIProvider
 
@@ -187,10 +187,20 @@ def test_invoke_attaches_redacted_prompt_file_and_deletes_it_after_use(
     assert not Path(captured["prompt_path"]).exists()
 
 
-def test_invoke_terminates_child_when_combined_output_exceeds_cap(
+@pytest.mark.parametrize(
+    ("stdout", "stderr"),
+    [
+        ("x" * 11, ""),
+        ("", "x" * 11),
+        ("x" * 6, "y" * 5),
+    ],
+)
+def test_invoke_kills_child_when_combined_output_exceeds_cap(
     monkeypatch: pytest.MonkeyPatch,
+    stdout: str,
+    stderr: str,
 ) -> None:
-    captured = _capture(monkeypatch, stdout="x" * 11, stderr="")
+    captured = _capture(monkeypatch, stdout=stdout, stderr=stderr)
 
     provider = OpenCodeCLIProvider(
         data_sharing_consent=True,
@@ -200,7 +210,7 @@ def test_invoke_terminates_child_when_combined_output_exceeds_cap(
         provider._invoke("small prompt", 5.0, max_tokens=100)
 
     assert excinfo.value.reason.value == "output_too_large"
-    assert captured.get("terminated") is True
+    assert captured.get("killed") is True
 
 
 def test_parse_accepts_open_code_newline_delimited_text_events() -> None:
