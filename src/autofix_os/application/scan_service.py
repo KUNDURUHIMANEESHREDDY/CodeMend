@@ -23,6 +23,7 @@ never reported as a clean scan.
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -81,6 +82,12 @@ def _report_was_truncated(result: Any) -> bool:
         f"{getattr(result, 'raw_stderr', '') or ''}"
     )
     return _TRUNCATION_MARKER in raw
+
+
+#: The wall-clock ceiling for one scan. The per-scanner budget bounds a
+#: single tool; this bounds the run, so a scan always reaches a terminal
+#: state instead of waiting for a tool that will not come back.
+SCAN_WALL_CLOCK_CAP_SECONDS = 900
 
 
 @dataclass
@@ -408,10 +415,67 @@ class ScanService:
                 tool_reason,
             )
 
-        for adapter in adapters:
+        # A scan must always reach a terminal state. The per-scanner budget
+        # bounds one tool; this bounds the run as a whole, so a slow tool
+        # cannot leave the run 'running' for tens of minutes.
+        scan_budget_seconds = max(
+            1,
+            min(
+                SCAN_WALL_CLOCK_CAP_SECONDS,
+                int(self.config.resources.wall_clock_timeout_seconds),
+            ),
+        )
+        scan_deadline = time.monotonic() + scan_budget_seconds
+
+        for index, adapter in enumerate(adapters):
+            if time.monotonic() >= scan_deadline:
+                # The run's budget is spent. The scanners that did not get to
+                # run are recorded as not run, so the report says what did
+                # not happen instead of waiting for tools that will not come
+                # back.
+                for pending in adapters[index:]:
+                    reason = (
+                        f"the scan's {scan_budget_seconds}s wall-clock budget was "
+                        "spent before it ran"
+                    )
+                    gap = f"Scanner '{pending.name}' did not run: {reason}"
+                    scanners_not_run.append(pending.name)
+                    gaps.append(gap)
+                    errors.append(gap)
+                    if pending.name not in optional_ids:
+                        required_failed.append(pending.name)
+                    spec = getattr(pending, "spec", None)
+                    scanner_documents.append(
+                        {
+                            "scanner_id": pending.name,
+                            "display_name": getattr(spec, "display_name", pending.name),
+                            "category": getattr(spec, "category", "unknown"),
+                            "capabilities": list(getattr(spec, "capabilities", ()) or ()),
+                            "status": "skipped",
+                            "scanner_version": None,
+                            "exit_code": None,
+                            "duration_seconds": 0.0,
+                            "command": [],
+                            "requires_network": bool(getattr(spec, "requires_network", False)),
+                            "supported_matrix": bool(getattr(spec, "supported", False)),
+                            "required": pending.name not in optional_ids,
+                            "findings_count": 0,
+                            "reason": reason,
+                            "artifact_id": None,
+                            "raw_output_checksum": None,
+                            "artifact_path": None,
+                        }
+                    )
+                break
+
             scanner_id = adapter.name
             start_time = datetime.now(UTC)
-            timeout = self.config.scanners.timeout_seconds
+            # A scanner may not outlive the run: it gets the smaller of its
+            # own budget and what is left of the run's.
+            timeout = min(
+                int(self.config.scanners.timeout_seconds),
+                max(1, int(scan_deadline - time.monotonic())),
+            )
             scanner_exec = ScannerExecution(
                 analysis_run_id=run.id,
                 scanner_name=scanner_id,

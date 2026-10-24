@@ -426,11 +426,11 @@ def test_history_and_purge_preview_do_not_delete(
 def test_accept_requires_an_explicit_approval(
     repo: Path, cli_env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from autofix_os.domain.errors import AutoFixError
-
     result = CliRunner().invoke(APP, ["accept", "latest", "--branch", "repofix/fix-x"])
-    assert isinstance(result.exception, AutoFixError), result.stdout
-    assert result.exception.exit_code == ExitCode.APPROVAL_REQUIRED
+    # The refusal is a result, not an exception: the documented exit code
+    # and a message the operator can see.
+    assert result.exit_code == ExitCode.APPROVAL_REQUIRED, result.stdout
+    assert "approval" in (result.stdout + result.stderr).lower()
 
 
 def test_plan_lists_findings_with_a_risk_tier(

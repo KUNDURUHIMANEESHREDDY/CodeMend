@@ -62,6 +62,7 @@ from autofix_os.patching.patcher import apply_unified_diff
 from autofix_os.repository.git_adapter import (
     create_worktree,
     get_head_sha,
+    normalize_patch_diff,
     remove_worktree,
 )
 from autofix_os.sandbox.executor import build_executor
@@ -1558,7 +1559,7 @@ class VerificationEngine:
         )
         patch_path = Path(handle.name)
         try:
-            handle.write(diff_text)
+            handle.write(normalize_patch_diff(diff_text))
             handle.close()
             check = run_command(
                 ["git", "apply", "--check", "--whitespace=nowarn", str(patch_path)],

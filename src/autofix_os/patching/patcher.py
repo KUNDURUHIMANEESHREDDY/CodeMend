@@ -5,6 +5,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from autofix_os.repository.git_adapter import normalize_patch_diff
+
 
 def apply_unified_diff(worktree: Path, diff_text: str) -> bool:
     """Apply a unified diff in the worktree. Returns True on success."""
@@ -16,7 +18,7 @@ def apply_unified_diff(worktree: Path, diff_text: str) -> bool:
         proc = subprocess.run(
             ["git", "apply", "--whitespace=nowarn", "-"],
             cwd=str(worktree),
-            input=diff_text.encode("utf-8", "surrogateescape"),
+            input=normalize_patch_diff(diff_text).encode("utf-8", "surrogateescape"),
             capture_output=True,
             timeout=60,
         )

@@ -36,6 +36,28 @@ from autofix_os.telemetry.logging import sanitize_terminal_string
 from autofix_os.verification.engine import VerificationEngine
 
 
+def report_command_error(ctx: Any, exc: AutoFixError) -> NoReturn:
+    """Render a domain error the way the CLI promises: a document and a code.
+
+    In JSON mode stdout carries the error document; the process exits with
+    the domain code (9 for a sandbox refusal, 8 for a missing approval)
+    instead of a generic 1. A refusal must never be an empty stdout and an
+    opaque traceback.
+    """
+    if ctx.json_mode:
+        render_json(
+            {
+                "status": "error",
+                "error": str(exc),
+                "exit_code": int(exc.exit_code),
+            },
+            ctx.console,
+        )
+    else:
+        ctx.console.print(f"[bold red]Error:[/bold red] {exc}")
+    raise typer.Exit(code=int(exc.exit_code))
+
+
 def register_application_commands(
     app: typer.Typer,
     export_app: typer.Typer,
@@ -808,17 +830,6 @@ def register_application_commands(
     # -----------------------------------------------------------------------
     # sandbox: build the image, prove the container path
     # -----------------------------------------------------------------------
-    def _sandbox_failure(ctx: Any, exc: AutoFixError) -> NoReturn:
-        """Report a sandbox failure with its exit code (9) and stop."""
-        if ctx.json_mode:
-            render_json(
-                {"status": "error", "error": str(exc), "exit_code": exc.exit_code},
-                ctx.console,
-            )
-        else:
-            ctx.console.print(f"[bold red]Error:[/bold red] {exc}")
-        raise typer.Exit(code=exc.exit_code)
-
     @sandbox_app.command(name="build")
     def sandbox_build_cmd(
         image: str = typer.Option(
@@ -839,7 +850,7 @@ def register_application_commands(
         try:
             built = build_sandbox_image(image=target)
         except AutoFixError as exc:
-            _sandbox_failure(ctx, exc)
+            report_command_error(ctx, exc)
 
         if ctx.json_mode:
             render_json({"status": "ok", "image": built}, ctx.console)
@@ -874,7 +885,7 @@ def register_application_commands(
         try:
             proof = prove_sandbox(config, target, image=image)
         except AutoFixError as exc:
-            _sandbox_failure(ctx, exc)
+            report_command_error(ctx, exc)
 
         if ctx.json_mode:
             render_json(

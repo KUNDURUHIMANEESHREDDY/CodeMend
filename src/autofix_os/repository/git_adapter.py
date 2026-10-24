@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,6 +11,79 @@ from pathlib import Path
 
 class GitError(Exception):
     """Raised when a git command fails."""
+
+
+#: A hunk header: ``@@ -12,7 +12,9 @@`` plus whatever context follows.
+_HUNK_HEADER = re.compile(r"^@@ -(?P<old_start>\d+)(?:,\d+)? \+(?P<new_start>\d+)(?:,\d+)? @@")
+
+
+def _is_context_line(line: str) -> bool:
+    """True for a context line, including the empty line some tools write."""
+    return line.startswith(" ") or line == ""
+
+
+def _recount_hunk_headers(lines: list[str]) -> list[str]:
+    """Rewrite every hunk header's line counts from the hunk body."""
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        header = _HUNK_HEADER.match(lines[index])
+        if header is None:
+            out.append(lines[index])
+            index += 1
+            continue
+        end = index + 1
+        while end < len(lines) and _HUNK_HEADER.match(lines[end]) is None:
+            end += 1
+        body = lines[index + 1 : end]
+        old = sum(1 for line in body if _is_context_line(line) or line.startswith("-"))
+        new = sum(1 for line in body if _is_context_line(line) or line.startswith("+"))
+        tail = lines[index][header.end() :]
+        out.append(
+            f"@@ -{header.group('old_start')},{old} "
+            f"+{header.group('new_start')},{new} @@{tail}"
+        )
+        out.extend(body)
+        index = end
+    return out
+
+
+def normalize_patch_diff(diff_text: str) -> str:
+    """Return *diff_text* with every hunk header's counts matching its body.
+
+    A diff that a model wrote rarely has the right line counts in its hunk
+    headers, and git rejects such a hunk as "corrupt" even when every
+    context line matches the file exactly. The counts are therefore fixed
+    here, from the hunk body, before git sees the patch.
+
+    The counting is done PER FILE. Git's own ``--recount`` decides where a
+    hunk ends by the line prefixes, so the ``---`` header of the next file
+    reads as a removed line and the hunk swallows the file boundary: a diff
+    with several files and no context lines -- what a model writes -- then
+    does not apply at all.
+
+    Nothing about which lines a patch touches changes: the context lines
+    still have to match, so a patch that does not belong where it claims
+    still fails to apply.
+    """
+    lines = diff_text.splitlines(keepends=True)
+    starts = [
+        index
+        for index in range(len(lines) - 1)
+        if lines[index].startswith("--- ") and lines[index + 1].startswith("+++ ")
+    ]
+    if not starts:
+        return diff_text
+    sections: list[list[str]] = []
+    if starts[0] > 0:
+        sections.append(lines[: starts[0]])
+    for number, start in enumerate(starts):
+        end = starts[number + 1] if number + 1 < len(starts) else len(lines)
+        sections.append(lines[start:end])
+    counted: list[str] = []
+    for section in sections:
+        counted.extend(_recount_hunk_headers(section))
+    return "".join(counted)
 
 
 def _run(args: list[str], cwd: Path, timeout: int = 30, text: bool = True) -> str:
@@ -356,7 +430,7 @@ def apply_patch_to_new_branch(repo_path: Path, patch_diff: str, new_branch: str,
         apply_proc = subprocess.run(
             ["git", "apply", "--whitespace=nowarn", "-"],
             cwd=str(temp_dir),
-            input=patch_diff.encode("utf-8", "surrogateescape"),
+            input=normalize_patch_diff(patch_diff).encode("utf-8", "surrogateescape"),
             capture_output=True,
             timeout=30,
             check=False,
