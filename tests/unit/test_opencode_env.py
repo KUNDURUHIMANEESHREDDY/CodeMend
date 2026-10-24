@@ -41,6 +41,11 @@ def _capture(monkeypatch: pytest.MonkeyPatch, stdout: str = '{"ok": 1}') -> dict
     return captured
 
 
+def test_provider_exposes_public_cost_accounting() -> None:
+    provider = OpenCodeCLIProvider(data_sharing_consent=True)
+    assert provider.total_cost_cents == 0.0
+
+
 def test_invoke_scrubs_credentials_from_the_child_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
