@@ -41,9 +41,25 @@ def _capture(monkeypatch: pytest.MonkeyPatch, stdout: str = '{"ok": 1}') -> dict
     return captured
 
 
-def test_provider_exposes_public_cost_accounting() -> None:
-    provider = OpenCodeCLIProvider(data_sharing_consent=True)
+def test_provider_exposes_public_cost_accounting(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = _capture(monkeypatch, stdout='{"ok": true}')
+    provider = OpenCodeCLIProvider(
+        model="test-model",
+        data_sharing_consent=True,
+        price_table=PriceTable.from_flat_rate(0.01),
+    )
     assert provider.total_cost_cents == 0.0
+
+    response = provider.generate_structured(
+        "return a small JSON response",
+        _LiveOpenCodePayload,
+        budget=BudgetConfig(max_tokens=64, timeout_seconds=5, max_cost_cents=100.0),
+    )
+
+    assert response.parsed.ok is True
+    assert response.usage.estimated_cost_cents > 0
+    assert provider.total_cost_cents == pytest.approx(response.usage.estimated_cost_cents)
+    assert captured["prompt_exists_during_call"] is True
 
 
 def test_invoke_scrubs_credentials_from_the_child_environment(
