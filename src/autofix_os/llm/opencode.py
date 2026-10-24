@@ -36,6 +36,7 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, TypeVar
@@ -50,7 +51,9 @@ from autofix_os.domain.errors import (
 )
 from autofix_os.llm.budget import BudgetLedger, PriceTable, estimate_tokens
 from autofix_os.llm.contract import (
+    ContractViolationReason,
     OutputBudget,
+    ProviderContractError,
     ProviderHealth,
     check_output_budget,
     validate_provider_output,
@@ -85,6 +88,93 @@ _CHILD_ENV = build_child_env
 #: neutral scratch directory instead of whatever repository the caller happens
 #: to be standing in.
 SAFE_CWD = Path(tempfile.gettempdir())
+
+
+def _run_bounded(
+    argv: list[str],
+    *,
+    timeout: float,
+    max_output_bytes: int,
+    env: dict[str, str],
+    cwd: str,
+) -> tuple[str, str, int, bool]:
+    """Run a child while draining stdout/stderr under one combined byte cap.
+
+    Reader threads keep both pipes moving to avoid deadlocks. Once the combined
+    cap is crossed, the child is terminated and subsequent bytes are drained
+    but not retained, so a noisy CLI cannot grow memory without bound.
+    """
+    process = subprocess.Popen(
+        argv,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        shell=False,
+        env=env,
+        cwd=cwd,
+        bufsize=0,
+    )
+    assert process.stdout is not None
+    assert process.stderr is not None
+
+    captured = {"stdout": bytearray(), "stderr": bytearray()}
+    total_bytes = 0
+    lock = threading.Lock()
+    exceeded = threading.Event()
+
+    def drain(name: str, stream: Any) -> None:
+        nonlocal total_bytes
+        while True:
+            try:
+                chunk = stream.read(8192)
+            except (OSError, ValueError):
+                return
+            if not chunk:
+                return
+            with lock:
+                if exceeded.is_set():
+                    continue
+                remaining = max_output_bytes - total_bytes
+                if len(chunk) > remaining:
+                    if remaining > 0:
+                        captured[name].extend(chunk[:remaining])
+                        total_bytes += remaining
+                    exceeded.set()
+                    try:
+                        process.terminate()
+                    except OSError:
+                        pass
+                else:
+                    captured[name].extend(chunk)
+                    total_bytes += len(chunk)
+
+    readers = [
+        threading.Thread(target=drain, args=("stdout", process.stdout), daemon=True),
+        threading.Thread(target=drain, args=("stderr", process.stderr), daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+
+    try:
+        returncode = process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        raise
+    finally:
+        for reader in readers:
+            reader.join(timeout=2)
+        for stream in (process.stdout, process.stderr):
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    return (
+        captured["stdout"].decode("utf-8", errors="replace"),
+        captured["stderr"].decode("utf-8", errors="replace"),
+        returncode,
+        exceeded.is_set(),
+    )
 
 
 class OpenCodeCLIProvider:
@@ -223,15 +313,10 @@ class OpenCodeCLIProvider:
 
             argv = self._argv(prompt_path)
             try:
-                completed = subprocess.run(  # noqa: S603 - fixed argv, no shell
+                stdout, stderr, returncode, output_exceeded = _run_bounded(
                     argv,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
                     timeout=timeout,
-                    shell=False,
-                    check=False,
+                    max_output_bytes=self.max_output_bytes,
                     env=_CHILD_ENV(),
                     cwd=str(SAFE_CWD),
                 )
@@ -252,14 +337,21 @@ class OpenCodeCLIProvider:
         except OSError as exc:
             raise ProviderUnavailableError(f"Failed to start the opencode CLI: {exc}") from exc
 
-        stdout = completed.stdout or ""
-        stderr = completed.stderr or ""
-        if completed.returncode != 0:
+        if output_exceeded:
+            raise ProviderContractError(
+                ContractViolationReason.OUTPUT_TOO_LARGE,
+                field_path="opencode output",
+                detail=(
+                    "combined stdout/stderr exceeded the configured "
+                    f"{self.max_output_bytes}-byte cap; the process was terminated"
+                ),
+            )
+        if returncode != 0:
             lowered = stderr.lower()
             if "rate limit" in lowered or "429" in lowered:
                 raise RateLimitError("The opencode CLI reported a rate limit.")
             raise ProviderUnavailableError(
-                f"The opencode CLI exited with code {completed.returncode}: "
+                f"The opencode CLI exited with code {returncode}: "
                 f"{redact_string(stderr.strip())[:400]}"
             )
         # Reject oversized/truncated output rather than validating a fragment.
