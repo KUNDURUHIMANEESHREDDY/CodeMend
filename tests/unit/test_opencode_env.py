@@ -110,6 +110,31 @@ def test_version_probe_scrubs_the_environment_too(monkeypatch: pytest.MonkeyPatc
     assert "GITHUB_TOKEN" not in captured["env"]
 
 
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "expected"),
+    [
+        ("", "", None),
+        ("   \\n", "", None),
+        ("   \\n", "OpenCode 1.2.3\\n", "OpenCode 1.2.3"),
+    ],
+)
+def test_version_probe_handles_empty_or_whitespace_output(
+    monkeypatch: pytest.MonkeyPatch,
+    stdout: str,
+    stderr: str,
+    expected: str | None,
+) -> None:
+    monkeypatch.setattr(
+        opencode.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0, stdout=stdout, stderr=stderr
+        ),
+    )
+    provider = OpenCodeCLIProvider(data_sharing_consent=True)
+    assert provider.version() == expected
+
+
 def test_invoke_attaches_redacted_prompt_file_and_deletes_it_after_use(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
