@@ -157,9 +157,23 @@ class OpenCodeCLIProvider:
         )
 
     # -- invocation --------------------------------------------------------
-    def _argv(self) -> list[str]:
-        argv = [self.executable, "run", "--model", self.model, "--format", "json", *self.extra_args]
-        return argv
+    def _argv(self, prompt_file: Path) -> list[str]:
+        # OpenCode's documented run command receives its message as an
+        # argument and --file attaches the prompt. Passing only a short
+        # instruction avoids command-line truncation while the redacted prompt
+        # stays in a temporary file.
+        return [
+            self.executable,
+            "run",
+            "--model",
+            self.model,
+            "--format",
+            "json",
+            *self.extra_args,
+            "--file",
+            str(prompt_file),
+            "Follow the attached task prompt exactly and return only the requested JSON object.",
+        ]
 
     def _invoke(
         self, prompt: str, timeout: float, *, max_tokens: int
@@ -171,21 +185,38 @@ class OpenCodeCLIProvider:
                 "data_sharing_consent = true."
             )
         safe_prompt = redact_string(prompt)
-        argv = self._argv()
+        prompt_path: Path | None = None
         try:
-            completed = subprocess.run(  # noqa: S603 - argv array, shell disabled
-                argv,
-                input=safe_prompt,
-                capture_output=True,
-                text=True,
+            with tempfile.NamedTemporaryFile(
+                mode="w",
                 encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-                shell=False,
-                check=False,
-                env=_CHILD_ENV(),
-                cwd=str(SAFE_CWD),
-            )
+                suffix=".txt",
+                prefix="autofix-opencode-prompt-",
+                dir=str(SAFE_CWD),
+                delete=False,
+            ) as prompt_file:
+                prompt_file.write(safe_prompt)
+                prompt_path = Path(prompt_file.name)
+
+            argv = self._argv(prompt_path)
+            try:
+                completed = subprocess.run(  # noqa: S603 - fixed argv, no shell
+                    argv,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=timeout,
+                    shell=False,
+                    check=False,
+                    env=_CHILD_ENV(),
+                    cwd=str(SAFE_CWD),
+                )
+            finally:
+                # The attached prompt may contain repository context. Always
+                # remove the temporary copy, including on timeout or failure.
+                if prompt_path is not None:
+                    prompt_path.unlink(missing_ok=True)
         except FileNotFoundError as exc:
             raise ProviderUnavailableError(
                 f"The opencode CLI was not found at '{self.executable}'. Install it or set "
@@ -208,8 +239,7 @@ class OpenCodeCLIProvider:
                 f"The opencode CLI exited with code {completed.returncode}: "
                 f"{redact_string(stderr.strip())[:400]}"
             )
-        # The previous revision silently truncated an oversized completion. A
-        # truncated payload cannot be validated honestly, so it is rejected.
+        # Reject oversized/truncated output rather than validating a fragment.
         check_output_budget(
             stdout,
             OutputBudget(max_bytes=self.max_output_bytes, max_tokens=max_tokens),
@@ -217,14 +247,70 @@ class OpenCodeCLIProvider:
         )
         return self._parse(stdout), stdout
 
+    @staticmethod
+    def _text_from_events(events: list[dict[str, Any]]) -> str:
+        """Extract final text from OpenCode's newline-delimited JSON events.
+
+        OpenCode emits updated text parts inside type=text events. The most
+        recent value for each part is its accumulated text. Compatible CLIs
+        that emit text_delta events are supported as well.
+        """
+        parts: dict[str, str] = {}
+        deltas: list[str] = []
+        for event in events:
+            part = event.get("part")
+            event_type = event.get("type")
+            if isinstance(part, dict) and part.get("type") == "text":
+                value = part.get("text")
+                if isinstance(value, str):
+                    part_id = str(part.get("id") or f"part-{len(parts)}")
+                    parts[part_id] = value
+            elif event_type in {"text_delta", "text-delta"}:
+                value = event.get("text")
+                if not isinstance(value, str):
+                    value = event.get("delta")
+                if isinstance(value, str):
+                    deltas.append(value)
+        if parts:
+            return "".join(parts.values())
+        return "".join(deltas)
+
     def _parse(self, stdout: str) -> dict[str, Any]:
         text = stdout.strip()
         if not text:
             raise ProviderUnavailableError("The opencode CLI returned no output.")
         try:
-            parsed = json.loads(text)
+            parsed: Any = json.loads(text)
+            # A single JSON event is also one valid JSON document and must be unwrapped.
+            if isinstance(parsed, dict) and isinstance(parsed.get("part"), dict):
+                text_output = self._text_from_events([parsed])
+                if text_output:
+                    parsed = self._parse_fenced(text_output)
         except json.JSONDecodeError:
-            parsed = self._parse_fenced(text)
+            lines = [line.strip() for line in text.splitlines() if line.strip()]
+            events: list[dict[str, Any]] = []
+            for line in lines:
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    events = []
+                    break
+                if not isinstance(event, dict):
+                    events = []
+                    break
+                events.append(event)
+            if events and any(isinstance(event.get("part"), dict) for event in events):
+                text_output = self._text_from_events(events)
+                if not text_output:
+                    raise ProviderUnavailableError(
+                        "The opencode CLI returned JSON events but no text completion."
+                    )
+                try:
+                    parsed = json.loads(text_output.strip())
+                except json.JSONDecodeError:
+                    parsed = self._parse_fenced(text_output)
+            else:
+                parsed = self._parse_fenced(text)
         if not isinstance(parsed, dict):
             raise ProviderUnavailableError(
                 "The opencode CLI returned a JSON value that is not an object; it cannot be "
