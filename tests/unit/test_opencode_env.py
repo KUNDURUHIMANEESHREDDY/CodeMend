@@ -187,6 +187,15 @@ def test_invoke_attaches_redacted_prompt_file_and_deletes_it_after_use(
     assert not Path(captured["prompt_path"]).exists()
 
 
+@pytest.mark.parametrize("max_output_bytes", [0, -1])
+def test_provider_rejects_non_positive_output_limit(max_output_bytes: int) -> None:
+    with pytest.raises(ValueError, match="max_output_bytes must be a positive integer"):
+        OpenCodeCLIProvider(
+            data_sharing_consent=True,
+            max_output_bytes=max_output_bytes,
+        )
+
+
 @pytest.mark.parametrize(
     ("stdout", "stderr"),
     [
