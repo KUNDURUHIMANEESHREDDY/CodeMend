@@ -145,3 +145,19 @@ jobs:
           autofix version
           autofix --help > /dev/null
           echo "locked install OK"
+
+  required:
+    name: required
+    if: ${{ always() && (github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check') }}
+    needs: [gate, locked-install]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail closed unless every platform and locked-install lane passed
+        env:
+          MATRIX_RESULT: ${{ needs.gate.result }}
+          LOCKED_RESULT: ${{ needs['locked-install'].result }}
+        shell: bash
+        run: |
+          printf 'Platform matrix: %s\\nLocked install: %s\\n' "$MATRIX_RESULT" "$LOCKED_RESULT"
+          test "$MATRIX_RESULT" = success
+          test "$LOCKED_RESULT" = success
