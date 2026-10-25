@@ -110,7 +110,11 @@ def _kill_process_tree(process: Any) -> None:
         return
 
     if os.name == "nt":
-        system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\\Windows"
+        system_root = (
+            os.environ.get("SystemRoot")
+            or os.environ.get("WINDIR")
+            or r"C:\Windows"
+        )
         taskkill = Path(system_root) / "System32" / "taskkill.exe"
         try:
             result = subprocess.run(
@@ -155,7 +159,7 @@ def _run_bounded(
     """Run a child while draining stdout/stderr under one combined byte cap.
 
     Reader threads keep both pipes moving to avoid deadlocks. Once the combined
-    cap is crossed, the child is terminated and subsequent bytes are drained
+    cap is crossed, the process tree is terminated and subsequent bytes are drained
     but not retained, so a noisy CLI cannot grow memory without bound.
     """
     popen_options: dict[str, Any] = {}
