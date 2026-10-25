@@ -232,8 +232,18 @@ def _run_bounded(
         process.wait()
         raise
     finally:
+        # A CLI can exit while a descendant still owns an inherited pipe. Do
+        # not leave that process or its reader threads behind after a nominally
+        # successful exit: allow a short drain window, then terminate the
+        # isolated process tree and join readers within a second bounded window.
+        drain_deadline = time.monotonic() + 1.0
         for reader in readers:
-            reader.join(timeout=2)
+            reader.join(timeout=max(0.0, drain_deadline - time.monotonic()))
+        if any(reader.is_alive() for reader in readers):
+            _kill_process_tree(process)
+            cleanup_deadline = time.monotonic() + 1.0
+            for reader in readers:
+                reader.join(timeout=max(0.0, cleanup_deadline - time.monotonic()))
         for stream in (process.stdout, process.stderr):
             try:
                 stream.close()
