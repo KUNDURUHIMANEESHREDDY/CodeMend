@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 import tempfile
 import threading
@@ -93,6 +94,56 @@ _CHILD_ENV = build_child_env
 SAFE_CWD = Path(tempfile.gettempdir())
 
 
+def _kill_process_tree(process: Any) -> None:
+    """Kill a CLI and its descendants without invoking a shell.
+
+    On POSIX the process starts a new session, so its process group is isolated.
+    On Windows, taskkill /T is used with a fully qualified system path. If tree
+    termination is unavailable, fall back to killing the direct child.
+    """
+    pid = getattr(process, "pid", None)
+    if not isinstance(pid, int) or pid <= 0:
+        try:
+            process.kill()
+        except OSError:
+            pass
+        return
+
+    if os.name == "nt":
+        system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\\Windows"
+        taskkill = Path(system_root) / "System32" / "taskkill.exe"
+        try:
+            result = subprocess.run(
+                [str(taskkill), "/PID", str(pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                shell=False,
+                timeout=2,
+                check=False,
+            )
+            if result.returncode == 0:
+                return
+        except (OSError, subprocess.SubprocessError):
+            pass
+    else:
+        try:
+            # The child is launched with start_new_session=True, making pid
+            # the isolated process-group ID. Kill even if the direct child has
+            # already exited: a descendant may still own an inherited pipe.
+            os.killpg(pid, signal.SIGKILL)
+            return
+        except ProcessLookupError:
+            return
+        except OSError:
+            pass
+
+    try:
+        process.kill()
+    except OSError:
+        pass
+
+
 def _run_bounded(
     argv: list[str],
     *,
@@ -107,6 +158,16 @@ def _run_bounded(
     cap is crossed, the child is terminated and subsequent bytes are drained
     but not retained, so a noisy CLI cannot grow memory without bound.
     """
+    popen_options: dict[str, Any] = {}
+    if os.name == "nt":
+        # A separate Windows process group lets taskkill /T terminate CLI
+        # descendants when the output cap or timeout is reached.
+        popen_options["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        # Give the child its own process group so grandchildren cannot keep
+        # inherited stdout/stderr pipes open after the direct child is killed.
+        popen_options["start_new_session"] = True
+
     process = subprocess.Popen(
         argv,
         stdout=subprocess.PIPE,
@@ -115,6 +176,7 @@ def _run_bounded(
         env=env,
         cwd=cwd,
         bufsize=0,
+        **popen_options,
     )
     assert process.stdout is not None
     assert process.stderr is not None
@@ -145,7 +207,7 @@ def _run_bounded(
                     try:
                         # Kill immediately: a child that ignores SIGTERM must
                         # not keep consuming CPU after crossing the hard cap.
-                        process.kill()
+                        _kill_process_tree(process)
                     except OSError:
                         pass
                 else:
@@ -162,7 +224,7 @@ def _run_bounded(
     try:
         returncode = process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        process.kill()
+        _kill_process_tree(process)
         process.wait()
         raise
     finally:
