@@ -158,6 +158,6 @@ jobs:
           LOCKED_RESULT: ${{ needs['locked-install'].result }}
         shell: bash
         run: |
-          printf 'Platform matrix: %s\\nLocked install: %s\\n' "$MATRIX_RESULT" "$LOCKED_RESULT"
+          printf 'Platform matrix: %s\nLocked install: %s\n' "$MATRIX_RESULT" "$LOCKED_RESULT"
           test "$MATRIX_RESULT" = success
           test "$LOCKED_RESULT" = success
