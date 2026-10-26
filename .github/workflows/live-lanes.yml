@@ -135,6 +135,16 @@ jobs:
           git push origin --delete autofix/live-contract-check 2>$null
           exit 0
 
+      - name: Remove temporary GitHub CLI credentials
+        if: always()
+        run: |
+          $ErrorActionPreference = 'Continue'
+          # GH_CONFIG_DIR is scoped to this job's workspace. Remove the token
+          # file even when setup or the live contract failed part-way through.
+          if (Test-Path -LiteralPath $env:GH_CONFIG_DIR) {
+            Remove-Item -LiteralPath $env:GH_CONFIG_DIR -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
   llm-provider:
     name: live LLM provider (self-hosted)
     runs-on: [self-hosted, windows]
