@@ -1,0 +1,28 @@
+from pathlib import Path
+
+WORKFLOW = Path(".github/workflows/live-lanes.yml")
+
+
+def test_live_contract_and_llm_provider_have_separate_permission_scopes() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+
+    assert "  github-contract:" in workflow
+    assert "  llm-provider:" in workflow
+    assert "      pull-requests: write" in workflow
+    assert "    permissions:\n      contents: read" in workflow
+
+
+def test_local_router_failure_is_reported_without_masking_a_valid_fallback() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+
+    assert "Add-Content -Path $env:GITHUB_OUTPUT -Value ('result=' + $preflightResult)" in workflow
+    assert "steps.llm_preflight.outputs.result == 'failure'" in workflow
+    assert "steps.llm_direct_fallback.outcome == 'success'" in workflow
+
+
+def test_real_provider_call_requires_a_verified_route_or_fallback() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+
+    assert "steps.llm_preflight.outputs.result == 'success' || steps.llm_direct_fallback.outcome == 'success'" in workflow
+    assert "direct fallback refused: the configured endpoint is not loopback" in workflow
+    assert "no credential was printed or forwarded" in workflow
