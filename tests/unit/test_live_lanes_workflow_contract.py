@@ -5,11 +5,13 @@ WORKFLOW = Path(".github/workflows/live-lanes.yml")
 
 def test_live_contract_and_llm_provider_have_separate_permission_scopes() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
+    github_contract, llm_provider = workflow.split("  llm-provider:", maxsplit=1)
+    provider_header = llm_provider.split("    steps:", maxsplit=1)[0]
 
-    assert "  github-contract:" in workflow
-    assert "  llm-provider:" in workflow
-    assert "      pull-requests: write" in workflow
-    assert "    permissions:\n      contents: read" in workflow
+    assert "  github-contract:" in github_contract
+    assert "    permissions:\n      contents: write\n      pull-requests: write" in github_contract
+    assert "    permissions:\n      contents: read" in provider_header
+    assert "needs:" not in provider_header
 
 
 def test_local_router_failure_is_reported_without_masking_a_valid_fallback() -> None:
