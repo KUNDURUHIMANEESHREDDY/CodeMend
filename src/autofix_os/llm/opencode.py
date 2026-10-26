@@ -605,7 +605,9 @@ class OpenCodeCLIProvider:
             retries_attempted=attempts,
             fallback_used=False,
         )
-        self.call_history.append({"prompt": prompt, "parsed": parsed, "usage": usage})
+        # Keep retained history consistent with the redacted prompt sent to the CLI.
+        # Prompts can contain repository secrets even when subprocess input is sanitized.
+        self.call_history.append({"prompt": redact_string(prompt), "parsed": parsed, "usage": usage})
         return LLMResponse(parsed=parsed, raw_content=raw, usage=usage, metadata=metadata)
 
 
