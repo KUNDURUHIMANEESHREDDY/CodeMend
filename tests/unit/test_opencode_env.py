@@ -249,6 +249,29 @@ class _LiveOpenCodePayload(BaseModel):
     ok: bool
 
 
+def test_call_history_redacts_prompt_before_retaining_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = OpenCodeCLIProvider(data_sharing_consent=True)
+    monkeypatch.setattr(
+        provider,
+        "_invoke",
+        lambda prompt, timeout, *, max_tokens: ({"ok": True}, '{"ok": true}'),
+    )
+    prompt = "Inspect this config; API key is sk-secret-do-not-include"
+
+    response = provider.generate_structured(
+        prompt,
+        _LiveOpenCodePayload,
+        budget=BudgetConfig(max_tokens=512, timeout_seconds=5),
+    )
+
+    assert response.parsed.ok is True
+    retained_prompt = provider.call_history[-1]["prompt"]
+    assert "sk-secret-do-not-include" not in retained_prompt
+    assert "[REDACTED_API_KEY]" in retained_prompt
+
+
 @pytest.mark.skipif(
     os.environ.get("AUTOFIX_LIVE_OPENCODE_TESTS") != "1",
     reason="set AUTOFIX_LIVE_OPENCODE_TESTS=1 to run the authenticated OpenCode CLI test",
