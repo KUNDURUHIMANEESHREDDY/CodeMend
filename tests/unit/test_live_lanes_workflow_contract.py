@@ -28,3 +28,13 @@ def test_real_provider_call_requires_a_verified_route_or_fallback() -> None:
     assert "steps.llm_preflight.outputs.result == 'success' || steps.llm_direct_fallback.outcome == 'success'" in workflow
     assert "direct fallback refused: the configured endpoint is not loopback" in workflow
     assert "no credential was printed or forwarded" in workflow
+
+def test_github_cli_token_file_is_removed_even_when_contract_fails() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    github_contract = workflow.split("  llm-provider:", maxsplit=1)[0]
+    cleanup = github_contract.split("- name: Remove temporary GitHub CLI credentials", maxsplit=1)
+
+    assert len(cleanup) == 2, "the self-hosted job must clean its persisted token file"
+    cleanup_step = cleanup[1].split("    steps:", maxsplit=1)[0]
+    assert "if: always()" in cleanup_step
+    assert "Remove-Item -LiteralPath $env:GH_CONFIG_DIR -Recurse -Force" in cleanup_step
