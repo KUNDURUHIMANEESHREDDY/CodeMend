@@ -151,3 +151,28 @@ jobs:
           autofix version
           autofix --help > /dev/null
           echo "locked install OK"
+
+  required:
+    name: required
+    # Stable release check: every platform/Python matrix lane and the locked
+    # runtime installation must pass. Run after failures so the check itself
+    # reports a failure instead of being silently skipped.
+    if: ${{ always() && (github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check') }}
+    needs: [gate, locked-install]
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - name: Fail closed unless all CI evidence jobs passed
+        shell: bash
+        env:
+          MATRIX_RESULT: ${{ needs.gate.result }}
+          LOCKED_INSTALL_RESULT: ${{ needs.locked-install.result }}
+        run: |
+          set -euo pipefail
+          printf 'platform/python matrix: %s\\n' "$MATRIX_RESULT"
+          printf 'locked install: %s\\n' "$LOCKED_INSTALL_RESULT"
+          test "$MATRIX_RESULT" = "success"
+          test "$LOCKED_INSTALL_RESULT" = "success"
+          echo "All required CI evidence jobs passed."
