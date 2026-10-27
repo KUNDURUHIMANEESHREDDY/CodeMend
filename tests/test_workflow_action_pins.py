@@ -51,5 +51,26 @@ class WorkflowActionPinTests(unittest.TestCase):
         self.assertEqual(1, len(failures))
 
 
+    def test_quoted_full_commit_sha_is_accepted(self) -> None:
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        for quote in ("'", '"'):
+            with self.subTest(quote=quote):
+                failures = self.check(
+                    "jobs:\\n  build:\\n    steps:\\n"
+                    f"      - uses: {quote}actions/checkout@{sha}{quote}\\n"
+                )
+                self.assertEqual([], failures)
+
+    def test_quoted_mutable_tag_is_rejected(self) -> None:
+        for quote in ("'", '"'):
+            with self.subTest(quote=quote):
+                failures = self.check(
+                    "jobs:\\n  build:\\n    steps:\\n"
+                    f"      - uses: {quote}actions/checkout@v7{quote}\\n"
+                )
+                self.assertEqual(1, len(failures))
+                self.assertIn("actions/checkout@v7", failures[0])
+
+
 if __name__ == "__main__":
     unittest.main()
