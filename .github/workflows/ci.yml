@@ -171,8 +171,8 @@ jobs:
           LOCKED_INSTALL_RESULT: ${{ needs.locked-install.result }}
         run: |
           set -euo pipefail
-          printf 'platform/python matrix: %s\\n' "$MATRIX_RESULT"
-          printf 'locked install: %s\\n' "$LOCKED_INSTALL_RESULT"
+          echo "platform/python matrix: $MATRIX_RESULT"
+          echo "locked install: $LOCKED_INSTALL_RESULT"
           test "$MATRIX_RESULT" = "success"
           test "$LOCKED_INSTALL_RESULT" = "success"
           echo "All required CI evidence jobs passed."
