@@ -56,8 +56,8 @@ class WorkflowActionPinTests(unittest.TestCase):
         for quote in ("'", '"'):
             with self.subTest(quote=quote):
                 failures = self.check(
-                    "jobs:\\n  build:\\n    steps:\\n"
-                    f"      - uses: {quote}actions/checkout@{sha}{quote}\\n"
+                    "jobs:\n  build:\n    steps:\n"
+                    f"      - uses: {quote}actions/checkout@{sha}{quote}\n"
                 )
                 self.assertEqual([], failures)
 
@@ -65,8 +65,8 @@ class WorkflowActionPinTests(unittest.TestCase):
         for quote in ("'", '"'):
             with self.subTest(quote=quote):
                 failures = self.check(
-                    "jobs:\\n  build:\\n    steps:\\n"
-                    f"      - uses: {quote}actions/checkout@v7{quote}\\n"
+                    "jobs:\n  build:\n    steps:\n"
+                    f"      - uses: {quote}actions/checkout@v7{quote}\n"
                 )
                 self.assertEqual(1, len(failures))
                 self.assertIn("actions/checkout@v7", failures[0])
