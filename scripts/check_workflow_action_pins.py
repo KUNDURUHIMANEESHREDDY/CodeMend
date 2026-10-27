@@ -7,7 +7,9 @@ import re
 import sys
 from pathlib import Path
 
-USE_LINE = re.compile(r"^\s*(?:-\s*)?uses:\s*([^\s#]+)")
+USE_LINE = re.compile(
+    r'''^\s*(?:-\s*)?uses:\s*(?:(?P<single>'[^']+')|(?P<double>"[^"]+")|(?P<bare>[^\s#]+))'''
+)
 FULL_ACTION_SHA = re.compile(r"^[^@\s]+@[0-9a-fA-F]{40}$")
 DOCKER_DIGEST = re.compile(r"^docker://.+@sha256:[0-9a-f]{64}$")
 
@@ -25,7 +27,15 @@ def find_unpinned_actions(workflows_dir: Path) -> list[str]:
             match = USE_LINE.match(line)
             if match is None:
                 continue
-            reference = match.group(1)
+            reference = (
+                match.group("single")
+                or match.group("double")
+                or match.group("bare")
+            )
+            if reference is None:
+                continue
+            if reference.startswith(("'", '"')) and reference[-1:] == reference[:1]:
+                reference = reference[1:-1]
             if reference.startswith("./"):
                 continue
             if FULL_ACTION_SHA.fullmatch(reference) or DOCKER_DIGEST.fullmatch(
