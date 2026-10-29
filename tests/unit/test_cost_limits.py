@@ -80,6 +80,15 @@ def test_model_prices_reject_non_finite_or_negative_rates(field: str, invalid_ra
         ModelPrice(**{field: invalid_rate})
 
 
+@pytest.mark.parametrize(
+    "invalid_rate",
+    [float("nan"), float("inf"), -0.01, 10**1000, True, "1.0"],
+)
+def test_flat_rate_rejects_invalid_or_overflowing_values(invalid_rate: object) -> None:
+    with pytest.raises(ValueError, match="cents_per_token"):
+        PriceTable.from_flat_rate(invalid_rate)  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize("invalid_cap", [float("nan"), float("inf"), float("-inf"), 10**1000])
 def test_budget_caps_reject_non_finite_values(invalid_cap: float) -> None:
     with pytest.raises(ValueError, match="must be finite"):
