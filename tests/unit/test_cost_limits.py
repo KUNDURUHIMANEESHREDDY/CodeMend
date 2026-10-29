@@ -73,6 +73,13 @@ def _provider(**kwargs: object) -> _CountingProvider:
     return _CountingProvider(**options)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize("field", ["input_cents_per_million", "output_cents_per_million"])
+@pytest.mark.parametrize("invalid_rate", [float("nan"), float("inf"), -0.01])
+def test_model_prices_reject_non_finite_or_negative_rates(field: str, invalid_rate: float) -> None:
+    with pytest.raises(ValueError, match="finite, non-negative"):
+        ModelPrice(**{field: invalid_rate})
+
+
 # ---------------------------------------------------------------------------
 # before the call
 # ---------------------------------------------------------------------------
