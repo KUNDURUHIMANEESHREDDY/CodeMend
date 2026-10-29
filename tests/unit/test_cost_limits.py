@@ -80,6 +80,28 @@ def test_model_prices_reject_non_finite_or_negative_rates(field: str, invalid_ra
         ModelPrice(**{field: invalid_rate})
 
 
+@pytest.mark.parametrize("invalid_cap", [float("nan"), float("inf"), float("-inf")])
+def test_budget_caps_reject_non_finite_values(invalid_cap: float) -> None:
+    with pytest.raises(ValueError, match="must be finite"):
+        BudgetLedger(price_table=_price_table(), max_cost_cents_per_run=invalid_cap)
+
+    ledger = BudgetLedger(price_table=_price_table())
+    with pytest.raises(ValueError, match="must be finite"):
+        ledger.preflight(
+            model=MODEL,
+            estimated_prompt_tokens=1,
+            max_completion_tokens=1,
+            max_cost_cents=invalid_cap,
+        )
+    with pytest.raises(ValueError, match="must be finite"):
+        ledger.settle(
+            model=MODEL,
+            prompt_tokens=1,
+            completion_tokens=1,
+            max_cost_cents=invalid_cap,
+        )
+
+
 # ---------------------------------------------------------------------------
 # before the call
 # ---------------------------------------------------------------------------
