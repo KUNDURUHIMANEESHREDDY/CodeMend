@@ -161,7 +161,14 @@ class PriceTable:
     @classmethod
     def from_flat_rate(cls, cents_per_token: float) -> PriceTable:
         """A table where every model costs *cents_per_token*."""
-        per_million = cents_per_token * 1_000_000.0
+        if not _is_finite_number(cents_per_token) or cents_per_token < 0:
+            raise ValueError("cents_per_token must be a finite, non-negative number")
+        try:
+            per_million = cents_per_token * 1_000_000.0
+        except OverflowError:
+            raise ValueError("cents_per_token must produce a finite model price") from None
+        if not _is_finite_number(per_million):
+            raise ValueError("cents_per_token must produce a finite model price")
         return cls({}, default=ModelPrice(per_million, per_million))
 
     def price_for(self, model: str) -> ModelPrice:
