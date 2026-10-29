@@ -18,6 +18,7 @@ Nothing here contacts a vendor. The live test at the end is skipped unless
 
 from __future__ import annotations
 
+import json
 import os
 
 import httpx
@@ -295,6 +296,42 @@ def test_the_http_provider_refuses_a_call_before_it_is_sent() -> None:
         provider.generate_structured("diagnose this", _Payload, budget=budget)
 
     assert calls == [], "no request may be sent when the worst case is over the cap"
+
+
+def test_http_provider_audit_metadata_stays_strict_json_after_cost_overflow() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": '{"ok": true}'}}],
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 0, "total_tokens": 1000},
+            },
+        )
+
+    price_table = PriceTable({
+        MODEL: ModelPrice(input_cents_per_million=1e305, output_cents_per_million=0.0)
+    })
+    provider = OpenAICompatibleProvider(
+        provider_name="openai",
+        model=MODEL,
+        base_url="http://provider.invalid/v1",
+        api_key="sk-not-a-real-key",
+        data_sharing_consent=True,
+        transport=httpx.MockTransport(handler),
+        price_table=price_table,
+    )
+    # Simulate a workflow whose prior billed total is at the largest finite
+    # float; the next valid provider charge overflows cumulative accounting.
+    provider._ledger.total_cost_cents = float.fromhex("0x1.fffffffffffffp+1023")
+    budget = BudgetConfig(max_tokens=4096, timeout_seconds=10, max_cost_cents=-1.0)
+
+    with pytest.raises(BudgetExceededError, match="Cumulative LLM cost overflowed"):
+        provider.generate_structured("diagnose this", _Payload, budget=budget)
+
+    audit = provider.audit_metadata()
+    assert audit["total_cost_cents"] is None
+    assert audit["cost_accounting_overflowed"] is True
+    json.dumps(audit, allow_nan=False)
 
 
 def test_the_http_provider_charges_the_usage_the_vendor_reported() -> None:

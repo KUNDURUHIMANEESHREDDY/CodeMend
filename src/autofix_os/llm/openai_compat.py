@@ -26,6 +26,7 @@ configured real provider either works or raises a typed error.
 from __future__ import annotations
 
 import json
+import math
 import time
 from typing import Any, TypeVar, cast
 from urllib.parse import urlsplit, urlunsplit
@@ -264,6 +265,8 @@ class OpenAICompatibleProvider:
         """
         metadata = self._last_metadata
         usage = self._last_usage
+        total_cost_cents = self._ledger.total_cost_cents
+        cost_accounting_overflowed = not math.isfinite(total_cost_cents)
         return {
             "provider": self.name,
             "model": self.model,
@@ -277,7 +280,10 @@ class OpenAICompatibleProvider:
             "total_tokens_used": self._total_tokens_used,
             "token_budget": self._token_budget,
             "estimated_cost_cents": usage.estimated_cost_cents,
-            "total_cost_cents": self._ledger.total_cost_cents,
+            # Keep persisted audit records standards-compliant when the internal
+            # ledger uses infinity as its overflow sentinel.
+            "total_cost_cents": None if cost_accounting_overflowed else total_cost_cents,
+            "cost_accounting_overflowed": cost_accounting_overflowed,
             "cost_budget_cents": self._cost_budget_cents,
         }
 
