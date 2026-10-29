@@ -89,6 +89,41 @@ def test_flat_rate_rejects_invalid_or_overflowing_values(invalid_rate: object) -
         PriceTable.from_flat_rate(invalid_rate)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize(
+    "invalid_total",
+    [float("nan"), float("inf"), float("-inf"), -0.01, True, "1.0", 10**1000],
+)
+def test_initial_cumulative_cost_must_be_finite_and_non_negative(invalid_total: object) -> None:
+    with pytest.raises(ValueError, match="total_cost_cents"):
+        BudgetLedger(price_table=_price_table(), total_cost_cents=invalid_total)  # type: ignore[arg-type]
+
+
+def test_cumulative_cost_overflow_trips_ledger_without_understating_spend() -> None:
+    price_table = PriceTable(
+        {
+            MODEL: ModelPrice(
+                input_cents_per_million=1e302,
+                output_cents_per_million=0.0,
+            )
+        }
+    )
+    ledger = BudgetLedger(
+        price_table=price_table,
+        total_cost_cents=float.fromhex("0x1.fffffffffffffp+1023"),
+    )
+
+    with pytest.raises(BudgetExceededError, match="Cumulative LLM cost overflowed"):
+        ledger.settle(
+            model=MODEL,
+            prompt_tokens=1_000_000,
+            completion_tokens=0,
+            max_cost_cents=None,
+        )
+
+    assert ledger.tripped is True
+    assert ledger.total_cost_cents == float("inf")
+
+
 @pytest.mark.parametrize("invalid_cap", [float("nan"), float("inf"), float("-inf"), 10**1000])
 def test_budget_caps_reject_non_finite_values(invalid_cap: float) -> None:
     with pytest.raises(ValueError, match="must be finite"):
