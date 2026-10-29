@@ -228,6 +228,13 @@ class BudgetLedger:
 
     def __post_init__(self) -> None:
         _validate_cap(self.max_cost_cents_per_run, "max_cost_cents_per_run")
+        if (
+            isinstance(self.total_cost_cents, bool)
+            or not isinstance(self.total_cost_cents, (int, float))
+            or not _is_finite_number(self.total_cost_cents)
+            or self.total_cost_cents < 0
+        ):
+            raise ValueError("total_cost_cents must be a finite, non-negative number")
 
     def trip(self, reason: str) -> None:
         """Stop every further call in this workflow."""
@@ -307,7 +314,16 @@ class BudgetLedger:
             self._refuse(
                 "Invalid provider token usage or non-finite cost; refusing further calls because usage cannot be accounted for safely."
             )
-        self.total_cost_cents += actual
+        next_total = self.total_cost_cents + actual
+        if not math.isfinite(next_total):
+            # The provider has already billed this usage. Preserve an explicit
+            # unrepresentable sentinel and trip the ledger rather than leaving
+            # a finite-looking, understated total or allowing another call.
+            self.total_cost_cents = math.inf
+            self._refuse(
+                "Cumulative LLM cost overflowed; refusing further calls because usage cannot be accounted for safely."
+            )
+        self.total_cost_cents = next_total
         if max_cost_cents is not None and max_cost_cents >= 0 and actual > max_cost_cents:
             self._refuse(
                 f"LLM cost budget exceeded: the call cost {actual:.4f} cents, above the "
