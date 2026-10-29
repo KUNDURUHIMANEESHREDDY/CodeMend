@@ -102,6 +102,42 @@ def test_budget_caps_reject_non_finite_values(invalid_cap: float) -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("prompt_tokens", "completion_tokens"),
+    [(-1, 0), (0, -1), (True, 0), (0, False), (1.5, 0), (0, "3"), (10**1000, 0)],
+)
+def test_model_price_rejects_invalid_token_counts(
+    prompt_tokens: object, completion_tokens: object
+) -> None:
+    with pytest.raises(ValueError, match="non-negative integer|must be finite"):
+        FLAT_PRICE.cost_cents(prompt_tokens, completion_tokens)  # type: ignore[arg-type]
+
+
+def test_invalid_preflight_token_counts_trip_the_budget_ledger() -> None:
+    ledger = BudgetLedger(price_table=_price_table())
+    with pytest.raises(BudgetExceededError, match="Invalid token counts"):
+        ledger.preflight(
+            model=MODEL,
+            estimated_prompt_tokens=-1,
+            max_completion_tokens=1,
+            max_cost_cents=10.0,
+        )
+    assert ledger.tripped is True
+
+
+def test_invalid_provider_usage_trips_the_budget_ledger() -> None:
+    ledger = BudgetLedger(price_table=_price_table())
+    with pytest.raises(BudgetExceededError, match="Invalid provider token usage"):
+        ledger.settle(
+            model=MODEL,
+            prompt_tokens=-1,
+            completion_tokens=1,
+            max_cost_cents=10.0,
+        )
+    assert ledger.tripped is True
+    assert ledger.total_cost_cents == 0.0
+
+
 # ---------------------------------------------------------------------------
 # before the call
 # ---------------------------------------------------------------------------
