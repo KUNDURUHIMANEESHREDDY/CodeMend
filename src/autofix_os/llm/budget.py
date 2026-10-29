@@ -163,6 +163,16 @@ class PriceTable:
         return self.price_for(model).cost_cents(prompt_tokens, completion_tokens)
 
 
+def _validate_cap(value: float | None, name: str) -> None:
+    """Reject NaN/infinity before a comparison can silently disable a cap."""
+    if value is not None and (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+    ):
+        raise ValueError(f"{name} must be finite when configured")
+
+
 @dataclass
 class BudgetLedger:
     """Per-workflow cost accounting that enforces the caps.
@@ -178,6 +188,9 @@ class BudgetLedger:
     total_cost_cents: float = 0.0
     tripped: bool = False
     trip_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        _validate_cap(self.max_cost_cents_per_run, "max_cost_cents_per_run")
 
     def trip(self, reason: str) -> None:
         """Stop every further call in this workflow."""
@@ -202,6 +215,7 @@ class BudgetLedger:
         :class:`BudgetExceededError` **before** the request is sent, and trips
         the ledger: a budget that was broken ends the workflow.
         """
+        _validate_cap(max_cost_cents, "max_cost_cents")
         if self.tripped:
             raise BudgetExceededError(
                 self.trip_reason
@@ -244,6 +258,7 @@ class BudgetLedger:
         :class:`BudgetExceededError` after the response, and trips the ledger
         so no further call is made.
         """
+        _validate_cap(max_cost_cents, "max_cost_cents")
         actual = self.price_table.cost_cents(model, prompt_tokens, completion_tokens)
         self.total_cost_cents += actual
         if max_cost_cents is not None and max_cost_cents >= 0 and actual > max_cost_cents:
