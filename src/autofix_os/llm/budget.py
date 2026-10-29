@@ -59,6 +59,21 @@ class ModelPrice:
     input_cents_per_million: float = 0.0
     output_cents_per_million: float = 0.0
 
+    def __post_init__(self) -> None:
+        # NaN makes every cost-versus-cap comparison false, silently disabling
+        # the budget gate. Negative rates can understate or cancel spend.
+        for name, value in (
+            ("input_cents_per_million", self.input_cents_per_million),
+            ("output_cents_per_million", self.output_cents_per_million),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+            ):
+                raise ValueError(f"{name} must be a finite, non-negative number")
+
     def cost_cents(self, prompt_tokens: int, completion_tokens: int) -> float:
         """The cost of *prompt_tokens* + *completion_tokens*, in cents."""
         return (
