@@ -45,6 +45,21 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 CHARS_PER_TOKEN = 4
 
 
+def _is_finite_number(value: object) -> bool:
+    """Return whether a numeric config value is representable as a finite float.
+
+    math.isfinite() can raise OverflowError for arbitrarily large Python ints.
+    Treat those as invalid configuration so callers receive the same controlled
+    ValueError as NaN and infinity rather than leaking an implementation error.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def estimate_tokens(text: str) -> int:
     """A rough token count for *text* (never zero for non-empty text)."""
     if not text:
@@ -69,7 +84,7 @@ class ModelPrice:
             if (
                 isinstance(value, bool)
                 or not isinstance(value, (int, float))
-                or not math.isfinite(value)
+                or not _is_finite_number(value)
                 or value < 0
             ):
                 raise ValueError(f"{name} must be a finite, non-negative number")
@@ -168,7 +183,7 @@ def _validate_cap(value: float | None, name: str) -> None:
     if value is not None and (
         isinstance(value, bool)
         or not isinstance(value, (int, float))
-        or not math.isfinite(value)
+        or not _is_finite_number(value)
     ):
         raise ValueError(f"{name} must be finite when configured")
 
