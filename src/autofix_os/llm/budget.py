@@ -60,6 +60,13 @@ def _is_finite_number(value: object) -> bool:
         return False
 
 
+def _validate_token_count(value: object, name: str) -> int:
+    """Reject malformed usage instead of silently charging it as zero."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer")
+    return value
+
+
 def estimate_tokens(text: str) -> int:
     """A rough token count for *text* (never zero for non-empty text)."""
     if not text:
@@ -91,10 +98,18 @@ class ModelPrice:
 
     def cost_cents(self, prompt_tokens: int, completion_tokens: int) -> float:
         """The cost of *prompt_tokens* + *completion_tokens*, in cents."""
-        return (
-            max(prompt_tokens, 0) * self.input_cents_per_million
-            + max(completion_tokens, 0) * self.output_cents_per_million
-        ) / 1_000_000.0
+        prompt_tokens = _validate_token_count(prompt_tokens, "prompt_tokens")
+        completion_tokens = _validate_token_count(completion_tokens, "completion_tokens")
+        try:
+            cost = (
+                prompt_tokens * self.input_cents_per_million
+                + completion_tokens * self.output_cents_per_million
+            ) / 1_000_000.0
+        except OverflowError:
+            raise ValueError("calculated model cost must be finite") from None
+        if not math.isfinite(cost):
+            raise ValueError("calculated model cost must be finite")
+        return cost
 
 
 def _price_lookup_names(model: str) -> list[str]:
@@ -236,9 +251,14 @@ class BudgetLedger:
                 self.trip_reason
                 or "The LLM cost budget is exhausted; no further calls are allowed."
             )
-        estimated = self.price_table.cost_cents(
-            model, estimated_prompt_tokens, max_completion_tokens
-        )
+        try:
+            estimated = self.price_table.cost_cents(
+                model, estimated_prompt_tokens, max_completion_tokens
+            )
+        except ValueError:
+            self._refuse(
+                "Invalid token counts or non-finite estimated cost; refusing to send the request."
+            )
         if max_cost_cents is not None and max_cost_cents >= 0 and estimated > max_cost_cents:
             self._refuse(
                 f"LLM cost budget exceeded before the call: the estimated worst case "
@@ -274,7 +294,12 @@ class BudgetLedger:
         so no further call is made.
         """
         _validate_cap(max_cost_cents, "max_cost_cents")
-        actual = self.price_table.cost_cents(model, prompt_tokens, completion_tokens)
+        try:
+            actual = self.price_table.cost_cents(model, prompt_tokens, completion_tokens)
+        except ValueError:
+            self._refuse(
+                "Invalid provider token usage or non-finite cost; refusing further calls because usage cannot be accounted for safely."
+            )
         self.total_cost_cents += actual
         if max_cost_cents is not None and max_cost_cents >= 0 and actual > max_cost_cents:
             self._refuse(
