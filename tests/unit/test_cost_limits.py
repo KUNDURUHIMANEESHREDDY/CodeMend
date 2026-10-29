@@ -74,13 +74,13 @@ def _provider(**kwargs: object) -> _CountingProvider:
 
 
 @pytest.mark.parametrize("field", ["input_cents_per_million", "output_cents_per_million"])
-@pytest.mark.parametrize("invalid_rate", [float("nan"), float("inf"), -0.01])
+@pytest.mark.parametrize("invalid_rate", [float("nan"), float("inf"), -0.01, 10**1000])
 def test_model_prices_reject_non_finite_or_negative_rates(field: str, invalid_rate: float) -> None:
     with pytest.raises(ValueError, match="finite, non-negative"):
         ModelPrice(**{field: invalid_rate})
 
 
-@pytest.mark.parametrize("invalid_cap", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("invalid_cap", [float("nan"), float("inf"), float("-inf"), 10**1000])
 def test_budget_caps_reject_non_finite_values(invalid_cap: float) -> None:
     with pytest.raises(ValueError, match="must be finite"):
         BudgetLedger(price_table=_price_table(), max_cost_cents_per_run=invalid_cap)
