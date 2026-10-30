@@ -165,3 +165,25 @@ jobs:
           autofix version
           autofix --help > /dev/null
           echo "locked install OK"
+
+  required:
+    name: required
+    # The disposable live-contract fixture is verified by the separate Live
+    # workflow. For every supported release/PR path, aggregate both the full
+    # OS/Python matrix and the hash-locked runtime installation fail-closed.
+    if: ${{ always() && (github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check') }}
+    needs: [gate, locked-install]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail closed unless all release verification passed
+        env:
+          MATRIX_RESULT: ${{ needs.gate.result }}
+          LOCKED_INSTALL_RESULT: ${{ needs.locked-install.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'OS/Python matrix: %s\\n' "$MATRIX_RESULT"
+          printf 'Hash-locked install: %s\\n' "$LOCKED_INSTALL_RESULT"
+          test "$MATRIX_RESULT" = "success"
+          test "$LOCKED_INSTALL_RESULT" = "success"
