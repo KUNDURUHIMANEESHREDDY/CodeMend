@@ -127,6 +127,26 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Reject stale legacy web dependencies in the runtime lock
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          locked = {
+              line.strip().split("==", 1)[0].lower().replace("_", "-")
+              for line in Path("lockfile").read_text(encoding="utf-8").splitlines()
+              if line.strip() and not line.lstrip().startswith("#") and "==" in line
+          }
+          forbidden = {"fastapi", "uvicorn", "starlette", "httptools", "watchfiles", "websockets"}
+          found = sorted(forbidden & locked)
+          if found:
+              raise SystemExit(
+                  "runtime lockfile still contains legacy web packages: "
+                  + ", ".join(found)
+                  + "; regenerate lockfile from pyproject.toml"
+              )
+          print("runtime lock contains no legacy web packages")
+          PY
+
       - name: Install exactly the locked runtime set (hash verified)
         run: |
           python -m venv .locked-venv
