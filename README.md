@@ -71,6 +71,12 @@ Normal CLI installation does not install the unsupported legacy web stack:
 python -m pip install .
 ```
 
+> **Lockfile migration is still open on this PR:** the checked-in hash lock currently contains
+> FastAPI, Uvicorn, Starlette and their web-server extras from the previous runtime dependency
+> set. The locked-install CI gate now fails closed until that file is regenerated from the
+> updated pyproject. A normal `pip install .` resolves the new terminal-only runtime metadata;
+> do not treat the current checked-in lockfile as a minimal CLI lock yet.
+
 For contributors and the full repository test suite:
 
 ```bash
