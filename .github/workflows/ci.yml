@@ -183,7 +183,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          printf 'OS/Python matrix: %s\\n' "$MATRIX_RESULT"
-          printf 'Hash-locked install: %s\\n' "$LOCKED_INSTALL_RESULT"
+          printf 'OS/Python matrix: %s\n' "$MATRIX_RESULT"
+          printf 'Hash-locked install: %s\n' "$LOCKED_INSTALL_RESULT"
           test "$MATRIX_RESULT" = "success"
           test "$LOCKED_INSTALL_RESULT" = "success"
