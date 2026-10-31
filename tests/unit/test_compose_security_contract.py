@@ -34,9 +34,14 @@ def test_example_environment_uses_non_default_matching_redis_password() -> None:
     assert values["REDIS_PASSWORD"] in values["AUTOFIX_REDIS_URL"]
 
 
-def test_local_services_have_readiness_healthchecks() -> None:
+def test_local_services_have_shell_expanded_readiness_healthchecks() -> None:
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
 
     assert compose.count("healthcheck:") == 2
-    assert "pg_isready" in compose
-    assert "redis-cli ping" in compose
+    assert 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"' in compose
+    assert 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping' in compose
+    # Three-dollar forms mix a literal dollar with Compose-time interpolation,
+    # so the container shell receives a variable name prefixed by the password.
+    assert "$$\${POSTGRES_USER}" not in compose
+    assert "$$\${POSTGRES_DB}" not in compose
+    assert "$$\${REDIS_PASSWORD}" not in compose
