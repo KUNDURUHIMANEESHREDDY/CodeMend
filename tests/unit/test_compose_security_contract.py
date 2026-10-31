@@ -40,8 +40,6 @@ def test_local_services_have_shell_expanded_readiness_healthchecks() -> None:
     assert compose.count("healthcheck:") == 2
     assert 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"' in compose
     assert 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping' in compose
-    # Three-dollar forms mix a literal dollar with Compose-time interpolation,
-    # so the container shell receives a variable name prefixed by the password.
-    assert "$$\${POSTGRES_USER}" not in compose
-    assert "$$\${POSTGRES_DB}" not in compose
-    assert "$$\${REDIS_PASSWORD}" not in compose
+    # A triple-dollar prefix combines Compose escaping with host-side
+    # interpolation and does not leave the intended shell variable reference.
+    assert "$$$" not in compose
