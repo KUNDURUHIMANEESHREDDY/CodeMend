@@ -5,7 +5,7 @@ bounded to registered local repositories, and terminal actions are a fixed allow
 """
 from __future__ import annotations
 
-import subprocess
+from autofix_os.repository.git_adapter import GitError, run_workspace_git_action
 from pathlib import Path
 from typing import Any
 
@@ -142,19 +142,13 @@ def workspace_terminal_action(
 ) -> dict[str, Any]:
     """Run only fixed, read-only Git inspection commands; never accept shell text."""
     _, root = _repository(repository_id, db, user)
-    commands: dict[str, list[str]] = {
-        "status": ["git", "status", "--short", "--branch"],
-        "diff-stat": ["git", "diff", "--stat"],
-        "diff": ["git", "diff", "--no-ext-diff", "--", "."],
-        "head": ["git", "log", "-1", "--oneline", "--decorate"],
-    }
-    if action not in commands:
-        raise HTTPException(status_code=404, detail="unsupported terminal action")
     try:
-        result = subprocess.run(commands[action], cwd=root, capture_output=True, text=True, timeout=8, check=False, shell=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        stdout = run_workspace_git_action(root, action, timeout=8)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="unsupported terminal action") from exc
+    except GitError as exc:
         raise HTTPException(status_code=503, detail="Git inspection command failed or timed out") from exc
-    return {"action": action, "exit_code": result.returncode, "stdout": result.stdout[-30_000:], "stderr": result.stderr[-5_000:]}
+    return {"action": action, "exit_code": 0, "stdout": stdout[-30_000:], "stderr": ""}
 
 
 @router.get("/security/challenge-catalog")
