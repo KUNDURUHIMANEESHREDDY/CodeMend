@@ -5,6 +5,7 @@ bounded to registered local repositories, and terminal actions are a fixed allow
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import stat
 import tempfile
@@ -46,10 +47,8 @@ def _fsync_directory(directory: Path) -> bool:
         return False
     finally:
         if descriptor is not None:
-            try:
+            with contextlib.suppress(OSError):
                 os.close(descriptor)
-            except OSError:
-                pass
 
 
 def _repository(repository_id: str, db: Session, user: dict[str, Any]) -> tuple[Repository, Path]:
