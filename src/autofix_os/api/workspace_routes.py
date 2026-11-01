@@ -5,6 +5,9 @@ bounded to registered local repositories, and terminal actions are a fixed allow
 """
 from __future__ import annotations
 
+import os
+import stat
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -120,13 +123,33 @@ def workspace_write_file(
         raise HTTPException(status_code=415, detail="file is not readable UTF-8 text") from exc
     if req.expected_content is not None and current != req.expected_content:
         raise HTTPException(status_code=409, detail="file changed since it was opened; reload before saving")
-    # Atomic replacement prevents a partial write if the process is interrupted.
-    temporary = target.with_name(target.name + ".autofix-tmp")
+    # Use an unpredictable, exclusive temporary file in the same directory.
+    # A fixed sibling name can be pre-created as a symlink and redirect writes
+    # outside the registered repository before the later atomic replace.
+    fd = -1
+    temporary: Path | None = None
     try:
-        temporary.write_text(req.content, encoding="utf-8", newline="")
-        temporary.replace(target)
+        fd, temporary_name = tempfile.mkstemp(
+            prefix=f".{target.name}.autofix-",
+            suffix=".tmp",
+            dir=target.parent,
+        )
+        temporary = Path(temporary_name)
+        original_mode = stat.S_IMODE(target.stat().st_mode) & 0o777
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, original_mode)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+            fd = -1
+            stream.write(req.content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, target)
+        temporary = None
     except OSError as exc:
-        temporary.unlink(missing_ok=True)
+        if fd >= 0:
+            os.close(fd)
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail="file could not be saved") from exc
     record_event(db, repo.id, "workspace_file_saved", actor=user.get("subject"), details={"path": target.relative_to(root).as_posix(), "bytes": len(req.content.encode("utf-8"))})
     db.commit()
