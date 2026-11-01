@@ -5,6 +5,9 @@ bounded to registered local repositories, and terminal actions are a fixed allow
 """
 from __future__ import annotations
 
+import os
+import stat
+import tempfile
 from pathlib import Path
 from typing import Any
 
