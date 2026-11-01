@@ -73,7 +73,7 @@ def test_workspace_write_preserves_regular_mode_but_drops_special_bits(tmp_path:
     _create_git_repo(repo_dir)
 
     target = repo_dir / "script.sh"
-    target.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+    target.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     os.chmod(target, 0o4755)
 
     client = TestClient(app)
@@ -88,7 +88,7 @@ def test_workspace_write_preserves_regular_mode_but_drops_special_bits(tmp_path:
     response = client.put(
         f"/workspace/{repository_id}/file",
         params={"path": "script.sh"},
-        json={"content": "#!/bin/sh\\nexit 1\\n", "expected_content": "#!/bin/sh\\nexit 0\\n"},
+        json={"content": "#!/bin/sh\nexit 1\n", "expected_content": "#!/bin/sh\nexit 0\n"},
         headers={"X-User-Role": "admin"},
     )
 
