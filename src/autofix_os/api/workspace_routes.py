@@ -135,7 +135,7 @@ def workspace_write_file(
             dir=target.parent,
         )
         temporary = Path(temporary_name)
-        original_mode = stat.S_IMODE(target.stat().st_mode)
+        original_mode = stat.S_IMODE(target.stat().st_mode) & 0o777
         if hasattr(os, "fchmod"):
             os.fchmod(fd, original_mode)
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
