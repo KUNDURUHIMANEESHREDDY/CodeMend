@@ -14,6 +14,9 @@ import pytest
 from typer.testing import CliRunner
 
 from autofix_os.cli.main import app as APP
+from autofix_os.cli import commands as cli_commands
+from autofix_os.domain.errors import SandboxError
+from autofix_os.sandbox.prefetch import PrefetchError
 from autofix_os.config.schema import AutoFixConfig
 from autofix_os.sandbox import prove as prove_module
 from autofix_os.sandbox.container_broker import ContainerSandboxBroker, ExecutionResult
@@ -169,3 +172,39 @@ def test_sandbox_prove_refuses_the_trusted_local_runtime(
 
     assert result.exit_code == 9, result.output
     assert "process" in result.output.lower()
+
+
+def test_derived_image_failure_uses_structured_sandbox_error(
+    cli_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_build(*args, **kwargs):
+        raise SandboxError("sandbox runtime unavailable")
+
+    monkeypatch.setattr(cli_commands, "build_derived_image", fail_build)
+    result = CliRunner().invoke(APP, ["--json", "sandbox", "build-image", str(cli_env)])
+
+    assert result.exit_code == 9, result.output
+    payload = json.loads(result.stdout)
+    assert payload["status"] == "error"
+    assert payload["exit_code"] == 9
+    assert "sandbox runtime unavailable" in payload["error"]
+
+
+def test_prefetch_failure_uses_structured_check_error(
+    cli_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli_commands, "manifest_image", lambda: {})
+
+    def fail_prefetch(*args, **kwargs):
+        raise PrefetchError("prefetch resolver unavailable")
+
+    monkeypatch.setattr(cli_commands, "prefetch_dependencies", fail_prefetch)
+    result = CliRunner().invoke(
+        APP, ["--json", "sandbox", "prefetch", "--repo", str(cli_env)]
+    )
+
+    assert result.exit_code == 4, result.output
+    payload = json.loads(result.stdout)
+    assert payload["status"] == "error"
+    assert payload["exit_code"] == 4
+    assert "prefetch resolver unavailable" in payload["error"]
