@@ -5,7 +5,6 @@ bounded to registered local repositories, and terminal actions are a fixed allow
 """
 from __future__ import annotations
 
-import errno
 import os
 import stat
 import tempfile
@@ -38,16 +37,12 @@ def _fsync_directory(directory: Path) -> bool:
     if os.name != "posix":
         return False
 
-    unsupported = {errno.EINVAL, getattr(errno, "ENOTSUP", errno.EINVAL)}
-    unsupported.add(getattr(errno, "EOPNOTSUPP", errno.EINVAL))
     descriptor: int | None = None
     try:
         descriptor = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
         os.fsync(descriptor)
         return True
-    except OSError as exc:
-        if exc.errno in unsupported:
-            return False
+    except OSError:
         return False
     finally:
         if descriptor is not None:
