@@ -13,13 +13,13 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from autofix_os.cli.main import app as APP
 from autofix_os.cli import commands as cli_commands
-from autofix_os.domain.errors import SandboxError
-from autofix_os.sandbox.prefetch import PrefetchError
+from autofix_os.cli.main import app as APP
 from autofix_os.config.schema import AutoFixConfig
+from autofix_os.domain.errors import SandboxError
 from autofix_os.sandbox import prove as prove_module
 from autofix_os.sandbox.container_broker import ContainerSandboxBroker, ExecutionResult
+from autofix_os.sandbox.prefetch import PrefetchError
 
 
 @pytest.fixture()
