@@ -5,6 +5,7 @@ bounded to registered local repositories, and terminal actions are a fixed allow
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import stat
 import tempfile
@@ -25,6 +26,29 @@ router = APIRouter(prefix="/workspace", tags=["workspace"])
 IGNORED_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache"}
 SENSITIVE_NAMES = {".env", ".env.local", ".env.production", "id_rsa", "id_ed25519"}
 MAX_FILE_BYTES = 512_000
+
+
+def _fsync_directory(directory: Path) -> bool:
+    """Sync a renamed directory entry where the platform/filesystem supports it.
+
+    The file contents are fsynced before replacement. Directory fsync adds the
+    durability barrier for the rename on POSIX filesystems. Unsupported directory
+    fsync is reported to the caller instead of being silently claimed as durable.
+    """
+    if os.name != "posix":
+        return False
+
+    descriptor: int | None = None
+    try:
+        descriptor = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        os.fsync(descriptor)
+        return True
+    except OSError:
+        return False
+    finally:
+        if descriptor is not None:
+            with contextlib.suppress(OSError):
+                os.close(descriptor)
 
 
 def _repository(repository_id: str, db: Session, user: dict[str, Any]) -> tuple[Repository, Path]:
@@ -145,15 +169,16 @@ def workspace_write_file(
             os.fsync(stream.fileno())
         os.replace(temporary, target)
         temporary = None
+        directory_fsync_confirmed = _fsync_directory(target.parent)
     except OSError as exc:
         if fd >= 0:
             os.close(fd)
         if temporary is not None:
             temporary.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail="file could not be saved") from exc
-    record_event(db, repo.id, "workspace_file_saved", actor=user.get("subject"), details={"path": target.relative_to(root).as_posix(), "bytes": len(req.content.encode("utf-8"))})
+    record_event(db, repo.id, "workspace_file_saved", actor=user.get("subject"), details={"path": target.relative_to(root).as_posix(), "bytes": len(req.content.encode("utf-8")), "directory_fsync_confirmed": directory_fsync_confirmed})
     db.commit()
-    return {"saved": True, "path": target.relative_to(root).as_posix(), "bytes": len(req.content.encode("utf-8"))}
+    return {"saved": True, "path": target.relative_to(root).as_posix(), "bytes": len(req.content.encode("utf-8")), "directory_fsync_confirmed": directory_fsync_confirmed}
 
 
 @router.get("/{repository_id}/terminal/{action}")
