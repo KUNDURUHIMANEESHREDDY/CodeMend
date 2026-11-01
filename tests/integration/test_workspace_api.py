@@ -94,3 +94,53 @@ def test_workspace_write_preserves_regular_mode_but_drops_special_bits(tmp_path:
 
     assert response.status_code == 200, response.text
     assert stat.S_IMODE(target.stat().st_mode) == 0o755
+
+
+
+@pytest.mark.skipif(os.name != "posix", reason="directory fsync is POSIX-specific")
+def test_workspace_write_confirms_parent_directory_fsync(tmp_path: Path) -> None:
+    repo_dir = tmp_path / "repo-fsync"
+    repo_dir.mkdir()
+    _create_git_repo(repo_dir)
+
+    target = repo_dir / "notes.txt"
+    target.write_text("before\n", encoding="utf-8")
+
+    client = TestClient(app)
+    registered = client.post(
+        "/repositories/local",
+        json={"path": str(repo_dir)},
+        headers={"X-User-Role": "admin"},
+    )
+    assert registered.status_code == 200, registered.text
+    repository_id = registered.json()["id"]
+
+    response = client.put(
+        f"/workspace/{repository_id}/file",
+        params={"path": "notes.txt"},
+        json={"content": "after\n", "expected_content": "before\n"},
+        headers={"X-User-Role": "admin"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["directory_fsync_confirmed"] is True
+    assert target.read_text(encoding="utf-8") == "after\n"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="directory fsync is POSIX-specific")
+def test_workspace_write_reports_unsupported_directory_fsync(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import errno
+    from autofix_os.api import workspace_routes
+
+    real_fsync = os.fsync
+
+    def fsync_file_only(descriptor: int) -> None:
+        if stat.S_ISDIR(os.fstat(descriptor).st_mode):
+            raise OSError(errno.EINVAL, "directory fsync unsupported by test filesystem")
+        real_fsync(descriptor)
+
+    monkeypatch.setattr(workspace_routes.os, "fsync", fsync_file_only)
+    assert workspace_routes._fsync_directory(tmp_path) is False
