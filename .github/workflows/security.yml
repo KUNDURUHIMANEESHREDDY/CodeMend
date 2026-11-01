@@ -55,6 +55,8 @@ jobs:
         run: python -m pip_audit --progress-spinner off
       - name: Audit the locked runtime set
         run: python -m pip_audit --progress-spinner off -r lockfile
+      - name: Audit the locked development set
+        run: python -m pip_audit --progress-spinner off -r lockfile.dev
 
   sbom:
     name: SBOM (CycloneDX)
