@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 import subprocess
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from autofix_os.api import workspace_routes
 from autofix_os.main import app
 
 
@@ -132,9 +134,6 @@ def test_workspace_write_reports_unsupported_directory_fsync(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import errno
-    from autofix_os.api import workspace_routes
-
     real_fsync = os.fsync
 
     def fsync_file_only(descriptor: int) -> None:
