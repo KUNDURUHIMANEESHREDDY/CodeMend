@@ -22,7 +22,7 @@ def _create_git_repo(path: Path) -> None:
     subprocess.run(["git", "init", "-q"], cwd=path, check=True)
     subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=path, check=True)
     subprocess.run(["git", "config", "user.name", "Test User"], cwd=path, check=True)
-    (path / "main.py").write_text("print('test')\\n", encoding="utf-8")
+    (path / "main.py").write_text("print('test')\n", encoding="utf-8")
     subprocess.run(["git", "add", "."], cwd=path, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "initial commit"], cwd=path, check=True)
 
@@ -34,9 +34,9 @@ def test_workspace_write_does_not_follow_predictable_temp_symlink(tmp_path: Path
     _create_git_repo(repo_dir)
 
     target = repo_dir / "notes.txt"
-    target.write_text("original\\n", encoding="utf-8")
+    target.write_text("original\n", encoding="utf-8")
     outside = tmp_path / "outside.txt"
-    outside.write_text("outside sentinel\\n", encoding="utf-8")
+    outside.write_text("outside sentinel\n", encoding="utf-8")
 
     # The former implementation wrote through this attacker-controlled link
     # before replacing the link itself over the intended target.
@@ -55,11 +55,11 @@ def test_workspace_write_does_not_follow_predictable_temp_symlink(tmp_path: Path
     response = client.put(
         f"/workspace/{repository_id}/file",
         params={"path": "notes.txt"},
-        json={"content": "updated\\n", "expected_content": "original\\n"},
+        json={"content": "updated\n", "expected_content": "original\n"},
         headers={"X-User-Role": "admin"},
     )
 
     assert response.status_code == 200, response.text
-    assert target.read_text(encoding="utf-8") == "updated\\n"
-    assert outside.read_text(encoding="utf-8") == "outside sentinel\\n"
+    assert target.read_text(encoding="utf-8") == "updated\n"
+    assert outside.read_text(encoding="utf-8") == "outside sentinel\n"
     assert predictable_temp.is_symlink()
