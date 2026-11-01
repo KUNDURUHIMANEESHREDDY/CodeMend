@@ -457,3 +457,26 @@ def apply_patch_to_new_branch(repo_path: Path, patch_diff: str, new_branch: str,
         if not committed:
             _run(["branch", "-D", new_branch], cwd=repo_path, timeout=10)
 
+
+
+_WORKSPACE_GIT_ACTIONS: dict[str, list[str]] = {
+    "status": ["status", "--short", "--branch"],
+    "diff-stat": ["diff", "--stat"],
+    "diff": ["diff", "--no-ext-diff", "--", "."],
+    "head": ["log", "-1", "--oneline", "--decorate"],
+}
+
+
+def run_workspace_git_action(repo_path: Path, action: str, *, timeout: int = 8) -> str:
+    """Run one fixed, read-only Git inspection action for the workspace API.
+
+    Keep process creation inside this adapter: repository-controlled code must
+    never gain a new host-process call site. The selected commands are built-in
+    Git read operations, use an argument array, and run only after the local
+    repository config has been checked for program-executing settings.
+    """
+    command = _WORKSPACE_GIT_ACTIONS.get(action)
+    if command is None:
+        raise ValueError("unsupported workspace Git action")
+    assert_safe_git_config(repo_path)
+    return _run(["--no-pager", *command], cwd=repo_path, timeout=timeout, text=True)
