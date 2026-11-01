@@ -5,7 +5,6 @@ bounded to registered local repositories, and terminal actions are a fixed allow
 """
 from __future__ import annotations
 
-from autofix_os.repository.git_adapter import GitError, run_workspace_git_action
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +16,7 @@ from autofix_os.audit.audit import record_event
 from autofix_os.auth.auth import check_repository_access, require_role
 from autofix_os.db import get_session
 from autofix_os.db.models import Repository
+from autofix_os.repository.git_adapter import GitError, run_workspace_git_action
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
 IGNORED_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache"}
