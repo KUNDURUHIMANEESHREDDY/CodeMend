@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 import autofix_os.application.backup_service as backup_service_module
 from autofix_os.application.backup_service import (
     BackupError,
+    BackupRecoveryError,
     BackupService,
     BackupValidationError,
 )
@@ -457,6 +458,50 @@ def test_failure_while_staging_previous_state_preserves_live_data(
     assert artifact_file.read_bytes() == artifact_before
     assert sorted(path.name for path in live_artifacts.iterdir()) == [artifact_file.name]
     assert list(data_dir.glob(".autofix-restore-*")) == []
+
+
+# ---------------------------------------------------------------------------
+# rollback failure: retain operator-recoverable state
+# ---------------------------------------------------------------------------
+def test_failed_automatic_rollback_preserves_recovery_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = tmp_path / "data"
+    db_path, artifact_file, run_id = _seed_state(data_dir)
+    service = BackupService(db_path, data_dir / "artifacts")
+    bundle = tmp_path / "bundle"
+    service.create_backup(bundle)
+    artifact_before = artifact_file.read_bytes()
+    live_artifacts = data_dir / "artifacts"
+    real_replace = backup_service_module.os.replace
+
+    def failing_replace(src: object, dst: object, *args: object, **kwargs: object) -> None:
+        src_path = Path(str(src))
+        dst_path = Path(str(dst))
+        # Fail the new-artifact installation after the new database is live.
+        if (
+            dst_path == live_artifacts
+            and src_path.name == "artifacts"
+            and src_path.parent.name.startswith(".autofix-restore-")
+        ):
+            raise OSError("injected staged artifact installation failure")
+        # Then fail the automatic restoration of the previous database.
+        if src_path.parent.name == "rollback" and src_path.name == "autofix.db" and dst_path == db_path:
+            raise OSError("injected rollback database restoration failure")
+        real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(backup_service_module.os, "replace", failing_replace)
+
+    with pytest.raises(BackupRecoveryError, match="automatic rollback also failed"):
+        service.restore_backup(bundle, force=True)
+
+    staging_dirs = list(data_dir.glob(".autofix-restore-*"))
+    assert len(staging_dirs) == 1
+    rollback_dir = staging_dirs[0] / "rollback"
+    assert (rollback_dir / "autofix.db").is_file()
+    assert (rollback_dir / "artifacts" / artifact_file.name).read_bytes() == artifact_before
+    with get_session(rollback_dir / "autofix.db") as db:
+        assert db.execute(select(AnalysisRun).where(AnalysisRun.id == run_id)).scalar_one()
 
 
 # ---------------------------------------------------------------------------
