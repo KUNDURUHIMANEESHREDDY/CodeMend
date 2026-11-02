@@ -41,7 +41,7 @@ jobs:
 
       - name: Install package with dev extras
         run: |
-          python -m pip install --upgrade pip
+          python -m pip install --upgrade pip setuptools
           python -m pip install -e ".[dev,scanners]"
           # The Phase 2 matrix scanners (bandit, pip-audit, detect-secrets) come
           # from the "scanners" extra so the real-tool acceptance gate can run.
@@ -131,7 +131,7 @@ jobs:
         run: |
           python -m venv .locked-venv
           . .locked-venv/bin/activate
-          python -m pip install --upgrade pip
+          python -m pip install --upgrade pip setuptools
           python -m pip install --require-hashes -r lockfile
 
       - name: Install the project itself without re-resolving
