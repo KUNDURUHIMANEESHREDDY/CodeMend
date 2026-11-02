@@ -307,7 +307,7 @@ class OpenCodeCLIProvider:
                 if not text_output:
                     raise ProviderUnavailableError(
                         "The opencode CLI returned JSON events but no text completion."
-                    )
+                    ) from None
                 try:
                     parsed = json.loads(text_output.strip())
                 except json.JSONDecodeError:
