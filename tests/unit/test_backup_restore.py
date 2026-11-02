@@ -463,8 +463,11 @@ def test_failure_while_staging_previous_state_preserves_live_data(
 # ---------------------------------------------------------------------------
 # rollback failure: retain operator-recoverable state
 # ---------------------------------------------------------------------------
+@pytest.mark.parametrize("rollback_failure", ["database", "artifacts"])
 def test_failed_automatic_rollback_preserves_recovery_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rollback_failure: str,
 ) -> None:
     data_dir = tmp_path / "data"
     db_path, artifact_file, run_id = _seed_state(data_dir)
@@ -485,9 +488,21 @@ def test_failed_automatic_rollback_preserves_recovery_directory(
             and src_path.parent.name.startswith(".autofix-restore-")
         ):
             raise OSError("injected staged artifact installation failure")
-        # Then fail the automatic restoration of the previous database.
-        if src_path.parent.name == "rollback" and src_path.name == "autofix.db" and dst_path == db_path:
+        # Exercise both points where automatic recovery can itself fail.
+        if (
+            rollback_failure == "database"
+            and src_path.parent.name == "rollback"
+            and src_path.name == "autofix.db"
+            and dst_path == db_path
+        ):
             raise OSError("injected rollback database restoration failure")
+        if (
+            rollback_failure == "artifacts"
+            and src_path.parent.name == "rollback"
+            and src_path.name == "artifacts"
+            and dst_path == live_artifacts
+        ):
+            raise OSError("injected rollback artifacts restoration failure")
         real_replace(src, dst, *args, **kwargs)
 
     monkeypatch.setattr(backup_service_module.os, "replace", failing_replace)
@@ -498,10 +513,17 @@ def test_failed_automatic_rollback_preserves_recovery_directory(
     staging_dirs = list(data_dir.glob(".autofix-restore-*"))
     assert len(staging_dirs) == 1
     rollback_dir = staging_dirs[0] / "rollback"
-    assert (rollback_dir / "autofix.db").is_file()
     assert (rollback_dir / "artifacts" / artifact_file.name).read_bytes() == artifact_before
-    with get_session(rollback_dir / "autofix.db") as db:
-        assert db.execute(select(AnalysisRun).where(AnalysisRun.id == run_id)).scalar_one()
+
+    if rollback_failure == "database":
+        assert (rollback_dir / "autofix.db").is_file()
+        with get_session(rollback_dir / "autofix.db") as db:
+            assert db.execute(select(AnalysisRun).where(AnalysisRun.id == run_id)).scalar_one()
+    else:
+        # The database rollback completed before artifact restoration failed.
+        with get_session(db_path) as db:
+            assert db.execute(select(AnalysisRun).where(AnalysisRun.id == run_id)).scalar_one()
+        assert not (rollback_dir / "autofix.db").exists()
 
 
 # ---------------------------------------------------------------------------
