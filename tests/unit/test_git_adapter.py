@@ -14,9 +14,9 @@ from autofix_os.repository.git_adapter import (
     create_worktree,
     get_head_sha,
     get_status,
+    inspect_repository,
     is_git_repo,
     list_tracked_files,
-    inspect_repository,
 )
 
 
