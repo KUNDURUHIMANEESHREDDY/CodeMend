@@ -958,7 +958,6 @@ def register_application_commands(
             plan = build_derived_image(target, wheelhouse, base_image=base, image=image)
         except AutoFixError as exc:
             report_command_error(ctx, exc)
-            return
 
         if ctx.json_mode:
             render_json({"status": "ok", **plan.to_dict()}, ctx.console)
@@ -1024,7 +1023,6 @@ def register_application_commands(
                     "image or point the prefetch at the interpreter it runs."
                 ),
             )
-            return
         try:
             result = prefetch_dependencies(
                 target,
@@ -1040,7 +1038,6 @@ def register_application_commands(
             )
         except PrefetchError as exc:
             report_command_error(ctx, exc)
-            return
 
         if ctx.json_mode:
             render_json({"status": "ok", **result.to_dict()}, ctx.console)
