@@ -46,6 +46,45 @@ jobs:
           # The Phase 2 matrix scanners (bandit, pip-audit, detect-secrets) come
           # from the "scanners" extra so the real-tool acceptance gate can run.
 
+      - name: Align host scanner and test tools with the manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import subprocess
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          tools = tomllib.loads(
+              Path("scanner-versions.toml").read_text(encoding="utf-8")
+          ).get("tools", {})
+          if not tools:
+              raise SystemExit("scanner-versions.toml has no [tools] entries")
+          requirements = [f"{name}=={version}" for name, version in sorted(tools.items())]
+          subprocess.run(
+              [sys.executable, "-m", "pip", "install", *requirements],
+              check=True,
+          )
+          PY
+          python - <<'PY'
+          import tomllib
+          from importlib.metadata import version
+          from pathlib import Path
+
+          tools = tomllib.loads(
+              Path("scanner-versions.toml").read_text(encoding="utf-8")
+          ).get("tools", {})
+          mismatches = []
+          for name, expected in sorted(tools.items()):
+              actual = version(name)
+              print(f"{name}: {actual} (manifest {expected})")
+              if actual != expected:
+                  mismatches.append(f"{name}: installed {actual}, expected {expected}")
+          if mismatches:
+              raise SystemExit("scanner version parity failed: " + "; ".join(mismatches))
+          PY
+
       - name: Lint (ruff)
         run: python -m ruff check src tests
 
@@ -115,6 +154,12 @@ jobs:
           set -e
           echo "doctor exit code: ${code}"
           test -s doctor-output.txt
+          # Scanner versions are a reproducibility boundary, not an informational
+          # warning: the host and sandbox must match the committed manifest.
+          if grep -q "Scanner tool version:" doctor-output.txt; then
+            echo "::error::host scanner versions differ from scanner-versions.toml"
+            exit 1
+          fi
 
   locked-install:
     name: locked install (ubuntu / py3.11)
