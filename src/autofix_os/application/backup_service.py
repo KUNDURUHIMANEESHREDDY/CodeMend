@@ -643,6 +643,20 @@ class BackupService:
     ) -> tuple[Path, Path]:
         staged_db = staging / DATABASE_FILENAME
         shutil.copyfile(bundle_db, staged_db)
+        # Revalidate the bytes that will actually be installed. The source bundle
+        # was checked earlier, but it may change between verification and copy.
+        failures: list[str] = []
+        _collect_member_failure(
+            failures,
+            label="database after staging",
+            path=staged_db,
+            expected_sha256=manifest.database_sha256,
+            expected_size=manifest.database_size_bytes,
+        )
+        if failures:
+            raise BackupValidationError(
+                "backup changed during restore staging: " + "; ".join(failures)
+            )
         staged_artifacts = staging / ARTIFACTS_DIRNAME
         staged_artifacts.mkdir()
         path_updates: list[tuple[str, str]] = []
@@ -653,7 +667,22 @@ class BackupService:
                 raise BackupValidationError(
                     f"artifact entry has no file name: {record.bundle_path!r}"
                 )
-            shutil.copyfile(member, staged_artifacts / file_name)
+            staged_member = staged_artifacts / file_name
+            shutil.copyfile(member, staged_member)
+            # Verify the staged copy rather than trusting the source path checked
+            # before copying; this closes the validation-to-copy race.
+            failures = []
+            _collect_member_failure(
+                failures,
+                label=f"artifact {record.source_path} after staging",
+                path=staged_member,
+                expected_sha256=record.sha256,
+                expected_size=record.size_bytes,
+            )
+            if failures:
+                raise BackupValidationError(
+                    "backup changed during restore staging: " + "; ".join(failures)
+                )
             path_updates.append((record.source_path, str(self.artifacts_dir / file_name)))
         if path_updates:
             _rewrite_artifact_paths(staged_db, path_updates)
