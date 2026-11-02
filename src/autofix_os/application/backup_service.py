@@ -660,6 +660,7 @@ class BackupService:
         staged_artifacts = staging / ARTIFACTS_DIRNAME
         staged_artifacts.mkdir()
         path_updates: list[tuple[str, str]] = []
+        staged_members: dict[str, tuple[str, int]] = {}
         for record in manifest.artifacts:
             member = _resolve_bundle_member(source, record.bundle_path)
             file_name = Path(record.bundle_path).name
@@ -667,6 +668,14 @@ class BackupService:
                 raise BackupValidationError(
                     f"artifact entry has no file name: {record.bundle_path!r}"
                 )
+            expected_identity = (record.sha256, record.size_bytes)
+            previous_identity = staged_members.get(file_name)
+            if previous_identity is not None and previous_identity != expected_identity:
+                raise BackupValidationError(
+                    "backup contains artifact paths that collide at staged filename "
+                    f"{file_name!r}"
+                )
+            staged_members[file_name] = expected_identity
             staged_member = staged_artifacts / file_name
             shutil.copyfile(member, staged_member)
             # Verify the staged copy rather than trusting the source path checked
