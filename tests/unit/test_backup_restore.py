@@ -562,3 +562,65 @@ def test_restore_allows_a_different_tool_version_with_a_warning(tmp_path: Path) 
     assert restored_path.is_file()
     assert restored_path.parent == data_dir / "artifacts"
     assert artifact_file.exists() is False  # restore uses content-addressed names
+
+def test_restore_revalidates_artifact_bytes_after_staging_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = tmp_path / "data"
+    db_path, artifact_file, run_id = _seed_state(data_dir)
+    service = BackupService(db_path, data_dir / "artifacts")
+    bundle = tmp_path / "bundle"
+    manifest = service.create_backup(bundle)
+    bundled_artifact = bundle / manifest.artifacts[0].bundle_path
+    db_before = db_path.read_bytes()
+    live_artifact_before = artifact_file.read_bytes()
+
+    real_copyfile = backup_service_module.shutil.copyfile
+
+    def replace_artifact_before_copy(src: object, dst: object, *args: object, **kwargs: object):
+        if Path(str(src)) == bundled_artifact:
+            bundled_artifact.write_bytes(b"replacement after initial verification")
+        return real_copyfile(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(backup_service_module.shutil, "copyfile", replace_artifact_before_copy)
+
+    with pytest.raises(BackupValidationError, match="changed during restore staging.*checksum mismatch"):
+        service.restore_backup(bundle, force=True)
+
+    assert db_path.read_bytes() == db_before
+    assert artifact_file.read_bytes() == live_artifact_before
+    assert list(data_dir.glob(".autofix-restore-*")) == []
+    with get_session(db_path) as db:
+        assert db.execute(select(AnalysisRun).where(AnalysisRun.id == run_id)).scalar_one()
+
+
+def test_restore_revalidates_database_bytes_after_staging_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = tmp_path / "data"
+    db_path, artifact_file, run_id = _seed_state(data_dir)
+    service = BackupService(db_path, data_dir / "artifacts")
+    bundle = tmp_path / "bundle"
+    service.create_backup(bundle)
+    bundled_db = bundle / "autofix.db"
+    db_before = db_path.read_bytes()
+    artifact_before = artifact_file.read_bytes()
+
+    real_copyfile = backup_service_module.shutil.copyfile
+
+    def replace_database_before_copy(src: object, dst: object, *args: object, **kwargs: object):
+        if Path(str(src)) == bundled_db:
+            with bundled_db.open("ab") as handle:
+                handle.write(b"replacement after initial verification")
+        return real_copyfile(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(backup_service_module.shutil, "copyfile", replace_database_before_copy)
+
+    with pytest.raises(BackupValidationError, match="changed during restore staging.*checksum mismatch"):
+        service.restore_backup(bundle, force=True)
+
+    assert db_path.read_bytes() == db_before
+    assert artifact_file.read_bytes() == artifact_before
+    assert list(data_dir.glob(".autofix-restore-*")) == []
+    with get_session(db_path) as db:
+        assert db.execute(select(AnalysisRun).where(AnalysisRun.id == run_id)).scalar_one()
