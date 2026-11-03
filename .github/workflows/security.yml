@@ -49,8 +49,24 @@ jobs:
       - name: Scan complete Git history with exact-fingerprint baseline
         shell: bash
         run: |
-          set -euo pipefail
+          set +e
           ./gitleaks git --log-opts="--all" --redact=100 --no-banner --report-format json --report-path gitleaks-full-history.json .
+          scan_status=$?
+          set -e
+          if [[ -s gitleaks-full-history.json ]]; then
+            echo "Redacted finding metadata (rule, file, line, commit, fingerprint):"
+            jq -r '.[] | [(.RuleID // "unknown"), (.File // "unknown"), ((.StartLine // 0) | tostring), (.Commit // "unknown"), (.Fingerprint // "unknown")] | @tsv' gitleaks-full-history.json
+          fi
+          exit "$scan_status"
+
+      - name: Upload redacted full-history Gitleaks report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gitleaks-full-history-report
+          path: gitleaks-full-history.json
+          if-no-files-found: warn
+          retention-days: 7
 
   dependency-audit:
     name: dependency audit (pip-audit + OSV)
@@ -119,12 +135,3 @@ jobs:
           test "$SECRET_SCAN_RESULT" = "success"
           test "$DEPENDENCY_AUDIT_RESULT" = "success"
           test "$SBOM_RESULT" = "success"
-
-      - name: Upload redacted full-history Gitleaks report
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: gitleaks-full-history-report
-          path: gitleaks-full-history.json
-          if-no-files-found: warn
-          retention-days: 7
