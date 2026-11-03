@@ -239,7 +239,7 @@ def test_restore_rejects_non_utf8_manifest_as_validation_error(
     service = BackupService(db_path, data_dir / "artifacts")
     bundle = tmp_path / "invalid-utf8-bundle"
     bundle.mkdir()
-    (bundle / "manifest.json").write_bytes(b"\\xff")
+    (bundle / "manifest.json").write_bytes(b"\xff")
     database_before = db_path.read_bytes()
     artifact_before = artifact_file.read_bytes()
 
