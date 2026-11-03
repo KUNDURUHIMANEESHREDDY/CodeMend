@@ -417,7 +417,28 @@ def create_worktree(repo_path: Path, branch: str, target_dir: Path, base_sha: st
                 f"Branch '{branch}' is checked out in another worktree; refusing to delete it"
             )
         _run(["branch", "-D", branch], cwd=repo_path, timeout=10)
-    _run(["worktree", "add", "-b", branch, str(target_dir), base], cwd=repo_path, timeout=60)
+    # worktree add performs the initial checkout. Apply the LF overrides to
+    # that command itself: setting them only on the later checkout is too late
+    # on Windows, where the first checkout can write CRLF and leave the index
+    # believing the worktree is clean, so the second checkout does not rewrite
+    # those bytes. The command-scoped config keeps the user's repository config
+    # untouched.
+    _run(
+        [
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.eol=lf",
+            "worktree",
+            "add",
+            "-b",
+            branch,
+            str(target_dir),
+            base,
+        ],
+        cwd=repo_path,
+        timeout=60,
+    )
     # Check out with LF regardless of the user's core.autocrlf. A patch created
     # in this worktree must apply byte-for-byte in verification and publication
     # clones; on Windows autocrlf otherwise writes CRLF here while git diff
