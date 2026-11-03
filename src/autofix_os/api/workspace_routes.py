@@ -90,15 +90,14 @@ def _safe_file(root: Path, relative_path: str, *, must_exist: bool = True) -> Pa
 
 def _supports_dirfd_file_access() -> bool:
     """Whether this platform can anchor file access to no-follow directory descriptors."""
-    supported = getattr(os, "supports_dir_fd", set())
     return (
         os.name == "posix"
         and hasattr(os, "O_NOFOLLOW")
         and hasattr(os, "O_DIRECTORY")
-        and os.open in supported
-        and os.stat in supported
-        and os.rename in supported
-        and os.unlink in supported
+        and os.open in getattr(os, "supports_dir_fd", set())
+        and os.stat in getattr(os, "supports_dir_fd", set())
+        and os.rename in getattr(os, "supports_dir_fd", set())
+        and os.unlink in getattr(os, "supports_dir_fd", set())
     )
 
 
@@ -306,7 +305,7 @@ def workspace_write_file(
     parent_fd, name, normalized = _open_parent_directory(root, path)
     file_fd = -1
     temporary_fd = -1
-    temporary_name: str | None = None
+    dirfd_temporary_name: str | None = None
     try:
         file_fd, original_info = _open_regular_file_at(parent_fd, name)
         with os.fdopen(file_fd, "rb") as stream:
@@ -328,7 +327,7 @@ def workspace_write_file(
         if not _same_file_snapshot(original_info, current_entry):
             raise HTTPException(status_code=409, detail="file changed since it was opened; reload before saving")
 
-        temporary_name = f".{name}.autofix-{secrets.token_hex(12)}.tmp"
+        dirfd_temporary_name = f".{name}.autofix-{secrets.token_hex(12)}.tmp"
         create_flags = (
             os.O_WRONLY
             | os.O_CREAT
@@ -336,7 +335,7 @@ def workspace_write_file(
             | os.O_NOFOLLOW
             | getattr(os, "O_CLOEXEC", 0)
         )
-        temporary_fd = os.open(temporary_name, create_flags, 0o600, dir_fd=parent_fd)
+        temporary_fd = os.open(dirfd_temporary_name, create_flags, 0o600, dir_fd=parent_fd)
         original_mode = stat.S_IMODE(original_info.st_mode) & 0o777
         if hasattr(os, "fchmod"):
             os.fchmod(temporary_fd, original_mode)
@@ -349,8 +348,8 @@ def workspace_write_file(
         current_entry = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
         if not _same_file_snapshot(original_info, current_entry):
             raise HTTPException(status_code=409, detail="file changed while it was being saved; reload before saving")
-        os.rename(temporary_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-        temporary_name = None
+        os.rename(dirfd_temporary_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        dirfd_temporary_name = None
         try:
             os.fsync(parent_fd)
             directory_fsync_confirmed = True
@@ -365,9 +364,9 @@ def workspace_write_file(
             os.close(file_fd)
         if temporary_fd >= 0:
             os.close(temporary_fd)
-        if temporary_name is not None:
+        if dirfd_temporary_name is not None:
             with contextlib.suppress(OSError):
-                os.unlink(temporary_name, dir_fd=parent_fd)
+                os.unlink(dirfd_temporary_name, dir_fd=parent_fd)
         os.close(parent_fd)
 
     record_event(
