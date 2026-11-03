@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import secrets
 import stat
 import tempfile
 from pathlib import Path
@@ -87,6 +88,87 @@ def _safe_file(root: Path, relative_path: str, *, must_exist: bool = True) -> Pa
     return resolved
 
 
+def _supports_dirfd_file_access() -> bool:
+    """Whether this platform can anchor file access to no-follow directory descriptors."""
+    supported = getattr(os, "supports_dir_fd", set())
+    return (
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "O_DIRECTORY")
+        and os.open in supported
+        and os.stat in supported
+        and os.rename in supported
+        and os.unlink in supported
+    )
+
+
+def _open_parent_directory(root: Path, relative_path: str) -> tuple[int, str, str]:
+    """Open a repository-relative parent without following any symlink component.
+
+    The returned descriptor pins the directory inode, so replacing a checked path
+    with a symlink between validation and file access cannot redirect the operation.
+    The caller owns and must close the descriptor.
+    """
+    candidate = Path(relative_path)
+    parts = candidate.parts
+    if (
+        candidate.is_absolute()
+        or not relative_path
+        or not parts
+        or any(part in {"..", ""} for part in parts)
+        or "\\" in relative_path
+        or "\x00" in relative_path
+    ):
+        raise HTTPException(status_code=400, detail="invalid repository-relative path")
+    if any(part in IGNORED_DIRS for part in parts) or candidate.name in SENSITIVE_NAMES:
+        raise HTTPException(status_code=403, detail="path is excluded from the workspace")
+    if not _supports_dirfd_file_access():
+        raise HTTPException(status_code=501, detail="race-resistant workspace file access is unavailable")
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    descriptor = -1
+    try:
+        descriptor = os.open(root, flags)
+        for part in parts[:-1]:
+            next_descriptor = os.open(part, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = next_descriptor
+        return descriptor, parts[-1], "/".join(parts)
+    except OSError as exc:
+        if descriptor >= 0:
+            os.close(descriptor)
+        raise HTTPException(status_code=400, detail="path escapes repository or contains a symlink") from exc
+
+
+def _open_regular_file_at(parent_fd: int, name: str) -> tuple[int, os.stat_result]:
+    """Open a regular file relative to a pinned directory without following links."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        descriptor = os.open(name, flags, dir_fd=parent_fd)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="workspace file not found") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail="only regular repository files are supported") from exc
+
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE_BYTES:
+        os.close(descriptor)
+        raise HTTPException(status_code=400, detail="only regular text files up to 500 KB are supported")
+    return descriptor, info
+
+
+def _same_file_snapshot(expected: os.stat_result, current: os.stat_result) -> bool:
+    """Detect replacement or modification between the optimistic read and rename."""
+    return (
+        stat.S_ISREG(current.st_mode)
+        and expected.st_dev == current.st_dev
+        and expected.st_ino == current.st_ino
+        and expected.st_size == current.st_size
+        and expected.st_mtime_ns == current.st_mtime_ns
+        and expected.st_ctime_ns == current.st_ctime_ns
+    )
+
+
 @router.get("/{repository_id}/tree")
 def workspace_tree(
     repository_id: str,
@@ -118,13 +200,32 @@ def workspace_read_file(
     user: dict[str, Any] = Depends(require_role("viewer")),
 ) -> dict[str, Any]:
     _, root = _repository(repository_id, db, user)
-    target = _safe_file(root, path)
-    try:
-        content = target.read_text(encoding="utf-8")
-    except (UnicodeDecodeError, OSError) as exc:
-        raise HTTPException(status_code=415, detail="file is not readable UTF-8 text") from exc
-    return {"path": target.relative_to(root).as_posix(), "content": content, "bytes": target.stat().st_size}
+    if not _supports_dirfd_file_access():
+        target = _safe_file(root, path)
+        try:
+            content = target.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError) as exc:
+            raise HTTPException(status_code=415, detail="file is not readable UTF-8 text") from exc
+        return {"path": target.relative_to(root).as_posix(), "content": content, "bytes": target.stat().st_size}
 
+    parent_fd, name, normalized = _open_parent_directory(root, path)
+    file_fd = -1
+    try:
+        file_fd, info = _open_regular_file_at(parent_fd, name)
+        with os.fdopen(file_fd, "rb") as stream:
+            file_fd = -1
+            raw = stream.read(MAX_FILE_BYTES + 1)
+        if len(raw) > MAX_FILE_BYTES:
+            raise HTTPException(status_code=400, detail="only regular text files up to 500 KB are supported")
+        try:
+            content = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(status_code=415, detail="file is not readable UTF-8 text") from exc
+        return {"path": normalized, "content": content, "bytes": len(raw)}
+    finally:
+        if file_fd >= 0:
+            os.close(file_fd)
+        os.close(parent_fd)
 
 class FileWriteRequest(BaseModel):
     content: str = Field(max_length=500_000)
@@ -140,46 +241,149 @@ def workspace_write_file(
     user: dict[str, Any] = Depends(require_role("admin")),
 ) -> dict[str, Any]:
     repo, root = _repository(repository_id, db, user)
-    target = _safe_file(root, path)
-    try:
-        current = target.read_text(encoding="utf-8")
-    except (UnicodeDecodeError, OSError) as exc:
-        raise HTTPException(status_code=415, detail="file is not readable UTF-8 text") from exc
-    if req.expected_content is not None and current != req.expected_content:
-        raise HTTPException(status_code=409, detail="file changed since it was opened; reload before saving")
-    # Use an unpredictable, exclusive temporary file in the same directory.
-    # A fixed sibling name can be pre-created as a symlink and redirect writes
-    # outside the registered repository before the later atomic replace.
-    fd = -1
-    temporary: Path | None = None
-    try:
-        fd, temporary_name = tempfile.mkstemp(
-            prefix=f".{target.name}.autofix-",
-            suffix=".tmp",
-            dir=target.parent,
+    encoded_content = req.content.encode("utf-8")
+    if len(encoded_content) > MAX_FILE_BYTES:
+        raise HTTPException(status_code=413, detail="file content exceeds the 500 KB UTF-8 byte limit")
+
+    if not _supports_dirfd_file_access():
+        target = _safe_file(root, path)
+        try:
+            current = target.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError) as exc:
+            raise HTTPException(status_code=415, detail="file is not readable UTF-8 text") from exc
+        if req.expected_content is not None and current != req.expected_content:
+            raise HTTPException(status_code=409, detail="file changed since it was opened; reload before saving")
+        fd = -1
+        temporary: Path | None = None
+        try:
+            fd, temporary_name = tempfile.mkstemp(
+                prefix=f".{target.name}.autofix-",
+                suffix=".tmp",
+                dir=target.parent,
+            )
+            temporary = Path(temporary_name)
+            original_mode = stat.S_IMODE(target.stat().st_mode) & 0o777
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, original_mode)
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+                fd = -1
+                stream.write(req.content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, target)
+            temporary = None
+            directory_fsync_confirmed = _fsync_directory(target.parent)
+        except OSError as exc:
+            if fd >= 0:
+                os.close(fd)
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+            raise HTTPException(status_code=500, detail="file could not be saved") from exc
+        relative = target.relative_to(root).as_posix()
+        record_event(
+            db,
+            repo.id,
+            "workspace_file_saved",
+            actor=user.get("subject"),
+            details={
+                "path": relative,
+                "bytes": len(encoded_content),
+                "directory_fsync_confirmed": directory_fsync_confirmed,
+            },
         )
-        temporary = Path(temporary_name)
-        original_mode = stat.S_IMODE(target.stat().st_mode) & 0o777
+        db.commit()
+        return {
+            "saved": True,
+            "path": relative,
+            "bytes": len(encoded_content),
+            "directory_fsync_confirmed": directory_fsync_confirmed,
+        }
+
+    parent_fd, name, normalized = _open_parent_directory(root, path)
+    file_fd = -1
+    temporary_fd = -1
+    temporary_name: str | None = None
+    try:
+        file_fd, original_info = _open_regular_file_at(parent_fd, name)
+        with os.fdopen(file_fd, "rb") as stream:
+            file_fd = -1
+            current_bytes = stream.read(MAX_FILE_BYTES + 1)
+        if len(current_bytes) > MAX_FILE_BYTES:
+            raise HTTPException(status_code=400, detail="only regular text files up to 500 KB are supported")
+        try:
+            current = current_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(status_code=415, detail="file is not readable UTF-8 text") from exc
+        if req.expected_content is not None and current != req.expected_content:
+            raise HTTPException(status_code=409, detail="file changed since it was opened; reload before saving")
+
+        try:
+            current_entry = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except OSError as exc:
+            raise HTTPException(status_code=409, detail="file changed since it was opened; reload before saving") from exc
+        if not _same_file_snapshot(original_info, current_entry):
+            raise HTTPException(status_code=409, detail="file changed since it was opened; reload before saving")
+
+        temporary_name = f".{name}.autofix-{secrets.token_hex(12)}.tmp"
+        create_flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | os.O_NOFOLLOW
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        temporary_fd = os.open(temporary_name, create_flags, 0o600, dir_fd=parent_fd)
+        original_mode = stat.S_IMODE(original_info.st_mode) & 0o777
         if hasattr(os, "fchmod"):
-            os.fchmod(fd, original_mode)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
-            fd = -1
+            os.fchmod(temporary_fd, original_mode)
+        with os.fdopen(temporary_fd, "w", encoding="utf-8", newline="") as stream:
+            temporary_fd = -1
             stream.write(req.content)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, target)
-        temporary = None
-        directory_fsync_confirmed = _fsync_directory(target.parent)
-    except OSError as exc:
-        if fd >= 0:
-            os.close(fd)
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
-        raise HTTPException(status_code=500, detail="file could not be saved") from exc
-    record_event(db, repo.id, "workspace_file_saved", actor=user.get("subject"), details={"path": target.relative_to(root).as_posix(), "bytes": len(req.content.encode("utf-8")), "directory_fsync_confirmed": directory_fsync_confirmed})
-    db.commit()
-    return {"saved": True, "path": target.relative_to(root).as_posix(), "bytes": len(req.content.encode("utf-8")), "directory_fsync_confirmed": directory_fsync_confirmed}
 
+        current_entry = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        if not _same_file_snapshot(original_info, current_entry):
+            raise HTTPException(status_code=409, detail="file changed while it was being saved; reload before saving")
+        os.rename(temporary_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        temporary_name = None
+        try:
+            os.fsync(parent_fd)
+            directory_fsync_confirmed = True
+        except OSError:
+            directory_fsync_confirmed = False
+    except HTTPException:
+        raise
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="file could not be saved") from exc
+    finally:
+        if file_fd >= 0:
+            os.close(file_fd)
+        if temporary_fd >= 0:
+            os.close(temporary_fd)
+        if temporary_name is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary_name, dir_fd=parent_fd)
+        os.close(parent_fd)
+
+    record_event(
+        db,
+        repo.id,
+        "workspace_file_saved",
+        actor=user.get("subject"),
+        details={
+            "path": normalized,
+            "bytes": len(encoded_content),
+            "directory_fsync_confirmed": directory_fsync_confirmed,
+        },
+    )
+    db.commit()
+    return {
+        "saved": True,
+        "path": normalized,
+        "bytes": len(encoded_content),
+        "directory_fsync_confirmed": directory_fsync_confirmed,
+    }
 
 @router.get("/{repository_id}/terminal/{action}")
 def workspace_terminal_action(
