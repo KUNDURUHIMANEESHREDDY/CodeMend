@@ -128,7 +128,11 @@ def _open_parent_directory(root: Path, relative_path: str) -> tuple[int, str, st
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     descriptor = -1
     try:
-        descriptor = os.open(root, flags)
+        descriptor = os.open(os.sep, flags)
+        for part in root.parts[1:]:
+            next_descriptor = os.open(part, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = next_descriptor
         for part in parts[:-1]:
             next_descriptor = os.open(part, flags, dir_fd=descriptor)
             os.close(descriptor)
@@ -211,7 +215,7 @@ def workspace_read_file(
     parent_fd, name, normalized = _open_parent_directory(root, path)
     file_fd = -1
     try:
-        file_fd, info = _open_regular_file_at(parent_fd, name)
+        file_fd, _ = _open_regular_file_at(parent_fd, name)
         with os.fdopen(file_fd, "rb") as stream:
             file_fd = -1
             raw = stream.read(MAX_FILE_BYTES + 1)
