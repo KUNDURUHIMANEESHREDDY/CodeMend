@@ -324,7 +324,7 @@ def test_workspace_read_rejects_symlink_target(tmp_path: Path) -> None:
     repo_dir.mkdir()
     _create_git_repo(repo_dir)
     outside = tmp_path / "outside-read-link.txt"
-    outside.write_text("outside sentinel\\n", encoding="utf-8")
+    outside.write_text("outside sentinel\n", encoding="utf-8")
     (repo_dir / "linked.txt").symlink_to(outside)
 
     client = TestClient(app)
@@ -343,7 +343,7 @@ def test_workspace_read_rejects_symlink_target(tmp_path: Path) -> None:
     )
 
     assert response.status_code == 400
-    assert outside.read_text(encoding="utf-8") == "outside sentinel\\n"
+    assert outside.read_text(encoding="utf-8") == "outside sentinel\n"
     assert (repo_dir / "linked.txt").is_symlink()
 
 
@@ -358,7 +358,7 @@ def test_workspace_write_rejects_symlink_target_without_touching_outside_file(
     repo_dir.mkdir()
     _create_git_repo(repo_dir)
     outside = tmp_path / "outside-write-link.txt"
-    outside.write_text("outside sentinel\\n", encoding="utf-8")
+    outside.write_text("outside sentinel\n", encoding="utf-8")
     (repo_dir / "linked.txt").symlink_to(outside)
 
     client = TestClient(app)
@@ -373,10 +373,10 @@ def test_workspace_write_rejects_symlink_target_without_touching_outside_file(
     response = client.put(
         f"/workspace/{repository_id}/file",
         params={"path": "linked.txt"},
-        json={"content": "attacker-controlled\\n", "expected_content": "outside sentinel\\n"},
+        json={"content": "attacker-controlled\n", "expected_content": "outside sentinel\n"},
         headers={"X-User-Role": "admin"},
     )
 
     assert response.status_code == 400
-    assert outside.read_text(encoding="utf-8") == "outside sentinel\\n"
+    assert outside.read_text(encoding="utf-8") == "outside sentinel\n"
     assert (repo_dir / "linked.txt").is_symlink()
