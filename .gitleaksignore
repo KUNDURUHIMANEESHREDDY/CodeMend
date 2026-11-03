@@ -1,0 +1,12 @@
+434aeb222489d59a97f12d07173b365facfdb29d:reports/audit-security.md:generic-api-key:268
+434aeb222489d59a97f12d07173b365facfdb29d:reports/audit-security.md:gcp-api-key:270
+434aeb222489d59a97f12d07173b365facfdb29d:tests/fixtures/scanner_samples/detect_secrets_results.json:generic-api-key:32
+434aeb222489d59a97f12d07173b365facfdb29d:tests/fixtures/scanner_samples/detect_secrets_results.json:generic-api-key:41
+434aeb222489d59a97f12d07173b365facfdb29d:tests/fixtures/scanner_samples/detect_secrets_results.json:generic-api-key:50
+434aeb222489d59a97f12d07173b365facfdb29d:tests/fixtures/scanner_samples/detect_secrets_results.json:generic-api-key:59
+434aeb222489d59a97f12d07173b365facfdb29d:tests/fixtures/scanner_samples/detect_secrets_results.json:generic-api-key:66
+434aeb222489d59a97f12d07173b365facfdb29d:tests/unit/test_redaction_patterns.py:gcp-api-key:29
+434aeb222489d59a97f12d07173b365facfdb29d:tests/unit/test_redaction_patterns.py:gcp-api-key:30
+434aeb222489d59a97f12d07173b365facfdb29d:tests/unit/test_redaction_patterns.py:gcp-api-key:79
+434aeb222489d59a97f12d07173b365facfdb29d:tests/unit/test_redaction_patterns.py:gcp-api-key:84
+b392012ab93b432b8b96736a740447222bde2a0b:tests/unit/test_sandbox.py:generic-api-key:174
