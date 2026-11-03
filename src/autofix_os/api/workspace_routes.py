@@ -124,7 +124,7 @@ def _open_parent_directory(root: Path, relative_path: str) -> tuple[int, str, st
     if not _supports_dirfd_file_access():
         raise HTTPException(status_code=501, detail="race-resistant workspace file access is unavailable")
 
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     descriptor = -1
     try:
         descriptor = os.open(os.sep, flags)
@@ -145,7 +145,7 @@ def _open_parent_directory(root: Path, relative_path: str) -> tuple[int, str, st
 
 def _open_regular_file_at(parent_fd: int, name: str) -> tuple[int, os.stat_result]:
     """Open a regular file relative to a pinned directory without following links."""
-    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
         descriptor = os.open(name, flags, dir_fd=parent_fd)
     except FileNotFoundError as exc:
@@ -332,7 +332,7 @@ def workspace_write_file(
             os.O_WRONLY
             | os.O_CREAT
             | os.O_EXCL
-            | os.O_NOFOLLOW
+            | getattr(os, "O_NOFOLLOW", 0)
             | getattr(os, "O_CLOEXEC", 0)
         )
         temporary_fd = os.open(dirfd_temporary_name, create_flags, 0o600, dir_fd=parent_fd)
