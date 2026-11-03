@@ -50,7 +50,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ./gitleaks git --log-opts="--all" --redact=100 --no-banner .
+          ./gitleaks git --log-opts="--all" --redact=100 --no-banner --report-format json --report-path gitleaks-full-history.json .
 
   dependency-audit:
     name: dependency audit (pip-audit + OSV)
@@ -119,3 +119,12 @@ jobs:
           test "$SECRET_SCAN_RESULT" = "success"
           test "$DEPENDENCY_AUDIT_RESULT" = "success"
           test "$SBOM_RESULT" = "success"
+
+      - name: Upload redacted full-history Gitleaks report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gitleaks-full-history-report
+          path: gitleaks-full-history.json
+          if-no-files-found: warn
+          retention-days: 7
