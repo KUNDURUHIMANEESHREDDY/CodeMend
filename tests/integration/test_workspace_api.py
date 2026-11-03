@@ -184,3 +184,132 @@ def test_workspace_write_exposes_unsupported_directory_fsync_in_api_response(
     assert response.json()["saved"] is True
     assert response.json()["directory_fsync_confirmed"] is False
     assert target.read_text(encoding="utf-8") == "after\n"
+
+def test_workspace_write_rejects_utf8_content_over_byte_limit(tmp_path: Path) -> None:
+    repo_dir = tmp_path / "repo-byte-limit"
+    repo_dir.mkdir()
+    _create_git_repo(repo_dir)
+    target = repo_dir / "notes.txt"
+    target.write_text("before\n", encoding="utf-8")
+
+    client = TestClient(app)
+    registered = client.post(
+        "/repositories/local",
+        json={"path": str(repo_dir)},
+        headers={"X-User-Role": "admin"},
+    )
+    assert registered.status_code == 200, registered.text
+    repository_id = registered.json()["id"]
+
+    # This is below the Pydantic character limit but exceeds the API's byte limit.
+    oversized = "é" * ((workspace_routes.MAX_FILE_BYTES // 2) + 1)
+    assert len(oversized) <= 500_000
+    assert len(oversized.encode("utf-8")) > workspace_routes.MAX_FILE_BYTES
+    response = client.put(
+        f"/workspace/{repository_id}/file",
+        params={"path": "notes.txt"},
+        json={"content": oversized, "expected_content": "before\n"},
+        headers={"X-User-Role": "admin"},
+    )
+
+    assert response.status_code == 413, response.text
+    assert target.read_text(encoding="utf-8") == "before\n"
+
+
+@pytest.mark.skipif(
+    not workspace_routes._supports_dirfd_file_access(),
+    reason="race-resistant directory-descriptor operations require POSIX dir_fd support",
+)
+def test_workspace_read_uses_pinned_parent_after_path_is_replaced(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo_dir = tmp_path / "repo-read-dirfd"
+    repo_dir.mkdir()
+    _create_git_repo(repo_dir)
+    nested = repo_dir / "nested"
+    nested.mkdir()
+    (nested / "notes.txt").write_text("inside repository\n", encoding="utf-8")
+    outside = tmp_path / "outside-read"
+    outside.mkdir()
+    (outside / "notes.txt").write_text("outside sentinel\n", encoding="utf-8")
+
+    client = TestClient(app)
+    registered = client.post(
+        "/repositories/local",
+        json={"path": str(repo_dir)},
+        headers={"X-User-Role": "admin"},
+    )
+    assert registered.status_code == 200, registered.text
+    repository_id = registered.json()["id"]
+
+    real_open_parent = workspace_routes._open_parent_directory
+
+    def replace_parent_after_open(root: Path, relative_path: str) -> tuple[int, str, str]:
+        descriptor, name, normalized = real_open_parent(root, relative_path)
+        if relative_path == "nested/notes.txt":
+            os.rename(nested, repo_dir / "nested-original")
+            os.symlink(outside, nested, target_is_directory=True)
+        return descriptor, name, normalized
+
+    monkeypatch.setattr(workspace_routes, "_open_parent_directory", replace_parent_after_open)
+    response = client.get(
+        f"/workspace/{repository_id}/file",
+        params={"path": "nested/notes.txt"},
+        headers={"X-User-Role": "admin"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["content"] == "inside repository\n"
+    assert (outside / "notes.txt").read_text(encoding="utf-8") == "outside sentinel\n"
+
+
+@pytest.mark.skipif(
+    not workspace_routes._supports_dirfd_file_access(),
+    reason="race-resistant directory-descriptor operations require POSIX dir_fd support",
+)
+def test_workspace_write_uses_pinned_parent_after_path_is_replaced(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo_dir = tmp_path / "repo-write-dirfd"
+    repo_dir.mkdir()
+    _create_git_repo(repo_dir)
+    nested = repo_dir / "nested"
+    nested.mkdir()
+    (nested / "notes.txt").write_text("before\n", encoding="utf-8")
+    outside = tmp_path / "outside-write"
+    outside.mkdir()
+    (outside / "notes.txt").write_text("outside sentinel\n", encoding="utf-8")
+
+    client = TestClient(app)
+    registered = client.post(
+        "/repositories/local",
+        json={"path": str(repo_dir)},
+        headers={"X-User-Role": "admin"},
+    )
+    assert registered.status_code == 200, registered.text
+    repository_id = registered.json()["id"]
+
+    real_open_parent = workspace_routes._open_parent_directory
+
+    def replace_parent_after_open(root: Path, relative_path: str) -> tuple[int, str, str]:
+        descriptor, name, normalized = real_open_parent(root, relative_path)
+        if relative_path == "nested/notes.txt":
+            os.rename(nested, repo_dir / "nested-original")
+            os.symlink(outside, nested, target_is_directory=True)
+        return descriptor, name, normalized
+
+    monkeypatch.setattr(workspace_routes, "_open_parent_directory", replace_parent_after_open)
+    response = client.put(
+        f"/workspace/{repository_id}/file",
+        params={"path": "nested/notes.txt"},
+        json={"content": "updated\n", "expected_content": "before\n"},
+        headers={"X-User-Role": "admin"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["path"] == "nested/notes.txt"
+    assert (repo_dir / "nested-original" / "notes.txt").read_text(encoding="utf-8") == "updated\n"
+    assert (outside / "notes.txt").read_text(encoding="utf-8") == "outside sentinel\n"
+
