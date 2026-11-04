@@ -26,7 +26,7 @@ router = APIRouter(prefix="/workspace", tags=["workspace"])
 IGNORED_DIRS = {
     ".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache",
     ".pytest_cache", ".ssh", ".aws", ".azure", ".gcloud", ".kube", ".docker",
-    ".terraform.d", ".oci", "gcloud",
+    ".terraform.d", ".oci", ".password-store", "gcloud",
 }
 SENSITIVE_NAMES = {
     ".env", ".env.local", ".env.production", ".npmrc", ".pypirc", ".netrc",
@@ -35,7 +35,8 @@ SENSITIVE_NAMES = {
     "application_default_credentials.json", "azureprofile.json", "accesstokens.json",
     "service-account.json", "service_account.json", "client_secret.json",
     "secrets.json", "id_rsa", "id_ed25519",
-    "id_ecdsa", "id_dsa", "id_ed25519_sk", "id_rsa_sk",
+    "id_ecdsa", "id_dsa", "id_ed25519_sk", "id_rsa_sk", ".yarnrc.yml",
+    "credentials.toml",
 }
 SENSITIVE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".ppk", ".jks", ".keystore", ".tfstate", ".tfstate.backup", "-service-account.json", "_service_account.json", "_client_secret.json")
 SENSITIVE_DIRECTORY_PATHS = {
@@ -47,6 +48,15 @@ SENSITIVE_DIRECTORY_PATHS = {
     (".config", "helm"),
     (".config", "age"),
     (".config", "sops"),
+    (".config", "yarn"),
+    (".config", "rclone"),
+    (".config", "configstore"),
+    (".config", "gh-copilot"),
+    (".cargo", "credentials"),
+    (".gem", "credentials"),
+    (".bundle", "config"),
+    (".gradle", "gradle.properties"),
+    (".m2", "settings.xml"),
 }
 MAX_FILE_BYTES = 512_000
 
