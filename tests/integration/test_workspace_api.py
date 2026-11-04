@@ -568,3 +568,62 @@ def test_workspace_file_access_rejects_symlinked_repository_ancestor_after_regis
     assert write_response.status_code == 400, write_response.text
     assert (tmp_path / "workspace-parent-original" / "repo" / "notes.txt").read_text(encoding="utf-8") == "inside sentinel\\n"
     assert outside_file.read_text(encoding="utf-8") == "outside sentinel\\n"
+
+
+
+@pytest.mark.skipif(
+    not workspace_routes._supports_dirfd_file_access(),
+    reason="secret-path API regression requires POSIX descriptor-relative access",
+)
+def test_workspace_tree_and_file_api_exclude_common_secret_material(tmp_path: Path) -> None:
+    repo_dir = tmp_path / "repo-secret-paths"
+    repo_dir.mkdir()
+    _create_git_repo(repo_dir)
+    (repo_dir / "nested").mkdir()
+    secret_files = {
+        ".env.development": "DATABASE_URL=fixture-only\n",
+        ".npmrc": "//registry.example/:_authToken=fixture-only\n",
+        "credentials.json": '{"private_key": "fixture-only"}\n',
+        "server.key": "fixture private key material\n",
+        "nested/.env.staging": "API_TOKEN=fixture-only\n",
+        ".AWS/credentials": "aws_access_key_id=fixture-only\n",
+    }
+    for relative_path, content in secret_files.items():
+        target = repo_dir / relative_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    (repo_dir / "README.md").write_text("safe workspace content\n", encoding="utf-8")
+
+    client = TestClient(app)
+    registered = client.post(
+        "/repositories/local",
+        json={"path": str(repo_dir)},
+        headers={"X-User-Role": "admin"},
+    )
+    assert registered.status_code == 200, registered.text
+    repository_id = registered.json()["id"]
+
+    tree_response = client.get(
+        f"/workspace/{repository_id}/tree",
+        headers={"X-User-Role": "admin"},
+    )
+    assert tree_response.status_code == 200, tree_response.text
+    visible_paths = {entry["path"] for entry in tree_response.json()["files"]}
+    assert "README.md" in visible_paths
+    assert all(path not in visible_paths for path in secret_files)
+
+    for relative_path, original_content in secret_files.items():
+        read_response = client.get(
+            f"/workspace/{repository_id}/file",
+            params={"path": relative_path},
+            headers={"X-User-Role": "admin"},
+        )
+        write_response = client.put(
+            f"/workspace/{repository_id}/file",
+            params={"path": relative_path},
+            json={"content": "must not replace secret material"},
+            headers={"X-User-Role": "admin"},
+        )
+        assert read_response.status_code == 403, (relative_path, read_response.text)
+        assert write_response.status_code == 403, (relative_path, write_response.text)
+        assert (repo_dir / relative_path).read_text(encoding="utf-8") == original_content
