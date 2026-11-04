@@ -34,6 +34,7 @@ SENSITIVE_NAMES = {
     "id_ecdsa", "id_dsa", "id_ed25519_sk", "id_rsa_sk",
 }
 SENSITIVE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".ppk", ".jks", ".keystore", ".tfstate", ".tfstate.backup", "-service-account.json", "_service_account.json", "_client_secret.json")
+SENSITIVE_DIRECTORY_PATHS = {(".config", "gh"), (".config", "containers")}
 MAX_FILE_BYTES = 512_000
 
 
@@ -44,6 +45,19 @@ def _is_sensitive_name(name: str) -> bool:
         normalized in SENSITIVE_NAMES
         or normalized.startswith(".env.")
         or normalized.endswith(SENSITIVE_SUFFIXES)
+    )
+
+
+def _is_sensitive_path(parts: list[str]) -> bool:
+    """Reject credential-bearing directory trees without hiding all of .config."""
+    normalized = [part.casefold() for part in parts]
+    return (
+        any(part in IGNORED_DIRS for part in normalized)
+        or any(_is_sensitive_name(part) for part in normalized)
+        or any(
+            tuple(normalized[index:index + 2]) in SENSITIVE_DIRECTORY_PATHS
+            for index in range(len(normalized) - 1)
+        )
     )
 
 
@@ -132,7 +146,7 @@ def _workspace_path_parts(relative_path: str) -> list[str]:
     parts = relative_path.split("/")
     if any(part in {"", ".", ".."} or ":" in part for part in parts):
         raise HTTPException(status_code=400, detail="invalid repository-relative path")
-    if any(part.casefold() in IGNORED_DIRS for part in parts) or any(_is_sensitive_name(part) for part in parts):
+    if _is_sensitive_path(parts):
         raise HTTPException(status_code=403, detail="path is excluded from the workspace")
     return parts
 
@@ -294,15 +308,14 @@ def workspace_tree(
                             break
                         visited += 1
                         name = entry.name
-                        if name.casefold() in IGNORED_DIRS or _is_sensitive_name(name):
+                        relative_path = f"{relative_dir}/{name}" if relative_dir else name
+                        if _is_sensitive_path(relative_path.split("/")):
                             continue
 
                         try:
                             info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
                         except OSError:
                             continue
-
-                        relative_path = f"{relative_dir}/{name}" if relative_dir else name
                         if stat.S_ISDIR(info.st_mode):
                             if depth >= MAX_TREE_DEPTH:
                                 truncated = True
