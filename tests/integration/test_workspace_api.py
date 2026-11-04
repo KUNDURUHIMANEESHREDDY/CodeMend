@@ -586,6 +586,7 @@ def test_workspace_tree_and_file_api_exclude_common_secret_material(tmp_path: Pa
         "credentials.json": '{"private_key": "fixture-only"}\n',
         "server.key": "fixture private key material\n",
         "nested/.env.staging": "API_TOKEN=fixture-only\n",
+        ".AWS/credentials": "aws_access_key_id=fixture-only\n",
     }
     for relative_path, content in secret_files.items():
         target = repo_dir / relative_path
