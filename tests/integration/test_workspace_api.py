@@ -416,7 +416,13 @@ def test_workspace_file_operations_fail_closed_when_dirfd_access_is_unsupported(
         headers={"X-User-Role": "admin"},
     )
 
+    tree_response = client.get(
+        f"/workspace/{repository_id}/tree",
+        headers={"X-User-Role": "admin"},
+    )
+
     assert read_response.status_code == 501, read_response.text
+    assert tree_response.status_code == 501, tree_response.text
     assert write_response.status_code == 501, write_response.text
     assert target.read_text(encoding="utf-8") == "original\\n"
 
@@ -457,3 +463,44 @@ def test_workspace_file_operations_reject_fifo_without_blocking(tmp_path: Path) 
     assert read_response.status_code == 400, read_response.text
     assert write_response.status_code == 400, write_response.text
     assert stat.S_ISFIFO(fifo.stat().st_mode)
+
+
+@pytest.mark.skipif(
+    not workspace_routes._supports_dirfd_file_access(),
+    reason="bounded no-follow tree enumeration requires POSIX dir_fd support",
+)
+def test_workspace_tree_is_bounded_and_does_not_follow_symlink_directories(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo_dir = tmp_path / "repo-tree-bounded"
+    repo_dir.mkdir()
+    _create_git_repo(repo_dir)
+    outside = tmp_path / "outside-tree"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("outside sentinel\n", encoding="utf-8")
+    (repo_dir / "external").symlink_to(outside, target_is_directory=True)
+    for index in range(12):
+        (repo_dir / f"note-{index:02d}.txt").write_text("inside\n", encoding="utf-8")
+
+    monkeypatch.setattr(workspace_routes, "MAX_TREE_ENTRIES", 4)
+    client = TestClient(app)
+    registered = client.post(
+        "/repositories/local",
+        json={"path": str(repo_dir)},
+        headers={"X-User-Role": "admin"},
+    )
+    assert registered.status_code == 200, registered.text
+    repository_id = registered.json()["id"]
+
+    response = client.get(
+        f"/workspace/{repository_id}/tree",
+        headers={"X-User-Role": "admin"},
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["truncated"] is True
+    assert len(payload["files"]) <= 4
+    assert all(not item["path"].startswith("external/") for item in payload["files"])
+    assert (outside / "secret.txt").read_text(encoding="utf-8") == "outside sentinel\n"
