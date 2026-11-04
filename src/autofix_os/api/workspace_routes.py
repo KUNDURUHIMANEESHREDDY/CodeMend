@@ -23,9 +23,25 @@ from autofix_os.db.models import Repository
 from autofix_os.repository.git_adapter import GitError, run_workspace_git_action
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
-IGNORED_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache"}
-SENSITIVE_NAMES = {".env", ".env.local", ".env.production", "id_rsa", "id_ed25519"}
+IGNORED_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache", ".ssh", ".aws", ".azure", ".gcloud", ".kube"}
+SENSITIVE_NAMES = {
+    ".env", ".env.local", ".env.production", ".npmrc", ".pypirc", ".netrc",
+    ".git-credentials", ".dockerconfigjson", "credentials.json",
+    "service-account.json", "secrets.json", "id_rsa", "id_ed25519",
+    "id_ecdsa", "id_dsa", "id_ed25519_sk", "id_rsa_sk",
+}
+SENSITIVE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".ppk", ".jks", ".keystore", ".tfstate", ".tfstate.backup")
 MAX_FILE_BYTES = 512_000
+
+
+def _is_sensitive_name(name: str) -> bool:
+    """Fail closed for common environment, registry, cloud and private-key files."""
+    normalized = name.casefold()
+    return (
+        normalized in SENSITIVE_NAMES
+        or normalized.startswith(".env.")
+        or normalized.endswith(SENSITIVE_SUFFIXES)
+    )
 
 
 def _fsync_directory(directory: Path) -> bool:
@@ -113,7 +129,7 @@ def _workspace_path_parts(relative_path: str) -> list[str]:
     parts = relative_path.split("/")
     if any(part in {"", ".", ".."} or ":" in part for part in parts):
         raise HTTPException(status_code=400, detail="invalid repository-relative path")
-    if any(part in IGNORED_DIRS for part in parts) or parts[-1] in SENSITIVE_NAMES:
+    if any(part in IGNORED_DIRS for part in parts) or any(_is_sensitive_name(part) for part in parts):
         raise HTTPException(status_code=403, detail="path is excluded from the workspace")
     return parts
 
@@ -275,7 +291,7 @@ def workspace_tree(
                             break
                         visited += 1
                         name = entry.name
-                        if name in IGNORED_DIRS or name in SENSITIVE_NAMES:
+                        if name in IGNORED_DIRS or _is_sensitive_name(name):
                             continue
 
                         try:
