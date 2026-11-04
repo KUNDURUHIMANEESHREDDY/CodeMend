@@ -380,3 +380,42 @@ def test_workspace_write_rejects_symlink_target_without_touching_outside_file(
     assert response.status_code == 400
     assert outside.read_text(encoding="utf-8") == "outside sentinel\n"
     assert (repo_dir / "linked.txt").is_symlink()
+
+
+
+def test_workspace_file_operations_fail_closed_when_dirfd_access_is_unsupported(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo_dir = tmp_path / "repo-dirfd-unsupported"
+    repo_dir.mkdir()
+    _create_git_repo(repo_dir)
+    target = repo_dir / "notes.txt"
+    target.write_text("original\\n", encoding="utf-8")
+
+    client = TestClient(app)
+    registered = client.post(
+        "/repositories/local",
+        json={"path": str(repo_dir)},
+        headers={"X-User-Role": "admin"},
+    )
+    assert registered.status_code == 200, registered.text
+    repository_id = registered.json()["id"]
+
+    monkeypatch.setattr(workspace_routes, "_supports_dirfd_file_access", lambda: False)
+
+    read_response = client.get(
+        f"/workspace/{repository_id}/file",
+        params={"path": "notes.txt"},
+        headers={"X-User-Role": "admin"},
+    )
+    write_response = client.put(
+        f"/workspace/{repository_id}/file",
+        params={"path": "notes.txt"},
+        json={"content": "attacker-controlled\\n", "expected_content": "original\\n"},
+        headers={"X-User-Role": "admin"},
+    )
+
+    assert read_response.status_code == 501, read_response.text
+    assert write_response.status_code == 501, write_response.text
+    assert target.read_text(encoding="utf-8") == "original\\n"
