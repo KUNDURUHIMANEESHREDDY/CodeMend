@@ -587,6 +587,12 @@ def test_workspace_tree_and_file_api_exclude_common_secret_material(tmp_path: Pa
         "server.key": "fixture private key material\n",
         "nested/.env.staging": "API_TOKEN=fixture-only\n",
         ".AWS/credentials": "aws_access_key_id=fixture-only\n",
+        ".envrc": "export API_TOKEN=fixture-only\n",
+        ".CONFIG/GCLOUD/application_default_credentials.json": '{"client_id": "fixture-only"}\n',
+        ".DOCKER/config.json": '{"auths": {"registry.example": {"auth": "fixture-only"}}}\n',
+        "production-service-account.json": '{"private_key": "fixture-only"}\n',
+        ".pgpass": "db:5432:*:user:fixture-only\n",
+        ".terraformrc": "credentials \"registry.example\" {}\n",
     }
     for relative_path, content in secret_files.items():
         target = repo_dir / relative_path
