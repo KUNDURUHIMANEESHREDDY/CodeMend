@@ -79,10 +79,12 @@ def _supports_dirfd_file_access() -> bool:
         return False
     dir_fd_functions = getattr(os, "supports_dir_fd", set())
     follow_symlink_functions = getattr(os, "supports_follow_symlinks", set())
+    fd_functions = getattr(os, "supports_fd", set())
     required_dir_fd = (os.open, os.stat, os.rename, os.unlink)
     return (
         all(function in dir_fd_functions for function in required_dir_fd)
         and os.stat in follow_symlink_functions
+        and os.scandir in fd_functions
         and hasattr(os, "fsync")
     )
 
@@ -180,27 +182,128 @@ def _same_file_snapshot(before: os.stat_result, after: os.stat_result) -> bool:
 
 
 @router.get("/{repository_id}/tree")
+def _open_directory_path_no_follow(path: Path) -> int:
+    """Open an absolute directory path one component at a time without following links."""
+    if not _supports_dirfd_file_access() or not path.is_absolute():
+        raise HTTPException(
+            status_code=501,
+            detail="workspace tree is unavailable on this platform",
+        )
+
+    flags = (
+        os.O_RDONLY
+        | os.O_DIRECTORY
+        | os.O_NOFOLLOW
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    parts = path.parts
+    if not parts or parts[0] != os.sep:
+        raise HTTPException(status_code=400, detail="repository root must be absolute")
+
+    current_fd = os.open(os.sep, flags)
+    try:
+        for component in parts[1:]:
+            next_fd = os.open(component, flags, dir_fd=current_fd)
+            os.close(current_fd)
+            current_fd = next_fd
+        return current_fd
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            os.close(current_fd)
+        raise HTTPException(status_code=400, detail="repository root is unavailable") from exc
+
+
+def _open_directory_at(parent_fd: int, name: str) -> int | None:
+    """Open a child directory without following a symlink or reparse-like link."""
+    flags = (
+        os.O_RDONLY
+        | os.O_DIRECTORY
+        | os.O_NOFOLLOW
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        descriptor = os.open(name, flags, dir_fd=parent_fd)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISDIR(os.fstat(descriptor).st_mode):
+            os.close(descriptor)
+            return None
+        return descriptor
+    except Exception:
+        os.close(descriptor)
+        raise
+
+
+MAX_TREE_ENTRIES = 3000
+MAX_TREE_DEPTH = 32
+
+
+@router.get("/{repository_id}/tree")
 def workspace_tree(
     repository_id: str,
     db: Session = Depends(get_session),
     user: dict[str, Any] = Depends(require_role("viewer")),
 ) -> dict[str, Any]:
+    """Return a bounded, no-follow repository tree snapshot."""
     repo, root = _repository(repository_id, db, user)
+    root_fd = _open_directory_path_no_follow(root)
+    pending: list[tuple[str, int, int]] = [("", root_fd, 0)]
     entries: list[dict[str, Any]] = []
-    for path in sorted(root.rglob("*")):
-        rel = path.relative_to(root)
-        if any(part in IGNORED_DIRS for part in rel.parts) or path.name in SENSITIVE_NAMES:
-            continue
-        if path.is_symlink():
-            continue
-        if path.is_dir():
-            continue
-        if path.is_file() and path.stat().st_size <= MAX_FILE_BYTES:
-            entries.append({"path": rel.as_posix(), "size": path.stat().st_size, "kind": path.suffix.lstrip(".") or "text"})
-        if len(entries) >= 3000:
-            break
-    return {"repository_id": repo.id, "root_name": root.name, "files": entries, "truncated": len(entries) >= 3000}
+    visited = 0
+    truncated = False
 
+    try:
+        while pending and not truncated:
+            relative_dir, directory_fd, depth = pending.pop()
+            try:
+                with os.scandir(directory_fd) as iterator:
+                    for entry in iterator:
+                        if visited >= MAX_TREE_ENTRIES:
+                            truncated = True
+                            break
+                        visited += 1
+                        name = entry.name
+                        if name in IGNORED_DIRS or name in SENSITIVE_NAMES:
+                            continue
+
+                        try:
+                            info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                        except OSError:
+                            continue
+
+                        relative_path = f"{relative_dir}/{name}" if relative_dir else name
+                        if stat.S_ISDIR(info.st_mode):
+                            if depth >= MAX_TREE_DEPTH:
+                                truncated = True
+                                continue
+                            child_fd = _open_directory_at(directory_fd, name)
+                            if child_fd is not None:
+                                pending.append((relative_path, child_fd, depth + 1))
+                            continue
+
+                        if stat.S_ISREG(info.st_mode) and info.st_size <= MAX_FILE_BYTES:
+                            entries.append({
+                                "path": relative_path,
+                                "size": info.st_size,
+                                "kind": Path(name).suffix.lstrip(".") or "text",
+                            })
+            except OSError:
+                continue
+            finally:
+                os.close(directory_fd)
+    finally:
+        for _, descriptor, _ in pending:
+            with contextlib.suppress(OSError):
+                os.close(descriptor)
+
+    entries.sort(key=lambda item: item["path"])
+    return {
+        "repository_id": repo.id,
+        "root_name": root.name,
+        "files": entries,
+        "truncated": truncated,
+    }
 
 @router.get("/{repository_id}/file")
 def workspace_read_file(
