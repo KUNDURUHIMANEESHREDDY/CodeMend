@@ -516,3 +516,55 @@ def test_workspace_tree_route_is_registered_exactly_once() -> None:
 
     assert len(tree_routes) == 1
     assert tree_routes[0].endpoint is workspace_routes.workspace_tree
+
+
+@pytest.mark.skipif(
+    not workspace_routes._supports_dirfd_file_access(),
+    reason="no-follow descriptor-relative access requires POSIX dir_fd support",
+)
+def test_workspace_file_access_rejects_symlinked_repository_ancestor_after_registration(
+    tmp_path: Path,
+) -> None:
+    parent = tmp_path / "workspace-parent"
+    repo_dir = parent / "repo"
+    repo_dir.mkdir(parents=True)
+    _create_git_repo(repo_dir)
+    (repo_dir / "notes.txt").write_text("inside sentinel\\n", encoding="utf-8")
+
+    outside_parent = tmp_path / "outside-parent"
+    outside_repo = outside_parent / "repo"
+    outside_repo.mkdir(parents=True)
+    _create_git_repo(outside_repo)
+    outside_file = outside_repo / "notes.txt"
+    outside_file.write_text("outside sentinel\\n", encoding="utf-8")
+
+    client = TestClient(app)
+    registered = client.post(
+        "/repositories/local",
+        json={"path": str(repo_dir)},
+        headers={"X-User-Role": "admin"},
+    )
+    assert registered.status_code == 200, registered.text
+    repository_id = registered.json()["id"]
+
+    # Replace an ancestor after registration. The stored canonical path must
+    # not be re-resolved through this attacker-controlled symlink.
+    os.rename(parent, tmp_path / "workspace-parent-original")
+    parent.symlink_to(outside_parent, target_is_directory=True)
+
+    read_response = client.get(
+        f"/workspace/{repository_id}/file",
+        params={"path": "notes.txt"},
+        headers={"X-User-Role": "admin"},
+    )
+    write_response = client.put(
+        f"/workspace/{repository_id}/file",
+        params={"path": "notes.txt"},
+        json={"content": "attacker-controlled\\n"},
+        headers={"X-User-Role": "admin"},
+    )
+
+    assert read_response.status_code == 400, read_response.text
+    assert write_response.status_code == 400, write_response.text
+    assert (tmp_path / "workspace-parent-original" / "repo" / "notes.txt").read_text(encoding="utf-8") == "inside sentinel\\n"
+    assert outside_file.read_text(encoding="utf-8") == "outside sentinel\\n"
