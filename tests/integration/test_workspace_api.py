@@ -593,6 +593,8 @@ def test_workspace_tree_and_file_api_exclude_common_secret_material(tmp_path: Pa
         "production-service-account.json": '{"private_key": "fixture-only"}\n',
         ".pgpass": "db:5432:*:user:fixture-only\n",
         ".terraformrc": "credentials \"registry.example\" {}\n",
+        ".config/GH/hosts.yml": "oauth_token: fixture-only\n",
+        ".config/CONTAINERS/auth.json": '{"auths": {"registry.example": {"auth": "fixture-only"}}}\n',
     }
     for relative_path, content in secret_files.items():
         target = repo_dir / relative_path
