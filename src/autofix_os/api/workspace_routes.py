@@ -9,7 +9,6 @@ import contextlib
 import os
 import secrets
 import stat
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -63,113 +62,6 @@ def _repository(repository_id: str, db: Session, user: dict[str, Any]) -> tuple[
     if not root.is_dir() or not (root / ".git").exists():
         raise HTTPException(status_code=400, detail="registered repository is no longer a valid Git checkout")
     return repo, root
-
-
-def _safe_file(root: Path, relative_path: str, *, must_exist: bool = True) -> Path:
-    candidate = Path(relative_path)
-    if candidate.is_absolute() or not relative_path or any(part in {"..", ""} for part in candidate.parts):
-        raise HTTPException(status_code=400, detail="invalid repository-relative path")
-    if any(part in IGNORED_DIRS for part in candidate.parts) or candidate.name in SENSITIVE_NAMES:
-        raise HTTPException(status_code=403, detail="path is excluded from the workspace")
-    target = root / candidate
-    try:
-        resolved = target.resolve(strict=must_exist)
-        resolved.relative_to(root)
-    except (OSError, ValueError) as exc:
-        raise HTTPException(status_code=400, detail="path escapes repository or does not exist") from exc
-    if must_exist and (not resolved.is_file() or resolved.stat().st_size > MAX_FILE_BYTES):
-        raise HTTPException(status_code=400, detail="only regular text files up to 500 KB are supported")
-    if not must_exist:
-        parent = target.parent.resolve()
-        try:
-            parent.relative_to(root)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="path escapes repository") from exc
-    return resolved
-
-
-def _supports_dirfd_file_access() -> bool:
-    """Whether this platform can anchor file access to no-follow directory descriptors."""
-    return (
-        os.name == "posix"
-        and hasattr(os, "O_NOFOLLOW")
-        and hasattr(os, "O_DIRECTORY")
-        and os.open in getattr(os, "supports_dir_fd", set())
-        and os.stat in getattr(os, "supports_dir_fd", set())
-        and os.rename in getattr(os, "supports_dir_fd", set())
-        and os.unlink in getattr(os, "supports_dir_fd", set())
-    )
-
-
-def _open_parent_directory(root: Path, relative_path: str) -> tuple[int, str, str]:
-    """Open a repository-relative parent without following any symlink component.
-
-    The returned descriptor pins the directory inode, so replacing a checked path
-    with a symlink between validation and file access cannot redirect the operation.
-    The caller owns and must close the descriptor.
-    """
-    candidate = Path(relative_path)
-    parts = candidate.parts
-    if (
-        candidate.is_absolute()
-        or not relative_path
-        or not parts
-        or any(part in {"..", ""} for part in parts)
-        or "\\" in relative_path
-        or "\x00" in relative_path
-    ):
-        raise HTTPException(status_code=400, detail="invalid repository-relative path")
-    if any(part in IGNORED_DIRS for part in parts) or candidate.name in SENSITIVE_NAMES:
-        raise HTTPException(status_code=403, detail="path is excluded from the workspace")
-    if not _supports_dirfd_file_access():
-        raise HTTPException(status_code=501, detail="race-resistant workspace file access is unavailable")
-
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
-    descriptor = -1
-    try:
-        descriptor = os.open(os.sep, flags)
-        for part in root.parts[1:]:
-            next_descriptor = os.open(part, flags, dir_fd=descriptor)
-            os.close(descriptor)
-            descriptor = next_descriptor
-        for part in parts[:-1]:
-            next_descriptor = os.open(part, flags, dir_fd=descriptor)
-            os.close(descriptor)
-            descriptor = next_descriptor
-        return descriptor, parts[-1], "/".join(parts)
-    except OSError as exc:
-        if descriptor >= 0:
-            os.close(descriptor)
-        raise HTTPException(status_code=400, detail="path escapes repository or contains a symlink") from exc
-
-
-def _open_regular_file_at(parent_fd: int, name: str) -> tuple[int, os.stat_result]:
-    """Open a regular file relative to a pinned directory without following links."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
-    try:
-        descriptor = os.open(name, flags, dir_fd=parent_fd)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail="workspace file not found") from exc
-    except OSError as exc:
-        raise HTTPException(status_code=400, detail="only regular repository files are supported") from exc
-
-    info = os.fstat(descriptor)
-    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE_BYTES:
-        os.close(descriptor)
-        raise HTTPException(status_code=400, detail="only regular text files up to 500 KB are supported")
-    return descriptor, info
-
-
-def _same_file_snapshot(expected: os.stat_result, current: os.stat_result) -> bool:
-    """Detect replacement or modification between the optimistic read and rename."""
-    return (
-        stat.S_ISREG(current.st_mode)
-        and expected.st_dev == current.st_dev
-        and expected.st_ino == current.st_ino
-        and expected.st_size == current.st_size
-        and expected.st_mtime_ns == current.st_mtime_ns
-        and expected.st_ctime_ns == current.st_ctime_ns
-    )
 
 
 @router.get("/{repository_id}/tree")
