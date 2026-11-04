@@ -504,3 +504,15 @@ def test_workspace_tree_is_bounded_and_does_not_follow_symlink_directories(
     assert len(payload["files"]) <= 4
     assert all(not item["path"].startswith("external/") for item in payload["files"])
     assert (outside / "secret.txt").read_text(encoding="utf-8") == "outside sentinel\n"
+
+def test_workspace_tree_route_is_registered_exactly_once() -> None:
+    """Keep the private directory opener from shadowing the tree API route."""
+    tree_routes = [
+        route
+        for route in workspace_routes.router.routes
+        if getattr(route, "path", None) == "/workspace/{repository_id}/tree"
+        and "GET" in getattr(route, "methods", set())
+    ]
+
+    assert len(tree_routes) == 1
+    assert tree_routes[0].endpoint is workspace_routes.workspace_tree
