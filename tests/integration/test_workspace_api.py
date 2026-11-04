@@ -603,6 +603,16 @@ def test_workspace_tree_and_file_api_exclude_common_secret_material(tmp_path: Pa
         ".config/SOPS/age/keys.txt": "AGE-SECRET-KEY-1FIXTUREONLY\\n",
         ".terraform.d/credentials.tfrc.json": '{"credentials": {"registry.terraform.io": {"token": "fixture-only"}}}\\n',
         ".oci/config": "[DEFAULT]\\nauth=api_key\\nkey_file=/tmp/fixture-only.pem\\n",
+        ".config/YARN/config.yml": "npmRegistryServer: https://registry.example\\nnpmAuthToken: fixture-only\\n",
+        ".config/RCLONE/rclone.conf": "[remote]\\ntoken = fixture-only\\n",
+        ".config/CONFIGSTORE/npm.json": '{"_authToken": "fixture-only"}\\n',
+        ".config/GH-COPILOT/hosts.json": '{"token": "fixture-only"}\\n',
+        ".cargo/credentials.toml": "[registries.private]\\ntoken = \\"fixture-only\\"\\n",
+        ".gem/credentials": "---\\n:rubygems_api_key: fixture-only\\n",
+        ".bundle/config": "BUNDLE_PRIVATE__PASSWORD: fixture-only\\n",
+        ".gradle/gradle.properties": "repoUser=fixture-only\\nrepoPassword=fixture-only\\n",
+        ".m2/settings.xml": "<settings><servers><server><password>fixture-only</password></server></servers></settings>\\n",
+        ".password-store/work/fixture.gpg": "fixture ciphertext\\n",
     }
     for relative_path, content in secret_files.items():
         target = repo_dir / relative_path
