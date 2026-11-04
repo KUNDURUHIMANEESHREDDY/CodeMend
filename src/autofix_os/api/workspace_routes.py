@@ -181,7 +181,6 @@ def _same_file_snapshot(before: os.stat_result, after: os.stat_result) -> bool:
     return all(getattr(before, field, None) == getattr(after, field, None) for field in fields)
 
 
-@router.get("/{repository_id}/tree")
 def _open_directory_path_no_follow(path: Path) -> int:
     """Open an absolute directory path one component at a time without following links."""
     if not _supports_dirfd_file_access() or not path.is_absolute():
