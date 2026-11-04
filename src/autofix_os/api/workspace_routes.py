@@ -23,14 +23,17 @@ from autofix_os.db.models import Repository
 from autofix_os.repository.git_adapter import GitError, run_workspace_git_action
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
-IGNORED_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache", ".ssh", ".aws", ".azure", ".gcloud", ".kube"}
+IGNORED_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache", ".ssh", ".aws", ".azure", ".gcloud", ".kube", ".docker", "gcloud"}
 SENSITIVE_NAMES = {
     ".env", ".env.local", ".env.production", ".npmrc", ".pypirc", ".netrc",
     ".git-credentials", ".dockerconfigjson", "credentials.json",
-    "service-account.json", "secrets.json", "id_rsa", "id_ed25519",
+    ".envrc", ".vault-token", ".pgpass", ".my.cnf", ".terraformrc", "terraform.rc",
+    "application_default_credentials.json", "azureprofile.json", "accesstokens.json",
+    "service-account.json", "service_account.json", "client_secret.json",
+    "secrets.json", "id_rsa", "id_ed25519",
     "id_ecdsa", "id_dsa", "id_ed25519_sk", "id_rsa_sk",
 }
-SENSITIVE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".ppk", ".jks", ".keystore", ".tfstate", ".tfstate.backup")
+SENSITIVE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".ppk", ".jks", ".keystore", ".tfstate", ".tfstate.backup", "-service-account.json", "_service_account.json", "_client_secret.json")
 MAX_FILE_BYTES = 512_000
 
 
