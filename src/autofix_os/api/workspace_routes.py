@@ -70,7 +70,12 @@ def _supports_dirfd_file_access() -> bool:
     Do not infer safety from os.name alone: Python builds and filesystems can expose
     different dir_fd/follow_symlinks capabilities. Unsupported platforms fail closed.
     """
-    if os.name != "posix" or not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+    if (
+        os.name != "posix"
+        or not hasattr(os, "O_NOFOLLOW")
+        or not hasattr(os, "O_DIRECTORY")
+        or not hasattr(os, "O_NONBLOCK")
+    ):
         return False
     dir_fd_functions = getattr(os, "supports_dir_fd", set())
     follow_symlink_functions = getattr(os, "supports_follow_symlinks", set())
@@ -142,7 +147,13 @@ def _open_regular_file_at(parent_fd: int, name: str) -> tuple[int, os.stat_resul
             status_code=501,
             detail="workspace file operations are unavailable on this platform",
         )
-    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDONLY
+        | os.O_NOFOLLOW
+        | os.O_NONBLOCK
+        | getattr(os, "O_NOCTTY", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
     try:
         descriptor = os.open(name, flags, dir_fd=parent_fd)
     except FileNotFoundError as exc:
