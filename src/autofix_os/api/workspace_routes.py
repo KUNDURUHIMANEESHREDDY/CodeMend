@@ -58,8 +58,17 @@ def _repository(repository_id: str, db: Session, user: dict[str, Any]) -> tuple[
     check_repository_access(repo, user)
     if repo.provider != "local":
         raise HTTPException(status_code=400, detail="workspace file operations currently require a registered local repository")
-    root = Path(repo.canonical_location).resolve()
-    if not root.is_dir() or not (root / ".git").exists():
+    # canonical_location was resolved and validated at registration. Do not
+    # resolve it again here: an attacker able to replace an ancestor with a
+    # symlink could otherwise redirect this registered repository to another
+    # Git checkout before the descriptor-relative open.
+    root = Path(repo.canonical_location)
+    if (
+        not root.is_absolute()
+        or any(part == ".." for part in root.parts)
+        or not root.is_dir()
+        or not (root / ".git").exists()
+    ):
         raise HTTPException(status_code=400, detail="registered repository is no longer a valid Git checkout")
     return repo, root
 
@@ -118,16 +127,19 @@ def _open_parent_directory(root: Path, relative_path: str) -> tuple[int, str, st
         )
 
     parts = _workspace_path_parts(relative_path)
-    directory_flags = (
-        os.O_RDONLY
-        | os.O_DIRECTORY
-        | os.O_NOFOLLOW
-        | getattr(os, "O_CLOEXEC", 0)
-    )
     current_fd = -1
     try:
-        current_fd = os.open(root, directory_flags)
+        # The registered absolute root is opened from "/" one component at a
+        # time. O_NOFOLLOW on only os.open(root, ...) would protect the final
+        # component but still follow a replaced symlink in an ancestor.
+        current_fd = _open_directory_path_no_follow(root)
         for component in parts[:-1]:
+            directory_flags = (
+                os.O_RDONLY
+                | os.O_DIRECTORY
+                | os.O_NOFOLLOW
+                | getattr(os, "O_CLOEXEC", 0)
+            )
             next_fd = os.open(component, directory_flags, dir_fd=current_fd)
             os.close(current_fd)
             current_fd = next_fd
@@ -186,7 +198,7 @@ def _open_directory_path_no_follow(path: Path) -> int:
     if not _supports_dirfd_file_access() or not path.is_absolute():
         raise HTTPException(
             status_code=501,
-            detail="workspace tree is unavailable on this platform",
+            detail="workspace directory access is unavailable on this platform",
         )
 
     flags = (
