@@ -184,3 +184,387 @@ def test_workspace_write_exposes_unsupported_directory_fsync_in_api_response(
     assert response.json()["saved"] is True
     assert response.json()["directory_fsync_confirmed"] is False
     assert target.read_text(encoding="utf-8") == "after\n"
+
+def test_workspace_write_rejects_utf8_content_over_byte_limit(tmp_path: Path) -> None:
+    repo_dir = tmp_path / "repo-byte-limit"
+    repo_dir.mkdir()
+    _create_git_repo(repo_dir)
+    target = repo_dir / "notes.txt"
+    target.write_text("before\n", encoding="utf-8")
+
+    client = TestClient(app)
+    registered = client.post(
+        "/repositories/local",
+        json={"path": str(repo_dir)},
+        headers={"X-User-Role": "admin"},
+    )
+    assert registered.status_code == 200, registered.text
+    repository_id = registered.json()["id"]
+
+    # This is below the Pydantic character limit but exceeds the API's byte limit.
+    oversized = "é" * ((workspace_routes.MAX_FILE_BYTES // 2) + 1)
+    assert len(oversized) <= 500_000
+    assert len(oversized.encode("utf-8")) > workspace_routes.MAX_FILE_BYTES
+    response = client.put(
+        f"/workspace/{repository_id}/file",
+        params={"path": "notes.txt"},
+        json={"content": oversized, "expected_content": "before\n"},
+        headers={"X-User-Role": "admin"},
+    )
+
+    assert response.status_code == 413, response.text
+    assert target.read_text(encoding="utf-8") == "before\n"
+
+
+@pytest.mark.skipif(
+    not workspace_routes._supports_dirfd_file_access(),
+    reason="race-resistant directory-descriptor operations require POSIX dir_fd support",
+)
+def test_workspace_read_uses_pinned_parent_after_path_is_replaced(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo_dir = tmp_path / "repo-read-dirfd"
+    repo_dir.mkdir()
+    _create_git_repo(repo_dir)
+    nested = repo_dir / "nested"
+    nested.mkdir()
+    (nested / "notes.txt").write_text("inside repository\n", encoding="utf-8")
+    outside = tmp_path / "outside-read"
+    outside.mkdir()
+    (outside / "notes.txt").write_text("outside sentinel\n", encoding="utf-8")
+
+    client = TestClient(app)
+    registered = client.post(
+        "/repositories/local",
+        json={"path": str(repo_dir)},
+        headers={"X-User-Role": "admin"},
+    )
+    assert registered.status_code == 200, registered.text
+    repository_id = registered.json()["id"]
+
+    real_open_parent = workspace_routes._open_parent_directory
+
+    def replace_parent_after_open(root: Path, relative_path: str) -> tuple[int, str, str]:
+        descriptor, name, normalized = real_open_parent(root, relative_path)
+        if relative_path == "nested/notes.txt":
+            os.rename(nested, repo_dir / "nested-original")
+            os.symlink(outside, nested, target_is_directory=True)
+        return descriptor, name, normalized
+
+    monkeypatch.setattr(workspace_routes, "_open_parent_directory", replace_parent_after_open)
+    response = client.get(
+        f"/workspace/{repository_id}/file",
+        params={"path": "nested/notes.txt"},
+        headers={"X-User-Role": "admin"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["content"] == "inside repository\n"
+    assert (outside / "notes.txt").read_text(encoding="utf-8") == "outside sentinel\n"
+
+
+@pytest.mark.skipif(
+    not workspace_routes._supports_dirfd_file_access(),
+    reason="race-resistant directory-descriptor operations require POSIX dir_fd support",
+)
+def test_workspace_write_uses_pinned_parent_after_path_is_replaced(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo_dir = tmp_path / "repo-write-dirfd"
+    repo_dir.mkdir()
+    _create_git_repo(repo_dir)
+    nested = repo_dir / "nested"
+    nested.mkdir()
+    (nested / "notes.txt").write_text("before\n", encoding="utf-8")
+    outside = tmp_path / "outside-write"
+    outside.mkdir()
+    (outside / "notes.txt").write_text("outside sentinel\n", encoding="utf-8")
+
+    client = TestClient(app)
+    registered = client.post(
+        "/repositories/local",
+        json={"path": str(repo_dir)},
+        headers={"X-User-Role": "admin"},
+    )
+    assert registered.status_code == 200, registered.text
+    repository_id = registered.json()["id"]
+
+    real_open_parent = workspace_routes._open_parent_directory
+
+    def replace_parent_after_open(root: Path, relative_path: str) -> tuple[int, str, str]:
+        descriptor, name, normalized = real_open_parent(root, relative_path)
+        if relative_path == "nested/notes.txt":
+            os.rename(nested, repo_dir / "nested-original")
+            os.symlink(outside, nested, target_is_directory=True)
+        return descriptor, name, normalized
+
+    monkeypatch.setattr(workspace_routes, "_open_parent_directory", replace_parent_after_open)
+    response = client.put(
+        f"/workspace/{repository_id}/file",
+        params={"path": "nested/notes.txt"},
+        json={"content": "updated\n", "expected_content": "before\n"},
+        headers={"X-User-Role": "admin"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["path"] == "nested/notes.txt"
+    assert (repo_dir / "nested-original" / "notes.txt").read_text(encoding="utf-8") == "updated\n"
+    assert (outside / "notes.txt").read_text(encoding="utf-8") == "outside sentinel\n"
+
+
+
+@pytest.mark.skipif(
+    not workspace_routes._supports_dirfd_file_access(),
+    reason="no-follow descriptor-relative access requires POSIX dir_fd support",
+)
+def test_workspace_read_rejects_symlink_target(tmp_path: Path) -> None:
+    repo_dir = tmp_path / "repo-read-link"
+    repo_dir.mkdir()
+    _create_git_repo(repo_dir)
+    outside = tmp_path / "outside-read-link.txt"
+    outside.write_text("outside sentinel\n", encoding="utf-8")
+    (repo_dir / "linked.txt").symlink_to(outside)
+
+    client = TestClient(app)
+    registered = client.post(
+        "/repositories/local",
+        json={"path": str(repo_dir)},
+        headers={"X-User-Role": "admin"},
+    )
+    assert registered.status_code == 200, registered.text
+    repository_id = registered.json()["id"]
+
+    response = client.get(
+        f"/workspace/{repository_id}/file",
+        params={"path": "linked.txt"},
+        headers={"X-User-Role": "admin"},
+    )
+
+    assert response.status_code == 400
+    assert outside.read_text(encoding="utf-8") == "outside sentinel\n"
+    assert (repo_dir / "linked.txt").is_symlink()
+
+
+@pytest.mark.skipif(
+    not workspace_routes._supports_dirfd_file_access(),
+    reason="no-follow descriptor-relative access requires POSIX dir_fd support",
+)
+def test_workspace_write_rejects_symlink_target_without_touching_outside_file(
+    tmp_path: Path,
+) -> None:
+    repo_dir = tmp_path / "repo-write-link"
+    repo_dir.mkdir()
+    _create_git_repo(repo_dir)
+    outside = tmp_path / "outside-write-link.txt"
+    outside.write_text("outside sentinel\n", encoding="utf-8")
+    (repo_dir / "linked.txt").symlink_to(outside)
+
+    client = TestClient(app)
+    registered = client.post(
+        "/repositories/local",
+        json={"path": str(repo_dir)},
+        headers={"X-User-Role": "admin"},
+    )
+    assert registered.status_code == 200, registered.text
+    repository_id = registered.json()["id"]
+
+    response = client.put(
+        f"/workspace/{repository_id}/file",
+        params={"path": "linked.txt"},
+        json={"content": "attacker-controlled\n", "expected_content": "outside sentinel\n"},
+        headers={"X-User-Role": "admin"},
+    )
+
+    assert response.status_code == 400
+    assert outside.read_text(encoding="utf-8") == "outside sentinel\n"
+    assert (repo_dir / "linked.txt").is_symlink()
+
+
+
+def test_workspace_file_operations_fail_closed_when_dirfd_access_is_unsupported(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo_dir = tmp_path / "repo-dirfd-unsupported"
+    repo_dir.mkdir()
+    _create_git_repo(repo_dir)
+    target = repo_dir / "notes.txt"
+    target.write_text("original\\n", encoding="utf-8")
+
+    client = TestClient(app)
+    registered = client.post(
+        "/repositories/local",
+        json={"path": str(repo_dir)},
+        headers={"X-User-Role": "admin"},
+    )
+    assert registered.status_code == 200, registered.text
+    repository_id = registered.json()["id"]
+
+    monkeypatch.setattr(workspace_routes, "_supports_dirfd_file_access", lambda: False)
+
+    read_response = client.get(
+        f"/workspace/{repository_id}/file",
+        params={"path": "notes.txt"},
+        headers={"X-User-Role": "admin"},
+    )
+    write_response = client.put(
+        f"/workspace/{repository_id}/file",
+        params={"path": "notes.txt"},
+        json={"content": "attacker-controlled\\n", "expected_content": "original\\n"},
+        headers={"X-User-Role": "admin"},
+    )
+
+    tree_response = client.get(
+        f"/workspace/{repository_id}/tree",
+        headers={"X-User-Role": "admin"},
+    )
+
+    assert read_response.status_code == 501, read_response.text
+    assert tree_response.status_code == 501, tree_response.text
+    assert write_response.status_code == 501, write_response.text
+    assert target.read_text(encoding="utf-8") == "original\\n"
+
+
+
+@pytest.mark.skipif(
+    not workspace_routes._supports_dirfd_file_access() or not hasattr(os, "mkfifo"),
+    reason="FIFO safety regression requires POSIX descriptor-relative access",
+)
+def test_workspace_file_operations_reject_fifo_without_blocking(tmp_path: Path) -> None:
+    repo_dir = tmp_path / "repo-fifo"
+    repo_dir.mkdir()
+    _create_git_repo(repo_dir)
+    fifo = repo_dir / "events.pipe"
+    os.mkfifo(fifo)
+
+    client = TestClient(app)
+    registered = client.post(
+        "/repositories/local",
+        json={"path": str(repo_dir)},
+        headers={"X-User-Role": "admin"},
+    )
+    assert registered.status_code == 200, registered.text
+    repository_id = registered.json()["id"]
+
+    read_response = client.get(
+        f"/workspace/{repository_id}/file",
+        params={"path": "events.pipe"},
+        headers={"X-User-Role": "admin"},
+    )
+    write_response = client.put(
+        f"/workspace/{repository_id}/file",
+        params={"path": "events.pipe"},
+        json={"content": "must not replace a FIFO"},
+        headers={"X-User-Role": "admin"},
+    )
+
+    assert read_response.status_code == 400, read_response.text
+    assert write_response.status_code == 400, write_response.text
+    assert stat.S_ISFIFO(fifo.stat().st_mode)
+
+
+@pytest.mark.skipif(
+    not workspace_routes._supports_dirfd_file_access(),
+    reason="bounded no-follow tree enumeration requires POSIX dir_fd support",
+)
+def test_workspace_tree_is_bounded_and_does_not_follow_symlink_directories(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo_dir = tmp_path / "repo-tree-bounded"
+    repo_dir.mkdir()
+    _create_git_repo(repo_dir)
+    outside = tmp_path / "outside-tree"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("outside sentinel\n", encoding="utf-8")
+    (repo_dir / "external").symlink_to(outside, target_is_directory=True)
+    for index in range(12):
+        (repo_dir / f"note-{index:02d}.txt").write_text("inside\n", encoding="utf-8")
+
+    monkeypatch.setattr(workspace_routes, "MAX_TREE_ENTRIES", 4)
+    client = TestClient(app)
+    registered = client.post(
+        "/repositories/local",
+        json={"path": str(repo_dir)},
+        headers={"X-User-Role": "admin"},
+    )
+    assert registered.status_code == 200, registered.text
+    repository_id = registered.json()["id"]
+
+    response = client.get(
+        f"/workspace/{repository_id}/tree",
+        headers={"X-User-Role": "admin"},
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["truncated"] is True
+    assert len(payload["files"]) <= 4
+    assert all(not item["path"].startswith("external/") for item in payload["files"])
+    assert (outside / "secret.txt").read_text(encoding="utf-8") == "outside sentinel\n"
+
+def test_workspace_tree_route_is_registered_exactly_once() -> None:
+    """Keep the private directory opener from shadowing the tree API route."""
+    tree_routes = [
+        route
+        for route in workspace_routes.router.routes
+        if getattr(route, "path", None) == "/workspace/{repository_id}/tree"
+        and "GET" in getattr(route, "methods", set())
+    ]
+
+    assert len(tree_routes) == 1
+    assert tree_routes[0].endpoint is workspace_routes.workspace_tree
+
+
+@pytest.mark.skipif(
+    not workspace_routes._supports_dirfd_file_access(),
+    reason="no-follow descriptor-relative access requires POSIX dir_fd support",
+)
+def test_workspace_file_access_rejects_symlinked_repository_ancestor_after_registration(
+    tmp_path: Path,
+) -> None:
+    parent = tmp_path / "workspace-parent"
+    repo_dir = parent / "repo"
+    repo_dir.mkdir(parents=True)
+    _create_git_repo(repo_dir)
+    (repo_dir / "notes.txt").write_text("inside sentinel\\n", encoding="utf-8")
+
+    outside_parent = tmp_path / "outside-parent"
+    outside_repo = outside_parent / "repo"
+    outside_repo.mkdir(parents=True)
+    _create_git_repo(outside_repo)
+    outside_file = outside_repo / "notes.txt"
+    outside_file.write_text("outside sentinel\\n", encoding="utf-8")
+
+    client = TestClient(app)
+    registered = client.post(
+        "/repositories/local",
+        json={"path": str(repo_dir)},
+        headers={"X-User-Role": "admin"},
+    )
+    assert registered.status_code == 200, registered.text
+    repository_id = registered.json()["id"]
+
+    # Replace an ancestor after registration. The stored canonical path must
+    # not be re-resolved through this attacker-controlled symlink.
+    os.rename(parent, tmp_path / "workspace-parent-original")
+    parent.symlink_to(outside_parent, target_is_directory=True)
+
+    read_response = client.get(
+        f"/workspace/{repository_id}/file",
+        params={"path": "notes.txt"},
+        headers={"X-User-Role": "admin"},
+    )
+    write_response = client.put(
+        f"/workspace/{repository_id}/file",
+        params={"path": "notes.txt"},
+        json={"content": "attacker-controlled\\n"},
+        headers={"X-User-Role": "admin"},
+    )
+
+    assert read_response.status_code == 400, read_response.text
+    assert write_response.status_code == 400, write_response.text
+    assert (tmp_path / "workspace-parent-original" / "repo" / "notes.txt").read_text(encoding="utf-8") == "inside sentinel\\n"
+    assert outside_file.read_text(encoding="utf-8") == "outside sentinel\\n"
