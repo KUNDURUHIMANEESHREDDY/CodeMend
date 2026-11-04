@@ -607,7 +607,7 @@ def test_workspace_tree_and_file_api_exclude_common_secret_material(tmp_path: Pa
         ".config/RCLONE/rclone.conf": "[remote]\\ntoken = fixture-only\\n",
         ".config/CONFIGSTORE/npm.json": '{"_authToken": "fixture-only"}\\n',
         ".config/GH-COPILOT/hosts.json": '{"token": "fixture-only"}\\n',
-        ".cargo/credentials.toml": "[registries.private]\\ntoken = \\"fixture-only\\"\\n",
+        ".cargo/credentials.toml": "[registries.private]\\ntoken = \"fixture-only\"\\n",
         ".gem/credentials": "---\\n:rubygems_api_key: fixture-only\\n",
         ".bundle/config": "BUNDLE_PRIVATE__PASSWORD: fixture-only\\n",
         ".gradle/gradle.properties": "repoUser=fixture-only\\nrepoPassword=fixture-only\\n",
