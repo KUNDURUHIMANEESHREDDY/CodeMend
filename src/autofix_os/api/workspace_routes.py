@@ -23,7 +23,11 @@ from autofix_os.db.models import Repository
 from autofix_os.repository.git_adapter import GitError, run_workspace_git_action
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
-IGNORED_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache", ".ssh", ".aws", ".azure", ".gcloud", ".kube", ".docker", "gcloud"}
+IGNORED_DIRS = {
+    ".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache",
+    ".pytest_cache", ".ssh", ".aws", ".azure", ".gcloud", ".kube", ".docker",
+    ".terraform.d", ".oci", "gcloud",
+}
 SENSITIVE_NAMES = {
     ".env", ".env.local", ".env.production", ".npmrc", ".pypirc", ".netrc",
     ".git-credentials", ".dockerconfigjson", "credentials.json",
@@ -34,7 +38,16 @@ SENSITIVE_NAMES = {
     "id_ecdsa", "id_dsa", "id_ed25519_sk", "id_rsa_sk",
 }
 SENSITIVE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".ppk", ".jks", ".keystore", ".tfstate", ".tfstate.backup", "-service-account.json", "_service_account.json", "_client_secret.json")
-SENSITIVE_DIRECTORY_PATHS = {(".config", "gh"), (".config", "containers")}
+SENSITIVE_DIRECTORY_PATHS = {
+    (".config", "gh"),
+    (".config", "containers"),
+    (".config", "pip"),
+    (".config", "pypoetry"),
+    (".config", "uv"),
+    (".config", "helm"),
+    (".config", "age"),
+    (".config", "sops"),
+}
 MAX_FILE_BYTES = 512_000
 
 
