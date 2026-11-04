@@ -64,6 +64,110 @@ def _repository(repository_id: str, db: Session, user: dict[str, Any]) -> tuple[
     return repo, root
 
 
+def _supports_dirfd_file_access() -> bool:
+    """Return whether this runtime supports every primitive required by our POSIX design.
+
+    Do not infer safety from os.name alone: Python builds and filesystems can expose
+    different dir_fd/follow_symlinks capabilities. Unsupported platforms fail closed.
+    """
+    if os.name != "posix" or not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+        return False
+    dir_fd_functions = getattr(os, "supports_dir_fd", set())
+    follow_symlink_functions = getattr(os, "supports_follow_symlinks", set())
+    required_dir_fd = (os.open, os.stat, os.rename, os.unlink)
+    return (
+        all(function in dir_fd_functions for function in required_dir_fd)
+        and os.stat in follow_symlink_functions
+        and hasattr(os, "fsync")
+    )
+
+
+def _workspace_path_parts(relative_path: str) -> list[str]:
+    """Validate a portable repository-relative path without normalizing traversal."""
+    if (
+        not isinstance(relative_path, str)
+        or not relative_path
+        or "\x00" in relative_path
+        or "\\" in relative_path
+        or relative_path.startswith("/")
+        or relative_path.endswith("/")
+    ):
+        raise HTTPException(status_code=400, detail="invalid repository-relative path")
+
+    parts = relative_path.split("/")
+    if any(part in {"", ".", ".."} or ":" in part for part in parts):
+        raise HTTPException(status_code=400, detail="invalid repository-relative path")
+    if any(part in IGNORED_DIRS for part in parts) or parts[-1] in SENSITIVE_NAMES:
+        raise HTTPException(status_code=403, detail="path is excluded from the workspace")
+    return parts
+
+
+def _open_parent_directory(root: Path, relative_path: str) -> tuple[int, str, str]:
+    """Open and pin the parent directory using no-follow, descriptor-relative traversal."""
+    if not _supports_dirfd_file_access():
+        raise HTTPException(
+            status_code=501,
+            detail="workspace file operations are unavailable on this platform",
+        )
+
+    parts = _workspace_path_parts(relative_path)
+    directory_flags = (
+        os.O_RDONLY
+        | os.O_DIRECTORY
+        | os.O_NOFOLLOW
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    current_fd = -1
+    try:
+        current_fd = os.open(root, directory_flags)
+        for component in parts[:-1]:
+            next_fd = os.open(component, directory_flags, dir_fd=current_fd)
+            os.close(current_fd)
+            current_fd = next_fd
+        return current_fd, parts[-1], "/".join(parts)
+    except OSError as exc:
+        if current_fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(current_fd)
+        raise HTTPException(
+            status_code=400,
+            detail="path escapes repository or parent directory is unavailable",
+        ) from exc
+
+
+def _open_regular_file_at(parent_fd: int, name: str) -> tuple[int, os.stat_result]:
+    """Open a regular file relative to a pinned parent without following symlinks."""
+    if not _supports_dirfd_file_access():
+        raise HTTPException(
+            status_code=501,
+            detail="workspace file operations are unavailable on this platform",
+        )
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    try:
+        descriptor = os.open(name, flags, dir_fd=parent_fd)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="workspace file not found") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail="workspace path must be a regular non-symlink file") from exc
+
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise HTTPException(status_code=400, detail="workspace path must be a regular file")
+        if info.st_size > MAX_FILE_BYTES:
+            raise HTTPException(status_code=400, detail="only regular text files up to 500 KB are supported")
+        return descriptor, info
+    except Exception:
+        os.close(descriptor)
+        raise
+
+
+def _same_file_snapshot(before: os.stat_result, after: os.stat_result) -> bool:
+    """Detect replacement or in-place mutation between the read and atomic rename."""
+    fields = ("st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns", "st_ctime_ns")
+    return all(getattr(before, field, None) == getattr(after, field, None) for field in fields)
+
+
 @router.get("/{repository_id}/tree")
 def workspace_tree(
     repository_id: str,
