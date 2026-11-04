@@ -595,6 +595,14 @@ def test_workspace_tree_and_file_api_exclude_common_secret_material(tmp_path: Pa
         ".terraformrc": "credentials \"registry.example\" {}\n",
         ".config/GH/hosts.yml": "oauth_token: fixture-only\n",
         ".config/CONTAINERS/auth.json": '{"auths": {"registry.example": {"auth": "fixture-only"}}}\n',
+        ".config/PIP/pip.conf": "[global]\\nindex-url = https://fixture-user:fixture-only@packages.example/simple\\n",
+        ".config/PYPOETRY/auth.toml": "[http-basic.private]\\nusername = \"fixture-user\"\\npassword = \"fixture-only\"\\n",
+        ".config/UV/uv.toml": "[[index]]\\nname = \"private\"\\nurl = \"https://fixture-user:fixture-only@packages.example/simple\"\\n",
+        ".config/HELM/registry/config.json": '{"auths": {"registry.example": {"auth": "fixture-only"}}}\\n',
+        ".config/AGE/keys.txt": "AGE-SECRET-KEY-1FIXTUREONLY\\n",
+        ".config/SOPS/age/keys.txt": "AGE-SECRET-KEY-1FIXTUREONLY\\n",
+        ".terraform.d/credentials.tfrc.json": '{"credentials": {"registry.terraform.io": {"token": "fixture-only"}}}\\n',
+        ".oci/config": "[DEFAULT]\\nauth=api_key\\nkey_file=/tmp/fixture-only.pem\\n",
     }
     for relative_path, content in secret_files.items():
         target = repo_dir / relative_path
