@@ -129,7 +129,7 @@ def _workspace_path_parts(relative_path: str) -> list[str]:
     parts = relative_path.split("/")
     if any(part in {"", ".", ".."} or ":" in part for part in parts):
         raise HTTPException(status_code=400, detail="invalid repository-relative path")
-    if any(part in IGNORED_DIRS for part in parts) or any(_is_sensitive_name(part) for part in parts):
+    if any(part.casefold() in IGNORED_DIRS for part in parts) or any(_is_sensitive_name(part) for part in parts):
         raise HTTPException(status_code=403, detail="path is excluded from the workspace")
     return parts
 
@@ -291,7 +291,7 @@ def workspace_tree(
                             break
                         visited += 1
                         name = entry.name
-                        if name in IGNORED_DIRS or _is_sensitive_name(name):
+                        if name.casefold() in IGNORED_DIRS or _is_sensitive_name(name):
                             continue
 
                         try:
