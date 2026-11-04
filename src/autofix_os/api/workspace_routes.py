@@ -203,14 +203,6 @@ def workspace_read_file(
     user: dict[str, Any] = Depends(require_role("viewer")),
 ) -> dict[str, Any]:
     _, root = _repository(repository_id, db, user)
-    if not _supports_dirfd_file_access():
-        target = _safe_file(root, path)
-        try:
-            content = target.read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError) as exc:
-            raise HTTPException(status_code=415, detail="file is not readable UTF-8 text") from exc
-        return {"path": target.relative_to(root).as_posix(), "content": content, "bytes": target.stat().st_size}
-
     parent_fd, name, normalized = _open_parent_directory(root, path)
     file_fd = -1
     try:
@@ -247,60 +239,6 @@ def workspace_write_file(
     encoded_content = req.content.encode("utf-8")
     if len(encoded_content) > MAX_FILE_BYTES:
         raise HTTPException(status_code=413, detail="file content exceeds the 500 KB UTF-8 byte limit")
-
-    if not _supports_dirfd_file_access():
-        target = _safe_file(root, path)
-        try:
-            current = target.read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError) as exc:
-            raise HTTPException(status_code=415, detail="file is not readable UTF-8 text") from exc
-        if req.expected_content is not None and current != req.expected_content:
-            raise HTTPException(status_code=409, detail="file changed since it was opened; reload before saving")
-        fd = -1
-        temporary: Path | None = None
-        try:
-            fd, temporary_name = tempfile.mkstemp(
-                prefix=f".{target.name}.autofix-",
-                suffix=".tmp",
-                dir=target.parent,
-            )
-            temporary = Path(temporary_name)
-            original_mode = stat.S_IMODE(target.stat().st_mode) & 0o777
-            if hasattr(os, "fchmod"):
-                os.fchmod(fd, original_mode)
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
-                fd = -1
-                stream.write(req.content)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, target)
-            temporary = None
-            directory_fsync_confirmed = _fsync_directory(target.parent)
-        except OSError as exc:
-            if fd >= 0:
-                os.close(fd)
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
-            raise HTTPException(status_code=500, detail="file could not be saved") from exc
-        relative = target.relative_to(root).as_posix()
-        record_event(
-            db,
-            repo.id,
-            "workspace_file_saved",
-            actor=user.get("subject"),
-            details={
-                "path": relative,
-                "bytes": len(encoded_content),
-                "directory_fsync_confirmed": directory_fsync_confirmed,
-            },
-        )
-        db.commit()
-        return {
-            "saved": True,
-            "path": relative,
-            "bytes": len(encoded_content),
-            "directory_fsync_confirmed": directory_fsync_confirmed,
-        }
 
     parent_fd, name, normalized = _open_parent_directory(root, path)
     file_fd = -1
