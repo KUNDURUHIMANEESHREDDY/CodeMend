@@ -23,14 +23,45 @@ from autofix_os.db.models import Repository
 from autofix_os.repository.git_adapter import GitError, run_workspace_git_action
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
-IGNORED_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache", ".ssh", ".aws", ".azure", ".gcloud", ".kube"}
+IGNORED_DIRS = {
+    ".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache",
+    ".pytest_cache", ".ssh", ".aws", ".azure", ".gcloud", ".kube", ".docker",
+    ".terraform.d", ".oci", ".password-store", "gcloud",
+}
 SENSITIVE_NAMES = {
     ".env", ".env.local", ".env.production", ".npmrc", ".pypirc", ".netrc",
     ".git-credentials", ".dockerconfigjson", "credentials.json",
-    "service-account.json", "secrets.json", "id_rsa", "id_ed25519",
-    "id_ecdsa", "id_dsa", "id_ed25519_sk", "id_rsa_sk",
+    ".envrc", ".vault-token", ".pgpass", ".my.cnf", ".terraformrc", "terraform.rc",
+    "application_default_credentials.json", "azureprofile.json", "accesstokens.json",
+    "service-account.json", "service_account.json", "client_secret.json",
+    "secrets.json", "id_rsa", "id_ed25519",
+    "id_ecdsa", "id_dsa", "id_ed25519_sk", "id_rsa_sk", ".yarnrc.yml",
+    "credentials.toml",
 }
-SENSITIVE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".ppk", ".jks", ".keystore", ".tfstate", ".tfstate.backup")
+SENSITIVE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".ppk", ".jks", ".keystore", ".tfstate", ".tfstate.backup", "-service-account.json", "_service_account.json", "_client_secret.json")
+SENSITIVE_DIRECTORY_PATHS = {
+    (".config", "gh"),
+    (".config", "containers"),
+    (".config", "pip"),
+    (".config", "pypoetry"),
+    (".config", "uv"),
+    (".config", "helm"),
+    (".config", "age"),
+    (".config", "sops"),
+    (".config", "yarn"),
+    (".config", "rclone"),
+    (".config", "configstore"),
+    (".config", "gh-copilot"),
+    # AI coding CLIs keep reusable provider credentials outside repository config.
+    (".config", "opencode"),
+    (".local", "share", "opencode"),
+    (".codex", "auth.json"),
+    (".cargo", "credentials"),
+    (".gem", "credentials"),
+    (".bundle", "config"),
+    (".gradle", "gradle.properties"),
+    (".m2", "settings.xml"),
+}
 MAX_FILE_BYTES = 512_000
 
 
@@ -41,6 +72,20 @@ def _is_sensitive_name(name: str) -> bool:
         normalized in SENSITIVE_NAMES
         or normalized.startswith(".env.")
         or normalized.endswith(SENSITIVE_SUFFIXES)
+    )
+
+
+def _is_sensitive_path(parts: list[str]) -> bool:
+    """Reject credential-bearing directory trees without hiding all of .config."""
+    normalized = [part.casefold() for part in parts]
+    return (
+        any(part in IGNORED_DIRS for part in normalized)
+        or any(_is_sensitive_name(part) for part in normalized)
+        or any(
+            tuple(normalized[index:index + len(sensitive_path)]) == sensitive_path
+            for sensitive_path in SENSITIVE_DIRECTORY_PATHS
+            for index in range(len(normalized) - len(sensitive_path) + 1)
+        )
     )
 
 
@@ -129,7 +174,7 @@ def _workspace_path_parts(relative_path: str) -> list[str]:
     parts = relative_path.split("/")
     if any(part in {"", ".", ".."} or ":" in part for part in parts):
         raise HTTPException(status_code=400, detail="invalid repository-relative path")
-    if any(part.casefold() in IGNORED_DIRS for part in parts) or any(_is_sensitive_name(part) for part in parts):
+    if _is_sensitive_path(parts):
         raise HTTPException(status_code=403, detail="path is excluded from the workspace")
     return parts
 
@@ -291,15 +336,14 @@ def workspace_tree(
                             break
                         visited += 1
                         name = entry.name
-                        if name.casefold() in IGNORED_DIRS or _is_sensitive_name(name):
+                        relative_path = f"{relative_dir}/{name}" if relative_dir else name
+                        if _is_sensitive_path(relative_path.split("/")):
                             continue
 
                         try:
                             info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
                         except OSError:
                             continue
-
-                        relative_path = f"{relative_dir}/{name}" if relative_dir else name
                         if stat.S_ISDIR(info.st_mode):
                             if depth >= MAX_TREE_DEPTH:
                                 truncated = True
