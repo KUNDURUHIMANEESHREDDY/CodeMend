@@ -52,6 +52,10 @@ SENSITIVE_DIRECTORY_PATHS = {
     (".config", "rclone"),
     (".config", "configstore"),
     (".config", "gh-copilot"),
+    # AI coding CLIs keep reusable provider credentials outside repository config.
+    (".config", "opencode"),
+    (".local", "share", "opencode"),
+    (".codex", "auth.json"),
     (".cargo", "credentials"),
     (".gem", "credentials"),
     (".bundle", "config"),
@@ -78,8 +82,9 @@ def _is_sensitive_path(parts: list[str]) -> bool:
         any(part in IGNORED_DIRS for part in normalized)
         or any(_is_sensitive_name(part) for part in normalized)
         or any(
-            tuple(normalized[index:index + 2]) in SENSITIVE_DIRECTORY_PATHS
-            for index in range(len(normalized) - 1)
+            tuple(normalized[index:index + len(sensitive_path)]) == sensitive_path
+            for sensitive_path in SENSITIVE_DIRECTORY_PATHS
+            for index in range(len(normalized) - len(sensitive_path) + 1)
         )
     )
 
