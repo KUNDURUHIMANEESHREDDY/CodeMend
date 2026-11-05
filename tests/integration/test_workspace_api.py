@@ -613,6 +613,9 @@ def test_workspace_tree_and_file_api_exclude_common_secret_material(tmp_path: Pa
         ".gradle/gradle.properties": "repoUser=fixture-only\\nrepoPassword=fixture-only\\n",
         ".m2/settings.xml": "<settings><servers><server><password>fixture-only</password></server></servers></settings>\\n",
         ".password-store/work/fixture.gpg": "fixture ciphertext\\n",
+        ".config/opencode/opencode.json": '{"provider": {"openai": {"options": {"apiKey": "fixture-only"}}}}\\n',
+        ".local/share/opencode/auth.json": '{"provider": "openai", "key": "fixture-only"}\\n',
+        ".codex/auth.json": '{"OPENAI_API_KEY": "fixture-only"}\\n',
     }
     for relative_path, content in secret_files.items():
         target = repo_dir / relative_path
