@@ -14,6 +14,7 @@ configure it, and what it deliberately does not do. It reflects
 | `openai` | `OpenAICompatibleProvider` | yes, after consent |
 | `custom` | `OpenAICompatibleProvider` (explicit endpoint required) | yes, after consent |
 | `ollama` | `OpenAICompatibleProvider` (OpenAI-compatible API) | local HTTP, after consent |
+| `opencode` | `OpenCodeCLIProvider` (operator-installed CLI) | CLI process, after consent |
 | `anthropic` | **unsupported**: `ConfigurationError` at build time | none |
 
 The default is `none`: no model is contacted at all, and the deterministic
@@ -24,15 +25,23 @@ fallback: a configured real provider is **never** replaced by it
 (`src/autofix_os/llm/openai_compat.py:660`,
 `tests/unit/test_llm_provider.py::test_factory_builds_real_provider_and_never_substitutes_mock`).
 
-The `opencode` provider drives an operator-installed CLI
-(`src/autofix_os/llm/openai_compat.py:668`). That child process is started with
-the minimal allowlist from `security.env.build_child_env`
-(`src/autofix_os/llm/opencode.py:77`) and a neutral working directory
-(`src/autofix_os/llm/opencode.py:82`), so an exported `*_KEY`, `*TOKEN` or
-`AWS_*` credential cannot be picked up merely because the provider was
-selected
+The `opencode` provider drives the operator-installed OpenCode CLI
+(`src/autofix_os/llm/opencode.py`); it is not an OpenAI-compatible HTTP
+gateway. It requires `llm.data_sharing_consent = true` and uses the provider
+and model already authenticated/configured in the runner user's OpenCode
+profile. The optional `REPOFIX_OPENCODE_BIN` environment variable selects an
+explicit executable path when the CLI is not on `PATH`. No
+`AUTOFIX_LLM_API_KEY` is forwarded to OpenCode. The child receives the
+minimal allowlist from `security.env.build_child_env` and a neutral working
+directory, so unrelated exported credentials are not inherited
 (`tests/unit/test_opencode_env.py::test_invoke_scrubs_credentials_from_the_child_environment`,
 `tests/unit/test_opencode_env.py::test_version_probe_scrubs_the_environment_too`).
+
+OpenCode's CLI does not expose vendor token counts. The adapter records a
+conservative token/cost estimate; that estimate must not be represented as
+vendor-reported usage. The live-lanes workflow runs the opt-in
+`tests/unit/test_live_opencode_provider.py` contract directly through the
+OpenCode CLI and has no OpenRouter or generic HTTP-provider fallback.
 
 ## 2. Configuration
 
@@ -41,7 +50,9 @@ addition.
 
 ```toml
 [llm]
-provider = "openai"              # none (default) | mock | openai | custom | ollama
+provider = "opencode"            # none (default) | mock | opencode | openai | custom | ollama
+model = "opencode/big-pickle"
+data_sharing_consent = true
 model = "gpt-4o-mini"
 endpoint = "https://api.openai.com/v1"  # optional for openai/ollama, required for custom
 api_key = "..."                  # or AUTOFIX_LLM_API_KEY / OPENAI_API_KEY
@@ -82,6 +93,7 @@ Environment overrides already implemented by `config/loader.py`:
 
 - `AUTOFIX_LLM_PROVIDER`
 - `AUTOFIX_LLM_API_KEY` (fallback: `OPENAI_API_KEY`)
+- `REPOFIX_OPENCODE_BIN` (optional full path to the OpenCode CLI executable)
 
 ### Endpoint defaults
 
