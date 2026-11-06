@@ -14,6 +14,7 @@ from autofix_os.repository.git_adapter import (
     create_worktree,
     get_head_sha,
     get_status,
+    inspect_repository,
     is_git_repo,
     list_tracked_files,
 )
@@ -61,6 +62,30 @@ def test_clean_worktree(tmp_path):
     assert st.head_sha is not None
     assert len(st.head_sha) == 40
 
+
+
+def test_read_only_inspection_uses_fixed_commands_and_bounded_output(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _seed_repo(repo)
+
+    for action in ("status", "diff-stat", "diff", "head"):
+        exit_code, stdout, stderr = inspect_repository(repo, action)
+        assert exit_code == 0
+        assert len(stdout) <= 30_000
+        assert len(stderr) <= 5_000
+
+    assert "seed" in inspect_repository(repo, "head")[1]
+    with pytest.raises(GitError, match="unsupported read-only inspection action"):
+        inspect_repository(repo, "reset")
+
+
+def test_read_only_inspection_refuses_hostile_repository_git_config(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _seed_repo(repo)
+    _git(repo, "config", "core.pager", "untrusted-helper")
+
+    with pytest.raises(GitError, match="run a program on this host"):
+        inspect_repository(repo, "status")
 
 def _git(repo: Path, *args: str) -> str:
     proc = subprocess.run(

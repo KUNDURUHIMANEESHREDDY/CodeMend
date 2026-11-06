@@ -334,6 +334,49 @@ def list_tracked_files(path: Path, timeout: int = 30) -> list[str]:
     except GitError:
         return []
     return [line for line in out.splitlines() if line.strip()]
+
+#: Fixed, read-only inspection commands exposed by the authenticated workspace API.
+#: Keeping this allowlist in the repository adapter ensures Git is the only host
+#: process boundary used for repository inspection; callers cannot supply argv.
+_READ_ONLY_INSPECTION_COMMANDS: dict[str, tuple[str, ...]] = {
+    "status": ("status", "--short", "--branch"),
+    "diff-stat": ("diff", "--stat"),
+    "diff": ("diff", "--no-ext-diff", "--", "."),
+    "head": ("log", "-1", "--oneline", "--decorate"),
+}
+
+
+def inspect_repository(path: Path, action: str, timeout: int = 8) -> tuple[int, str, str]:
+    """Run one fixed, read-only Git inspection command in a validated checkout.
+
+    The repository's own Git config is checked before Git is invoked, preventing
+    repository-selected helpers, pagers, filters, or external diff programs from
+    becoming a host execution path. Output is bounded before it reaches the API.
+    """
+    args = _READ_ONLY_INSPECTION_COMMANDS.get(action)
+    if args is None:
+        raise GitError(f"unsupported read-only inspection action: {action}")
+    if not 1 <= timeout <= 30:
+        raise GitError("Git inspection timeout must be between 1 and 30 seconds")
+    assert_safe_git_config(path)
+    if not is_git_repo(path):
+        raise GitError("registered workspace is not a valid Git checkout")
+    try:
+        proc = subprocess.run(
+            ["git", "--no-pager", *args],
+            cwd=str(path),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+            shell=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise GitError(f"Git inspection command failed or timed out: {exc}") from exc
+    return proc.returncode, proc.stdout[-30_000:], proc.stderr[-5_000:]
+
 def _branch_tip(repo_path: Path, branch: str) -> str | None:
     try:
         return _run(

@@ -957,8 +957,7 @@ def register_application_commands(
         try:
             plan = build_derived_image(target, wheelhouse, base_image=base, image=image)
         except AutoFixError as exc:
-            _sandbox_failure(ctx, exc)
-            return
+            report_command_error(ctx, exc)
 
         if ctx.json_mode:
             render_json({"status": "ok", **plan.to_dict()}, ctx.console)
@@ -1014,7 +1013,7 @@ def register_application_commands(
             image = {}
         manifest_python = str(image.get("python") or "").strip()
         if manifest_python and manifest_python != config.sandbox.prefetch_python_version:
-            _sandbox_failure(
+            report_command_error(
                 ctx,
                 PrefetchError(
                     "the configured prefetch target does not match the image: "
@@ -1024,7 +1023,6 @@ def register_application_commands(
                     "image or point the prefetch at the interpreter it runs."
                 ),
             )
-            return
         try:
             result = prefetch_dependencies(
                 target,
@@ -1039,8 +1037,7 @@ def register_application_commands(
                 allow_host=config.sandbox.prefetch_on_host,
             )
         except PrefetchError as exc:
-            _sandbox_failure(ctx, exc)
-            return
+            report_command_error(ctx, exc)
 
         if ctx.json_mode:
             render_json({"status": "ok", **result.to_dict()}, ctx.console)

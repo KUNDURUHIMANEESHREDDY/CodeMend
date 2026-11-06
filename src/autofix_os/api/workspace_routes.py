@@ -5,7 +5,6 @@ bounded to registered local repositories, and terminal actions are a fixed allow
 """
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +16,7 @@ from autofix_os.audit.audit import record_event
 from autofix_os.auth.auth import check_repository_access, require_role
 from autofix_os.db import get_session
 from autofix_os.db.models import Repository
+from autofix_os.repository.git_adapter import GitError, inspect_repository
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
 IGNORED_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache"}
@@ -142,19 +142,13 @@ def workspace_terminal_action(
 ) -> dict[str, Any]:
     """Run only fixed, read-only Git inspection commands; never accept shell text."""
     _, root = _repository(repository_id, db, user)
-    commands: dict[str, list[str]] = {
-        "status": ["git", "status", "--short", "--branch"],
-        "diff-stat": ["git", "diff", "--stat"],
-        "diff": ["git", "diff", "--no-ext-diff", "--", "."],
-        "head": ["git", "log", "-1", "--oneline", "--decorate"],
-    }
-    if action not in commands:
+    if action not in {"status", "diff-stat", "diff", "head"}:
         raise HTTPException(status_code=404, detail="unsupported terminal action")
     try:
-        result = subprocess.run(commands[action], cwd=root, capture_output=True, text=True, timeout=8, check=False, shell=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        exit_code, stdout, stderr = inspect_repository(root, action, timeout=8)
+    except GitError as exc:
         raise HTTPException(status_code=503, detail="Git inspection command failed or timed out") from exc
-    return {"action": action, "exit_code": result.returncode, "stdout": result.stdout[-30_000:], "stderr": result.stderr[-5_000:]}
+    return {"action": action, "exit_code": exit_code, "stdout": stdout, "stderr": stderr}
 
 
 @router.get("/security/challenge-catalog")

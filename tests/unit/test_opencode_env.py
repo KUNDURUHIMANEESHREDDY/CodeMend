@@ -82,7 +82,8 @@ def test_invoke_attaches_redacted_prompt_file_and_deletes_it_after_use(
     assert "--file" in argv
     assert captured["prompt_exists_during_call"] is True
     assert "sk-secret-do-not-include" not in captured["prompt_content"]
-    assert "[REDACTED_API_KEY]" in captured["prompt_content"]
+    # The shared SECRET_PATTERNS contract deliberately uses one neutral marker.
+    assert captured["prompt_content"] == "diagnose with [REDACTED]"
     assert captured.get("input") is None
     assert not Path(captured["prompt_path"]).exists()
 
