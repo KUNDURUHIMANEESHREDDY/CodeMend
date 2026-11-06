@@ -1,9 +1,10 @@
 # LLM providers
 
 This document states **exactly** what the LLM layer does in this tree, how to
-configure it, and what it deliberately does not do. It reflects
-`src/autofix_os/llm/openai_compat.py` as tested by
-`tests/unit/test_llm_provider.py`; if the two disagree, the code and tests win.
+configure it, and what it deliberately does not do. It reflects the HTTP
+adapter in `src/autofix_os/llm/openai_compat.py`, the CLI adapter in
+`src/autofix_os/llm/opencode.py`, and their contract tests; if the docs and
+implementation disagree, the code and tests win.
 
 ## 1. Status at a glance
 
@@ -52,14 +53,16 @@ addition.
 [llm]
 provider = "opencode"            # none (default) | mock | opencode | openai | custom | ollama
 model = "opencode/big-pickle"
-data_sharing_consent = true
-model = "gpt-4o-mini"
-endpoint = "https://api.openai.com/v1"  # optional for openai/ollama, required for custom
-api_key = "..."                  # or AUTOFIX_LLM_API_KEY / OPENAI_API_KEY
-request_timeout_seconds = 60
-token_budget_per_run = 100000
-cost_ceiling_cents = 500.0       # the run-level cumulative cost cap
-data_sharing_consent = true      # mandatory for every provider except none/mock
+request_timeout_seconds = 120
+data_sharing_consent = true      # mandatory for OpenCode and hosted providers
+
+# For an OpenAI-compatible provider instead, replace the provider/model above
+# and set the explicit endpoint and credential:
+# provider = "openai"
+# model = "gpt-4o-mini"
+# endpoint = "https://api.openai.com/v1"
+# api_key = "..."
+# request_timeout_seconds = 60
 
 # Prices, in cents per million tokens. The shipped table covers the common
 # OpenAI models; override any entry, and add any model you use.
