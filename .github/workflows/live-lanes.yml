@@ -28,8 +28,7 @@ jobs:
       GH_CONFIG_DIR: ${{ github.workspace }}/.gh-config
       GH_PROMPT_DISABLED: "1"
       PYTHONIOENCODING: "utf-8"
-      AUTOFIX_LLM_ENDPOINT: ${{ vars.AUTOFIX_LLM_ENDPOINT || 'http://localhost:20128/v1' }}
-      AUTOFIX_LLM_MODEL: ${{ vars.AUTOFIX_LLM_MODEL || 'openrouter/qwen/qwen3.8-27b:free' }}
+      AUTOFIX_LLM_MODEL: ${{ vars.AUTOFIX_LLM_MODEL || 'opencode/big-pickle' }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7
@@ -135,165 +134,74 @@ jobs:
           git push origin --delete autofix/live-contract-check 2>$null
           exit 0
 
-      - name: Preflight - LLM router
-        id: llm_preflight
+      - name: Locate OpenCode CLI
+        id: opencode_binary
         if: ${{ always() && steps.install_project.outcome == 'success' }}
-        env:
-          AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ([string]::IsNullOrWhiteSpace($env:AUTOFIX_LLM_API_KEY)) {
-            throw 'AUTOFIX_LLM_API_KEY secret is not configured'
-          }
-          try {
-            $modelsResponse = Invoke-RestMethod -Uri ($env:AUTOFIX_LLM_ENDPOINT + '/models') -Headers @{ Authorization = 'Bearer ' + $env:AUTOFIX_LLM_API_KEY } -Method Get -TimeoutSec 15
-          } catch {
-            throw ('the LLM router models endpoint failed at ' + $env:AUTOFIX_LLM_ENDPOINT + ' : ' + $_.Exception.Message)
-          }
-          $modelIds = @()
-          if ($null -ne $modelsResponse.data) {
-            $modelIds = @($modelsResponse.data | ForEach-Object { [string]$_.id } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-          } elseif ($null -ne $modelsResponse.models) {
-            $modelIds = @($modelsResponse.models | ForEach-Object { if ($_ -is [string]) { $_ } else { [string]$_.id } } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-          }
-          if ($modelIds.Count -eq 0) {
-            throw 'the LLM router /models response contained no recognizable model IDs'
-          }
-          Write-Output ('LLM router advertised model count: ' + $modelIds.Count)
-          $freeModels = @($modelIds | Where-Object { $_ -match 'free' } | Select-Object -First 12)
-          if ($freeModels.Count -gt 0) {
-            Write-Output ('LLM router advertised free model IDs: ' + ($freeModels -join ', '))
-          } else {
-            Write-Output 'LLM router did not advertise model IDs containing "free"'
-          }
-          if ($modelIds -notcontains $env:AUTOFIX_LLM_MODEL) {
-            throw ('configured AUTOFIX_LLM_MODEL is not advertised by the router: ' + $env:AUTOFIX_LLM_MODEL + '. Select a model ID returned by /models.')
+          $binary = $null
+
+          # Prefer the exact executable already running under the self-hosted
+          # runner account. Never print command-line arguments or environment.
+          $process = Get-Process -Name 'opencode-cli' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -and (Test-Path -LiteralPath $_.Path -PathType Leaf) } |
+            Select-Object -First 1
+          if ($process) { $binary = $process.Path }
+
+          # OpenCode Desktop installs versioned CLI binaries under the profile.
+          if (-not $binary) {
+            $candidate = Get-ChildItem -Path 'C:\Users\*\AppData\Roaming\ai.opencode.desktop\cli\*\opencode-cli.exe' -File -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1
+            if ($candidate) { $binary = $candidate.FullName }
           }
 
-      - name: Direct OpenRouter fallback when the local route fails
-        id: llm_direct_fallback
-        if: ${{ always() && steps.llm_preflight.outcome == 'failure' }}
-        env:
-          AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
+          if (-not $binary) {
+            $command = Get-Command opencode -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($command) { $binary = $command.Source }
+          }
+
+          if ([string]::IsNullOrWhiteSpace($binary) -or -not (Test-Path -LiteralPath $binary -PathType Leaf)) {
+            throw 'OpenCode CLI is not installed or visible to the self-hosted runner service account. Install/authenticate it under that account; no alternate provider will be used.'
+          }
+
+          'REPOFIX_OPENCODE_BIN=' + $binary | Add-Content -Path $env:GITHUB_ENV
+          Write-Output 'OpenCode CLI executable discovered for the runner service account.'
+
+      - name: Preflight - OpenCode CLI
+        id: opencode_preflight
+        if: ${{ always() && steps.opencode_binary.outcome == 'success' }}
         run: |
           $ErrorActionPreference = 'Stop'
-          # Never forward a credential to a different provider unless its format
-          # identifies that provider, and never use this fallback for a custom endpoint.
-          $configuredUri = [Uri]$env:AUTOFIX_LLM_ENDPOINT
-          if (-not $configuredUri.IsLoopback) {
-            throw 'direct fallback refused: the configured endpoint is not loopback'
+          $version = & $env:REPOFIX_OPENCODE_BIN --version 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            throw 'OpenCode CLI version probe failed; no model request was made.'
           }
-          $key = $env:AUTOFIX_LLM_API_KEY
-          if ([string]::IsNullOrWhiteSpace($key) -or -not $key.StartsWith('sk-or-v1-', [System.StringComparison]::Ordinal)) {
-            throw 'direct fallback not enabled: the credential is not recognizably an OpenRouter API key; no credential was printed or forwarded'
+          $versionLine = [string]($version | Select-Object -First 1)
+          if ([string]::IsNullOrWhiteSpace($versionLine)) {
+            throw 'OpenCode CLI returned no version information; no model request was made.'
           }
-          $configuredModel = $env:AUTOFIX_LLM_MODEL
-          if (-not $configuredModel.StartsWith('openrouter/', [System.StringComparison]::OrdinalIgnoreCase)) {
-            throw 'direct fallback refused: the configured model is not explicitly OpenRouter-namespaced'
-          }
-          $directEndpoint = 'https://openrouter.ai/api/v1'
-          $directModel = $configuredModel.Substring('openrouter/'.Length)
-          try {
-            $modelsResponse = Invoke-RestMethod -Uri ($directEndpoint + '/models') -Headers @{ Authorization = 'Bearer ' + $key } -Method Get -TimeoutSec 20
-          } catch {
-            throw ('OpenRouter direct fallback preflight failed: ' + $_.Exception.Message)
-          }
-          $directModelIds = @()
-          if ($null -ne $modelsResponse.data) {
-            $directModelIds = @($modelsResponse.data | ForEach-Object { [string]$_.id } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-          }
-          if ($directModelIds -notcontains $directModel) {
-            throw ('OpenRouter did not advertise the configured model ID: ' + $directModel)
-          }
-          @(
-            ('endpoint=' + $directEndpoint)
-            ('model=' + $directModel)
-          ) | Add-Content -Path $env:GITHUB_OUTPUT
-          Write-Output 'Configured OpenRouter model is available through the direct OpenRouter endpoint; no credential was logged.'
+          Write-Output ('OpenCode CLI version: ' + $versionLine)
 
-      - name: Diagnose local LLM router when health preflight fails
-        if: ${{ always() && steps.llm_preflight.outcome == 'failure' }}
-        run: |
-          # Emit only process/listener metadata. Never dump environment variables,
-          # command-line arguments, router credentials, or response headers.
-          $ErrorActionPreference = 'Continue'
-          $uri = [Uri]$env:AUTOFIX_LLM_ENDPOINT
-          $port = $uri.Port
-          Write-Output ('router diagnostic port: ' + $port)
-          $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
-          if ($listeners.Count -eq 0) {
-            Write-Output ('no TCP listener found on port ' + $port)
-          } else {
-            foreach ($listener in $listeners) {
-              $process = Get-Process -Id $listener.OwningProcess -ErrorAction SilentlyContinue
-              if ($process) {
-                Write-Output ('listener PID=' + $process.Id + ' name=' + $process.ProcessName + ' path=' + $process.Path)
-              } else {
-                Write-Output ('listener PID=' + $listener.OwningProcess + ' process details unavailable')
-              }
-            }
-          }
-          $routerProcesses = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '(?i)opencode|ollama|lmstudio|router|cline|continuedev' })
-          if ($routerProcesses.Count -eq 0) {
-            Write-Output 'no process with a known LLM-router name found'
-          } else {
-            foreach ($process in $routerProcesses) {
-              Write-Output ('candidate process PID=' + $process.Id + ' name=' + $process.ProcessName + ' path=' + $process.Path)
-            }
-          }
-          foreach ($name in @('opencode', 'ollama', 'lmstudio', 'cline', 'litellm')) {
-            $command = Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($command) {
-              Write-Output ('CLI available: ' + $name + ' at ' + $command.Source)
-            }
-          }
-          # A Windows Actions service may not inherit the interactive user's PATH.
-          # Look only at common executable locations; do not inspect config files
-          # or print command-line arguments that might contain credentials.
-          $profiles = @(Get-ChildItem 'C:\Users' -Directory -ErrorAction SilentlyContinue)
-          $foundUserExecutables = @()
-          foreach ($profile in $profiles) {
-            foreach ($candidate in @(
-              (Join-Path $profile.FullName 'AppData\Roaming\npm\opencode.cmd'),
-              (Join-Path $profile.FullName 'AppData\Roaming\npm\opencode.ps1'),
-              (Join-Path $profile.FullName 'AppData\Local\Programs\OpenCode\opencode.exe'),
-              (Join-Path $profile.FullName 'AppData\Local\Programs\opencode\opencode.exe'),
-              (Join-Path $profile.FullName 'scoop\apps\opencode\current\opencode.exe'),
-              (Join-Path $profile.FullName 'AppData\Local\Microsoft\WinGet\Links\opencode.exe')
-            )) {
-              if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-                $foundUserExecutables += $candidate
-              }
-            }
-          }
-          if ($foundUserExecutables.Count -eq 0) {
-            Write-Output 'no OpenCode executable found in common per-user install locations'
-          } else {
-            foreach ($candidate in $foundUserExecutables) {
-              Write-Output ('per-user OpenCode executable found: ' + $candidate)
-            }
-          }
-
-      - name: Live LLM provider - a real call, a real usage report
-        if: ${{ always() && (steps.llm_preflight.outcome == 'success' || steps.llm_direct_fallback.outcome == 'success') }}
+      - name: Live OpenCode model - real structured completion
+        id: live_opencode
+        if: ${{ always() && steps.opencode_preflight.outcome == 'success' }}
         env:
           AUTOFIX_LIVE_LLM_TESTS: "1"
-          AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
-          AUTOFIX_LLM_ENDPOINT: ${{ steps.llm_direct_fallback.outputs.endpoint || vars.AUTOFIX_LLM_ENDPOINT || 'http://localhost:20128/v1' }}
-          AUTOFIX_LLM_MODEL: ${{ steps.llm_direct_fallback.outputs.model || vars.AUTOFIX_LLM_MODEL || 'openrouter/qwen/qwen3.8-27b:free' }}
+          AUTOFIX_LLM_MODEL: ${{ vars.AUTOFIX_LLM_MODEL || 'opencode/big-pickle' }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $ok = $false
-          for ($attempt = 1; $attempt -le 3; $attempt++) {
-            python -m pytest tests/unit/test_cost_limits.py -v --junitxml=live-llm-junit.xml
-            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
-            Write-Output ('the live provider test failed (attempt ' + $attempt + ' of 3)')
-            Start-Sleep -Seconds 15
+          python -m pytest tests/unit/test_live_opencode_provider.py -v --junitxml=live-opencode-junit.xml
+          if ($LASTEXITCODE -ne 0) {
+            throw 'The live OpenCode structured-completion test failed.'
           }
-          if (-not $ok) { throw 'the live provider test failed three times' }
-          $report = [xml](Get-Content -Raw 'live-llm-junit.xml')
+
+          $report = [xml](Get-Content -Raw 'live-opencode-junit.xml')
           $cases = @($report.SelectNodes('//testcase'))
           $skipped = @($cases | Where-Object { $null -ne $_.skipped })
-          Write-Output ('live cases: ' + $cases.Count + ', skipped: ' + $skipped.Count)
-          if ($cases.Count -lt 12) { throw ('the live provider run collected only ' + $cases.Count + ' cases') }
-          if ($skipped.Count -gt 0) { throw ('the live provider run SKIPPED ' + $skipped.Count + ' case(s)') }
+          $failed = @($cases | Where-Object { $null -ne $_.failure -or $null -ne $_.error })
+          Write-Output ('OpenCode live cases: ' + $cases.Count + ', skipped: ' + $skipped.Count + ', failed: ' + $failed.Count)
+          if ($cases.Count -ne 1 -or $skipped.Count -gt 0 -or $failed.Count -gt 0) {
+            throw 'The live OpenCode test must execute exactly one real completion with no skips or failures.'
+          }
+          Write-Output 'OpenCode returned schema-valid structured output. Token/cost values are conservative estimates because the CLI does not expose vendor usage.'
