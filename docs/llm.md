@@ -14,6 +14,7 @@ configure it, and what it deliberately does not do. It reflects
 | `openai` | `OpenAICompatibleProvider` | yes, after consent |
 | `custom` | `OpenAICompatibleProvider` (explicit endpoint required) | yes, after consent |
 | `ollama` | `OpenAICompatibleProvider` (OpenAI-compatible API) | local HTTP, after consent |
+| `opencode` | `OpenCodeCLIProvider` (operator-installed CLI) | local subprocess; network depends on OpenCode's configured model/provider |
 | `anthropic` | **unsupported**: `ConfigurationError` at build time | none |
 
 The default is `none`: no model is contacted at all, and the deterministic
@@ -38,6 +39,33 @@ selected
 
 Existing config fields are sufficient; the price table below is the one
 addition.
+
+### OpenCode CLI provider
+
+Use `provider = "opencode"` when AutoFix should invoke an already installed
+OpenCode CLI rather than make a direct OpenAI-compatible HTTP request:
+
+```toml
+[llm]
+provider = "opencode"
+model = "provider/model-id" # exact model identifier accepted by your OpenCode CLI
+request_timeout_seconds = 120
+data_sharing_consent = true
+```
+
+This adapter does not use `llm.endpoint` or `llm.api_key`. Install and
+authenticate/configure OpenCode separately, and make its executable available
+on `PATH`; set `REPOFIX_OPENCODE_BIN` when the executable is elsewhere. The
+adapter invokes the CLI with a fixed argument array (no shell), sends a
+redacted prompt through a temporary attachment file, applies a timeout and
+output cap, and validates the returned JSON against AutoFix's strict schema.
+The child receives AutoFix's allowlisted environment, not the caller's full
+environment. OpenCode may itself contact a hosted model according to its own
+configuration; selecting this adapter does not imply local inference.
+
+The runtime default remains `none`. Selecting `opencode` is an explicit
+operator choice and still requires `data_sharing_consent = true`; no mock or
+other provider is used as a silent fallback.
 
 ```toml
 [llm]
