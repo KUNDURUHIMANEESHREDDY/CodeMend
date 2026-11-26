@@ -204,6 +204,57 @@ def test_restore_refuses_to_overwrite_without_force(tmp_path: Path) -> None:
     assert artifact_file.read_text(encoding="utf-8") == '{"findings": []}\n'
 
 
+
+def test_restore_rejects_oversized_manifest_before_parsing_and_preserves_live_state(
+    tmp_path: Path,
+) -> None:
+    data_dir = tmp_path / "data"
+    db_path, artifact_file, run_id = _seed_state(data_dir)
+    service = BackupService(db_path, data_dir / "artifacts")
+    bundle = tmp_path / "oversized-bundle"
+    bundle.mkdir()
+    (bundle / "manifest.json").write_bytes(
+        b" " * (backup_service_module.MAX_MANIFEST_BYTES + 1)
+    )
+    database_before = db_path.read_bytes()
+    artifact_before = artifact_file.read_bytes()
+
+    with pytest.raises(BackupValidationError, match="8 MiB size limit"):
+        service.restore_backup(bundle, force=True)
+
+    assert db_path.read_bytes() == database_before
+    assert artifact_file.read_bytes() == artifact_before
+    with get_session(db_path) as db:
+        assert db.execute(
+            select(AnalysisRun).where(AnalysisRun.id == run_id)
+        ).scalar_one()
+    assert list(data_dir.glob(".autofix-restore-*")) == []
+
+
+def test_restore_rejects_non_utf8_manifest_as_validation_error(
+    tmp_path: Path,
+) -> None:
+    data_dir = tmp_path / "data"
+    db_path, artifact_file, run_id = _seed_state(data_dir)
+    service = BackupService(db_path, data_dir / "artifacts")
+    bundle = tmp_path / "invalid-utf8-bundle"
+    bundle.mkdir()
+    (bundle / "manifest.json").write_bytes(b"\xff")
+    database_before = db_path.read_bytes()
+    artifact_before = artifact_file.read_bytes()
+
+    with pytest.raises(BackupValidationError, match="UTF-8 JSON"):
+        service.restore_backup(bundle, force=True)
+
+    assert db_path.read_bytes() == database_before
+    assert artifact_file.read_bytes() == artifact_before
+    with get_session(db_path) as db:
+        assert db.execute(
+            select(AnalysisRun).where(AnalysisRun.id == run_id)
+        ).scalar_one()
+    assert list(data_dir.glob(".autofix-restore-*")) == []
+
+
 def test_corrupt_artifact_checksum_is_rejected_and_live_state_preserved(
     tmp_path: Path,
 ) -> None:

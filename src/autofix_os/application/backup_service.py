@@ -49,6 +49,7 @@ BACKUP_FORMAT = "autofix-backup"
 BACKUP_FORMAT_VERSION = 1
 _DEFAULT_TOOL_VERSION = "0.1.0"
 _DB_SIDECAR_SUFFIXES = ("-wal", "-shm")
+MAX_MANIFEST_BYTES = 8 * 1024 * 1024
 
 
 class BackupError(Exception):
@@ -532,9 +533,20 @@ class BackupService:
         if not manifest_path.is_file():
             raise BackupError(f"not a backup bundle (missing {MANIFEST_FILENAME}): {source}")
         try:
-            raw = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise BackupValidationError(f"manifest is not readable JSON: {exc}") from exc
+            # Backup bundles may come from removable or otherwise untrusted
+            # storage. Bound the read before decoding/parsing so a hostile
+            # manifest cannot allocate unbounded memory during restore.
+            with manifest_path.open("rb") as handle:
+                manifest_bytes = handle.read(MAX_MANIFEST_BYTES + 1)
+            if len(manifest_bytes) > MAX_MANIFEST_BYTES:
+                raise BackupValidationError(
+                    "manifest exceeds the 8 MiB size limit"
+                )
+            raw = json.loads(manifest_bytes.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise BackupValidationError(
+                f"manifest is not readable UTF-8 JSON: {exc}"
+            ) from exc
         manifest = BackupManifest.from_document(raw)
 
         bundle_db = _resolve_bundle_member(source, manifest.database_path)
