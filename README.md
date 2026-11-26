@@ -741,3 +741,47 @@ For manually run reviews, gh auth login supplies credentials through
 the GitHub CLI's own store. In Actions, the trusted review command forwards
 the ephemeral GH_TOKEN only to its dedicated gh subprocess; other
 AutoFix OS subprocesses retain their existing minimal environment.
+
+
+### Optional KALDRAX dependency intelligence and model review
+
+PR review supports an optional local dependency graph powered by the
+KALDRAX RepositoryIntelligenceAnalyzer. KALDRAX is NOT downloaded or used by
+the GitHub Actions workflow. Install it from a trusted local source into
+the same Python environment if you wish to enable this feature.
+
+Provide a clean local Git checkout pinned to the PR base SHA:
+
+~~~powershell
+git worktree add --detach C:\review-base <EXACT_PR_BASE_SHA>
+repofix github review OWNER/REPO 123 --context-root C:\review-base
+repofix github review OWNER/REPO 123 --context-root C:\review-base --model-review
+~~~
+
+The first review uses KALDRAX's import graph to report impacted components,
+caller context, and relevant tests, without invoking a model. The final
+command requires an explicitly configured real provider and
+llm.data_sharing_consent=true. None/mock providers are refused.
+Provider token, timeout, cost, and sanitization restrictions still apply.
+Source snippets are bounded and filtered using the existing sharing policy;
+no provider request occurs unless the user opts in.
+
+The context checkout must match the exact PR base SHA and have no tracked
+or untracked changes. This workflow does not check out or execute contributor
+PR code, automatically install dependencies, or run arbitrary build scripts.
+Unverifiable context fails closed. KALDRAX itself is optional, not bundled.
+
+For model-backed analysis, the candidate must cite two actual source
+locations: an added PR line and an impacted file's source line from the base
+checkout. File names, line numbers and quoted evidence are independently
+validated. Invalid and duplicate model proposals are rejected. Accepted
+candidates are still NOT semantically verified bugs.
+
+**Model findings are always preview-only**, even with --publish. They do
+not create GitHub comments, block checks, approve, or merge PRs. The automatic
+PR-event workflow continues to run the original bounded deterministic checks.
+See docs/llm.md to configure providers, budgets, and consent.
+
+Current limitations: no live real-model acceptance is claimed, cross-file
+analysis is opt-in and needs a trusted base checkout and installed KALDRAX,
+and the GitHub Actions runner-allocation issue (#17) still blocks hosted CI.
