@@ -642,3 +642,40 @@ def test_restore_revalidates_database_bytes_after_staging_copy(
         assert db.execute(
             select(AnalysisRun).where(AnalysisRun.id == run_id)
         ).scalar_one()
+
+def test_restore_rejects_distinct_artifacts_with_colliding_staged_filenames(
+    tmp_path: Path,
+) -> None:
+    data_dir = tmp_path / "data"
+    db_path, artifact_file, run_id = _seed_state(data_dir)
+    service = BackupService(db_path, data_dir / "artifacts")
+    bundle = tmp_path / "bundle"
+    manifest = service.create_backup(bundle)
+
+    original = dict(manifest.artifacts[0].to_document())
+    alternate_dir = bundle / "alternate"
+    alternate_dir.mkdir()
+    alternate_member = alternate_dir / Path(original["bundle_path"]).name
+    alternate_member.write_bytes(b"different artifact bytes")
+    alternate = {
+        **original,
+        "source_path": str(data_dir / "artifacts" / "second-artifact.json"),
+        "bundle_path": f"alternate/{alternate_member.name}",
+        "sha256": _sha256(alternate_member),
+        "size_bytes": alternate_member.stat().st_size,
+    }
+    _rewrite_manifest(bundle, artifacts=[original, alternate])
+
+    db_before = db_path.read_bytes()
+    artifact_before = artifact_file.read_bytes()
+
+    with pytest.raises(BackupValidationError, match="collide at staged filename"):
+        service.restore_backup(bundle, force=True)
+
+    assert db_path.read_bytes() == db_before
+    assert artifact_file.read_bytes() == artifact_before
+    assert list(data_dir.glob(".autofix-restore-*")) == []
+    with get_session(db_path) as db:
+        assert db.execute(
+            select(AnalysisRun).where(AnalysisRun.id == run_id)
+        ).scalar_one()
