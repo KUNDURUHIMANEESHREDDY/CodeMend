@@ -8,6 +8,7 @@ anchored lines, not proof of a defect.
 
 from __future__ import annotations
 
+import ast
 import importlib
 import json
 import re
@@ -18,9 +19,13 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from autofix_os.config.redaction import redact_string
 from autofix_os.github.api import GitHubAPIError
-from autofix_os.github.pr_review import _HUNK, _added_lines, _items, _slug
+from autofix_os.github.cross_file_verifier import (
+    _is_direct_import,
+    _is_unshadowed,
+    verify_python_contract,
+)
+from autofix_os.github.pr_review import _HUNK, _added_lines, _items, _pr_head_source, _slug
 from autofix_os.llm.llm import (
     BudgetConfig,
     DataSharingPolicy,
@@ -91,6 +96,7 @@ class AnchoredCandidate:
     related_line: int
     related_excerpt: str
     reason: str
+    verification_kind: str = "unverified"
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -101,7 +107,8 @@ class AnchoredCandidate:
             "related_line": self.related_line,
             "related_excerpt": self.related_excerpt,
             "reason": self.reason,
-            "status": "evidence_anchored_candidate_not_semantically_verified",
+            "verification_kind": self.verification_kind,
+            "status": "static_contract_evidence_not_runtime_reproduced",
         }
 
 
@@ -187,6 +194,83 @@ def _safe_lines(root: Path, relative: str, policy: DataSharingPolicy) -> dict[in
         i: text[:250]
         for i, text in enumerate(safe.splitlines()[:_MAX_RELATED_LINES], 1)
     }
+
+
+def _read_base_source(root: Path, relative: str) -> str | None:
+    """Read bounded raw source only from the verified, non-symlink base checkout."""
+    if not relative or relative.startswith("/") or ".." in relative.split("/") or "\\" in relative or ":" in relative:
+        return None
+    current = root
+    for part in relative.split("/"):
+        current = current / part
+        if current.is_symlink():
+            return None
+    try:
+        if not current.resolve(strict=True).is_relative_to(root.resolve(strict=True)):
+            return None
+        if not current.is_file() or current.stat().st_size > _MAX_RELATED_SOURCE_BYTES:
+            return None
+        return current.read_text(encoding="utf-8")
+    except (OSError, UnicodeError, ValueError):
+        return None
+
+
+def _changed_function(head_source: str, line: int, symbols: list[str]) -> str | None:
+    try:
+        tree = ast.parse(head_source)
+    except (SyntaxError, ValueError):
+        return None
+    matches = [
+        node.name for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name in symbols
+        and node.lineno <= line <= (node.end_lineno or node.lineno)
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _caller_sites(root: Path, context: CrossFileContext) -> list[dict[str, str | int]]:
+    """Prepare actual direct-call locations for the model from base-file syntax."""
+    sites: list[dict[str, str | int]] = []
+    observed: set[tuple[str, int, str, str]] = set()
+    for edge in context.dependency_edges:
+        caller_path, target_path = edge["source"], edge["target"]
+        source = _read_base_source(root, caller_path)
+        if source is None:
+            continue
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError):
+            continue
+        for symbol in context.exported_symbols.get(target_path, []):
+            if not (
+                _is_direct_import(tree, target_path, symbol, caller_path)
+                and _is_unshadowed(tree, symbol)
+            ):
+                continue
+            for node in ast.walk(tree):
+                if (
+                    not isinstance(node, ast.Call)
+                    or not isinstance(node.func, ast.Name)
+                    or node.func.id != symbol
+                ):
+                    continue
+                line = node.lineno
+                snippet = context.source_lines.get(caller_path, {}).get(line)
+                key = (caller_path, line, target_path, symbol)
+                if snippet is None or key in observed:
+                    continue
+                observed.add(key)
+                sites.append({
+                    "path": caller_path,
+                    "line": line,
+                    "text": snippet,
+                    "changed_path": target_path,
+                    "symbol": symbol,
+                })
+    return sorted(
+        sites, key=lambda item: (str(item["path"]), int(item["line"]))
+    )[:24]
 
 
 def load_kaldrax_context(
@@ -329,7 +413,8 @@ def model_review(
             ).get(pathname)
             if safe:
                 added[(pathname, line)] = safe.strip()[:250]
-    if not added or not context.source_lines:
+    sites = _caller_sites(context_root, context)
+    if not added or not context.source_lines or not sites:
         report.model_status = "insufficient_cross_file_evidence"
         return report
 
@@ -344,6 +429,7 @@ def model_review(
     evidence = json.dumps(
         {
             "changed_added_lines": safe_changes,
+            "candidate_call_sites": sites,
             "base_sha": context.base_sha,
             "dependency_edges": context.dependency_edges,
             "exported_symbols": context.exported_symbols,
@@ -372,11 +458,10 @@ def model_review(
             "All FIVE keys are REQUIRED; do not add any other keys. "
             "At most ONE issue; use {\"issues\":[]} if uncertain. "
             "path/line MUST identify an existing changed_added_lines entry. "
-            "related_path/related_line MUST identify an existing related_base_files "
-            "entry in a file that depends on the changed file. The selected "
-            "related source line MUST be a real code use of one of the symbols "
-            "listed under exported_symbols for the changed path, not an import "
-            "statement or function declaration. "
+            "related_path/related_line MUST identify a matching candidate_call_sites "
+            "entry whose changed_path equals path. Never select a declaration "
+            "or import line. Each candidate_call_sites entry is a code call "
+            "to an exported symbol at the PR base revision. "
             "The reviewer, not you, retrieves and validates the exact quoted code "
             "from these coordinates. Reason must explain a specific cross-file API "
             "break in under 400 characters, not merely say that files are related. "
@@ -393,6 +478,10 @@ def model_review(
         policy=DataSharingPolicy(),
     )
     accepted: list[AnchoredCandidate] = []
+    site_keys = {
+        (str(site["changed_path"]), str(site["path"]), int(site["line"]))
+        for site in sites
+    }
     seen: set[tuple[str, int, str, int]] = set()
     for issue in response.parsed.issues:
         linked = context.affected.get(issue.path, [])
@@ -410,10 +499,50 @@ def model_review(
             issue.related_path not in linked
             or issue.related_path in context.changed_paths
             or (issue.path, issue.line) not in added
+            or (issue.path, issue.related_path, issue.related_line) not in site_keys
             or quote is None
             or not is_relevant_use
             or key in seen
         ):
+            report.rejected_candidates += 1
+            continue
+        # Independent verification: inspect the pinned PR-head function and
+        # the exact-base caller AST; do not trust the model's explanation.
+        head_source = _pr_head_source(client, repository, issue.path, sha)
+        base_source = _read_base_source(context_root, issue.path)
+        caller_source = _read_base_source(context_root, issue.related_path)
+        file_patch = next(
+            (f.get("patch") for f in files if f.get("filename") == issue.path), None
+        )
+        if (
+            head_source is None or base_source is None or caller_source is None
+            or not isinstance(file_patch, str)
+        ):
+            report.rejected_candidates += 1
+            continue
+        head_lines = head_source.splitlines()
+        original_added = dict(_added_lines(file_patch))
+        if (
+            issue.line < 1 or issue.line > len(head_lines)
+            or original_added.get(issue.line) != head_lines[issue.line - 1]
+        ):
+            report.rejected_candidates += 1
+            continue
+        symbol = _changed_function(head_source, issue.line, symbols)
+        if symbol is None:
+            report.rejected_candidates += 1
+            continue
+        contract_evidence = verify_python_contract(
+            changed_path=issue.path,
+            changed_symbol=symbol,
+            changed_line=issue.line,
+            base_source=base_source,
+            head_source=head_source,
+            caller_source=caller_source,
+            caller_line=issue.related_line,
+            caller_path=issue.related_path,
+        )
+        if contract_evidence.status != "static_contract_evidence":
             report.rejected_candidates += 1
             continue
         seen.add(key)
@@ -425,11 +554,14 @@ def model_review(
                 related_path=issue.related_path,
                 related_line=issue.related_line,
                 related_excerpt=quote,
-                reason=redact_string(issue.reason).replace("\n", " ")[:_MAX_REASON_CHARS],
+                reason=contract_evidence.explanation,
+                verification_kind=contract_evidence.kind or "unknown",
             )
         )
     report.candidates = accepted
-    report.model_status = "evidence_anchored_candidates" if accepted else "no_validated_candidates"
+    report.model_status = (
+        "static_contract_evidence" if accepted else "no_independently_verified_candidates"
+    )
     # Re-check the PR head; candidates are not posted and must not be mistaken
     # for evidence about a subsequently updated diff.
     current_head = client.request("GET", path).body.get("head")

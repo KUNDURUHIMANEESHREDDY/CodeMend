@@ -771,17 +771,11 @@ or untracked changes. This workflow does not check out or execute contributor
 PR code, automatically install dependencies, or run arbitrary build scripts.
 Unverifiable context fails closed. KALDRAX itself is optional, not bundled.
 
-For model-backed analysis, the candidate must cite two actual source
-locations: an added PR line and an impacted file's source line from the base
-checkout. File names, line numbers and quoted evidence are independently
-validated. Invalid and duplicate model proposals are rejected. Accepted
-candidates are still NOT semantically verified bugs.
+For model-backed analysis, the model selects two source locations: an added PR line and an affected file caller site. AutoFix OS independently retrieves the quoted source and verifies one of two narrowly supported Python AST contract patterns. Wrong or unsupported proposals fail closed; static contract evidence is not proof of runtime execution.
 
 **Model findings are always preview-only**, even with --publish. They do
 not create GitHub comments, block checks, approve, or merge PRs. The automatic
 PR-event workflow continues to run the original bounded deterministic checks.
 See docs/llm.md to configure providers, budgets, and consent.
 
-Current limitations: no live real-model acceptance is claimed, cross-file
-analysis is opt-in and needs a trusted base checkout and installed KALDRAX,
-and the GitHub Actions runner-allocation issue (#17) still blocks hosted CI.
+Current limitations: one local Qwen synthetic acceptance passed the AST verifier, while LFM3 failed its response contract. No broad real-world model accuracy or hosted CI success is claimed. Cross-file review remains opt-in and needs a trusted checkout and KALDRAX. See docs/pr_review_benchmarks_20261126.md and runner-allocation issue #17.

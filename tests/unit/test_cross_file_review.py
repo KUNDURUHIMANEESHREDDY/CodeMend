@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -99,6 +100,12 @@ class FakeAPI:
             return SimpleNamespace(body={"data": [{
                 "filename": ROOT_PATH, "status": "modified", "patch": PATCH
             }]})
+        if path.startswith("repos/alice/project/contents/src/helper.py?ref="):
+            head_source = 'def fetch():\n    return {"value": "hello"}\n'
+            return SimpleNamespace(body={
+                "encoding": "base64",
+                "content": base64.b64encode(head_source.encode("utf-8")).decode("ascii"),
+            })
         raise AssertionError(f"unrecognized API call: {method} {path}")
 
 
@@ -176,7 +183,7 @@ def test_model_candidate_has_two_exact_evidence_anchors(
     result = model_review(
         api, REPO, 7, context_root=root, provider=model, analyzer=DummyAnalyzer()
     )
-    assert result.model_status == "evidence_anchored_candidates"
+    assert result.model_status == "static_contract_evidence"
     assert len(result.candidates) == 1
     assert result.candidates[0].related_path == DEPENDENT
     assert result.candidates[0].changed_excerpt == 'return {"value": "hello"}'
@@ -207,7 +214,7 @@ def test_hallucinated_evidence_is_rejected(
         provider=FakeModel([CrossFileIssue(**changed)]),
         analyzer=DummyAnalyzer(),
     )
-    assert result.model_status == "no_validated_candidates"
+    assert result.model_status == "no_independently_verified_candidates"
     assert result.rejected_candidates == 1
     assert not result.candidates
 
@@ -281,6 +288,38 @@ def test_model_reference_to_import_or_declaration_is_not_a_caller_use(
         FakeAPI(sha), REPO, 7, context_root=root,
         provider=FakeModel([candidate]), analyzer=DummyAnalyzer()
     )
-    assert report.model_status == "no_validated_candidates"
+    assert report.model_status == "no_independently_verified_candidates"
     assert report.rejected_candidates == 1
     assert not report.candidates
+
+
+
+def test_independent_verifier_overrides_incorrect_model_reason(
+    repo_root: tuple[Path, str],
+) -> None:
+    root, sha = repo_root
+    reversed_explanation = _real_issue().model_copy(update={
+        "reason": "The caller returns a dictionary but the changed function returns a string."
+    })
+    result = model_review(
+        FakeAPI(sha), REPO, 7, context_root=root,
+        provider=FakeModel([reversed_explanation]), analyzer=DummyAnalyzer(),
+    )
+    assert result.model_status == "static_contract_evidence"
+    assert len(result.candidates) == 1
+    assert "str literal to a dict literal" in result.candidates[0].reason
+    assert reversed_explanation.reason not in result.candidates[0].reason
+    assert result.candidates[0].verification_kind == "literal-return-method-incompatibility"
+
+
+def test_bogus_model_symbol_reference_is_rejected_even_at_real_line(
+    repo_root: tuple[Path, str],
+) -> None:
+    root, sha = repo_root
+    bogus = _real_issue().model_copy(update={"related_line": 3})
+    report = model_review(
+        FakeAPI(sha), REPO, 7, context_root=root,
+        provider=FakeModel([bogus]), analyzer=DummyAnalyzer(),
+    )
+    assert report.candidates == []
+    assert report.rejected_candidates == 1
