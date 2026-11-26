@@ -69,6 +69,7 @@ class DummyAnalyzer:
                 "target": ROOT_PATH,
                 "module": "src.helper",
             }],
+            files=[{"path": ROOT_PATH, "exports": ["fetch"]}],
             warnings=[],
         )
 
@@ -123,10 +124,8 @@ def _real_issue() -> CrossFileIssue:
     return CrossFileIssue(
         path=ROOT_PATH,
         line=2,
-        changed_quote='return {"value": "hello"}',
         related_path=DEPENDENT,
         related_line=4,
-        related_quote=RELATED,
         reason="The changed return value may be a dict, while this caller invokes string upper().",
     )
 
@@ -180,6 +179,8 @@ def test_model_candidate_has_two_exact_evidence_anchors(
     assert result.model_status == "evidence_anchored_candidates"
     assert len(result.candidates) == 1
     assert result.candidates[0].related_path == DEPENDENT
+    assert result.candidates[0].changed_excerpt == 'return {"value": "hello"}'
+    assert result.candidates[0].related_excerpt == RELATED
     assert result.as_dict()["model_comments_posted"] == 0
     assert api.posts == []
     assert model.prompts and "UNTRUSTED DATA" in model.prompts[0]
@@ -187,10 +188,8 @@ def test_model_candidate_has_two_exact_evidence_anchors(
 
 
 @pytest.mark.parametrize("wrong_field,value", [
-    ("changed_quote", "return definitely_unrelated"),
     ("line", 999),
     ("related_path", "src/secret.py"),
-    ("related_quote", "return safe"),
     ("related_line", 999),
     ("path", "other_file.py"),
 ])
@@ -259,3 +258,29 @@ def test_full_real_kaldrax_analyzer_when_available(
     result = load_kaldrax_context(root, expected_base_sha=sha, changed_paths=[ROOT_PATH])
     assert DEPENDENT in result.affected[ROOT_PATH]
     assert result.source_lines[DEPENDENT][4] == RELATED
+
+
+
+def test_model_cannot_supply_unverified_quote_fields() -> None:
+    from pydantic import ValidationError
+
+    payload = _real_issue().model_dump()
+    payload["changed_quote"] = "made-up source code"
+    with pytest.raises(ValidationError):
+        CrossFileIssue.model_validate(payload)
+
+
+
+@pytest.mark.parametrize("unrelated_line", [1, 3])
+def test_model_reference_to_import_or_declaration_is_not_a_caller_use(
+    repo_root: tuple[Path, str], unrelated_line: int
+) -> None:
+    root, sha = repo_root
+    candidate = _real_issue().model_copy(update={"related_line": unrelated_line})
+    report = model_review(
+        FakeAPI(sha), REPO, 7, context_root=root,
+        provider=FakeModel([candidate]), analyzer=DummyAnalyzer()
+    )
+    assert report.model_status == "no_validated_candidates"
+    assert report.rejected_candidates == 1
+    assert not report.candidates
