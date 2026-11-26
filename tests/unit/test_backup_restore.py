@@ -421,6 +421,45 @@ def test_failed_swap_restores_the_previous_database_and_artifacts(
 
 
 # ---------------------------------------------------------------------------
+# failure while moving previous state: preserve untouched live paths
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("failure_point", ["database", "artifacts"])
+def test_failure_while_staging_previous_state_preserves_live_data(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_point: str,
+) -> None:
+    data_dir = tmp_path / "data"
+    db_path, artifact_file, run_id = _seed_state(data_dir)
+    service = BackupService(db_path, data_dir / "artifacts")
+    bundle = tmp_path / "bundle"
+    service.create_backup(bundle)
+    artifact_before = artifact_file.read_bytes()
+    live_artifacts = data_dir / "artifacts"
+    real_replace = backup_service_module.os.replace
+
+    def failing_replace(src: object, dst: object, *args: object, **kwargs: object) -> None:
+        src_path = Path(str(src))
+        dst_path = Path(str(dst))
+        if failure_point == "database" and src_path == db_path and dst_path.name == "autofix.db" and dst_path.parent.name == "rollback":
+            raise OSError("injected failure moving previous database")
+        if failure_point == "artifacts" and src_path == live_artifacts and dst_path.name == "artifacts" and dst_path.parent.name == "rollback":
+            raise OSError("injected failure moving previous artifacts")
+        real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(backup_service_module.os, "replace", failing_replace)
+
+    with pytest.raises(BackupError, match="previous state was kept"):
+        service.restore_backup(bundle, force=True)
+
+    with get_session(db_path) as db:
+        assert db.execute(select(AnalysisRun).where(AnalysisRun.id == run_id)).scalar_one()
+    assert artifact_file.read_bytes() == artifact_before
+    assert sorted(path.name for path in live_artifacts.iterdir()) == [artifact_file.name]
+    assert list(data_dir.glob(".autofix-restore-*")) == []
+
+
+# ---------------------------------------------------------------------------
 # concurrent writer: the snapshot is consistent and WAL-aware
 # ---------------------------------------------------------------------------
 def test_create_backup_with_a_concurrent_writer_produces_a_consistent_snapshot(

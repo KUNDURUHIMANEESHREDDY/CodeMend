@@ -714,36 +714,51 @@ class BackupService:
         live_artifacts = self.artifacts_dir
         rolled_back_db = rollback_dir / DATABASE_FILENAME
         rolled_back_artifacts = rollback_dir / ARTIFACTS_DIRNAME
-        moved_db = False
-        moved_artifacts = False
         moved_sidecars: list[tuple[Path, Path]] = []
+        installed_db = False
+        installed_artifacts = False
         try:
             for suffix in _DB_SIDECAR_SUFFIXES:
                 sidecar = Path(f"{live_db}{suffix}")
                 if sidecar.exists():
                     saved = rollback_dir / sidecar.name
-                    os.replace(sidecar, saved)
+                    # Record the pair before moving it so rollback can also
+                    # recover if a wrapper raises after the rename completed.
                     moved_sidecars.append((saved, sidecar))
+                    os.replace(sidecar, saved)
             if live_db.exists():
                 os.replace(live_db, rolled_back_db)
-                moved_db = True
             if live_artifacts.exists():
                 os.replace(live_artifacts, rolled_back_artifacts)
-                moved_artifacts = True
             os.replace(staged_db, live_db)
+            installed_db = True
             os.replace(staged_artifacts, live_artifacts)
+            installed_artifacts = True
         except Exception as exc:
-            if live_db.exists():
-                live_db.unlink(missing_ok=True)
-            if live_artifacts.exists():
-                shutil.rmtree(live_artifacts, ignore_errors=True)
             try:
-                if moved_db and rolled_back_db.exists():
+                # Only remove paths that this restore installed. In particular,
+                # a failure while moving the old database/artifacts into rollback
+                # must never unlink the still-live original state.
+                if installed_db and live_db.exists():
+                    live_db.unlink()
+                if installed_artifacts and live_artifacts.exists():
+                    shutil.rmtree(live_artifacts)
+
+                # Presence of the rollback copy is authoritative. This also
+                # handles a rename that completed before an exception surfaced.
+                if rolled_back_db.exists():
+                    if live_db.exists():
+                        live_db.unlink()
                     os.replace(rolled_back_db, live_db)
-                if moved_artifacts and rolled_back_artifacts.exists():
+                if rolled_back_artifacts.exists():
+                    if live_artifacts.exists():
+                        shutil.rmtree(live_artifacts)
                     os.replace(rolled_back_artifacts, live_artifacts)
+
                 for saved_sidecar, original_sidecar in moved_sidecars:
                     if saved_sidecar.exists():
+                        if original_sidecar.exists():
+                            original_sidecar.unlink()
                         os.replace(saved_sidecar, original_sidecar)
             except Exception as rollback_exc:
                 raise BackupRecoveryError(
