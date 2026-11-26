@@ -499,10 +499,12 @@ from autofix_os.cli.commands import (  # noqa: E402
     register_application_commands,
     report_command_error,
 )
+from autofix_os.cli.review_commands import register_review_commands  # noqa: E402
 from autofix_os.cli.spec_commands import register_spec_commands  # noqa: E402
 
 register_application_commands(app, export_app, github_app, github_auth_app, sandbox_app, _get_context)
 register_spec_commands(app, github_app, _get_context)
+register_review_commands(github_app, _get_context)
 
 
 # ---------------------------------------------------------------------------

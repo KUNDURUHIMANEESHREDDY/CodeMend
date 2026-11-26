@@ -682,3 +682,58 @@ decision.
 ## License
 
 MIT. See [`LICENSE`](LICENSE).
+
+
+## Pull-request review (experimental)
+
+AutoFix OS includes an **advisory, changed-line PR reviewer**, separate from
+its repair/publishing pipeline. This is an early CodeRabbit-style integration,
+not a full AI code reviewer or independent proof that a change is safe.
+
+From a trusted installation with GitHub CLI authentication:
+
+~~~powershell
+repofix github review OWNER/REPO 123
+repofix github review OWNER/REPO 123 --publish
+~~~
+
+The first command is **read-only by default**. The second explicitly publishes
+inline, non-blocking comments through the GitHub API. The root --json option
+yields machine-readable coverage and results.
+
+The built-in checks currently flag new Python eval() / shell=True and
+JavaScript/TypeScript eval() usage for human inspection. They analyze
+**added diff lines only**, and each comment is anchored to a verified RIGHT
+line of the exact reviewed commit. Warnings are heuristic and may be false
+positives. The reviewer does not execute PR code, fetch executable artifacts,
+modify branches, push code, approve, request changes, or merge pull requests.
+
+Comment bodies include a stable, hash-based finding marker. Existing markers
+are read before writing so unchanged findings are not repeatedly posted across
+runs. Concurrent third-party writers or spoofed review markers cannot be
+fully prevented, and GitHub may reject a comment if a patch becomes
+unavailable. Before every POST, the PR head is fetched again and must match
+the previously observed SHA. A changed SHA **fails closed**.
+
+Changed files without a usable GitHub patch are reported as **incomplete**;
+this is never treated as a clean result. Reviews cap the number of files,
+comments, and findings. Both code context and possible missed issues remain
+out of scope until a richer repository-aware reviewer is added.
+
+### Automatic GitHub Actions reviews
+
+The .github/workflows/pr-review.yml workflow listens for PR events targeting
+main using pull_request_target. This is intentional: the workflow checks out
+the **trusted main branch only** and reads contributed changes through GitHub
+REST as untrusted data. It **never checks out or executes contributor code**.
+The workflow's token can write PR comments but not repository contents.
+All comments are advisory; the workflow is not a required security pass.
+
+**Current operational limitation:** GitHub Actions runner provisioning has
+been failing before executing any steps (see issue #17). Until that is fixed,
+automatic execution is unverified even though the offline contract suite passes.
+
+For manually run reviews, gh auth login supplies credentials through
+the GitHub CLI's own store. In Actions, the trusted review command forwards
+the ephemeral GH_TOKEN only to its dedicated gh subprocess; other
+AutoFix OS subprocesses retain their existing minimal environment.
