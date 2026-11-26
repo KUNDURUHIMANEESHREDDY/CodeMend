@@ -702,7 +702,11 @@ inline, non-blocking comments through the GitHub API. The root --json option
 yields machine-readable coverage and results.
 
 The built-in checks currently flag new Python eval() / shell=True and
-JavaScript/TypeScript eval() usage for human inspection. They analyze
+JavaScript/TypeScript eval() usage for human inspection. For suspicious Python
+lines, the reviewer fetches the full file at the exact PR-head SHA and
+parses it without execution. Quoted examples do not count as Python calls;
+missing or unparseable files are marked incomplete. JavaScript detection
+remains a narrow direct-call heuristic. All rules analyze
 **added diff lines only**, and each comment is anchored to a verified RIGHT
 line of the exact reviewed commit. Warnings are heuristic and may be false
 positives. The reviewer does not execute PR code, fetch executable artifacts,

@@ -6,10 +6,14 @@ Comment publication is opt-in and bound to the exact observed PR head.
 
 from __future__ import annotations
 
+import ast
+import base64
+import binascii
 import hashlib
 import re
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+from urllib.parse import quote
 
 from autofix_os.github.api import GitHubAPIError
 
@@ -21,6 +25,7 @@ _LIMIT_FILES = 300
 _LIMIT_COMMENTS = 1000
 _LIMIT_FINDINGS = 12
 _MAX_PATCH_BYTES = 128 * 1024
+_MAX_SOURCE_BYTES = 256 * 1024
 
 _RULES: tuple[tuple[str, re.Pattern[str], str, str], ...] = (
     (
@@ -151,21 +156,133 @@ def _finding(rule: tuple[str, re.Pattern[str], str, str], path: str, line: int, 
     return ReviewFinding(rule_id, path, line, title, explanation, digest)
 
 
-def inspect_patch(path: str, patch: str) -> list[ReviewFinding]:
-    """Rules inspect added lines only, excluding comments and test fixtures."""
+def _python_rule_ids(text: str) -> set[str]:
+    """Parse a single added Python line as syntax, never execute it.
+
+    Lines that cannot be parsed alone are conservatively skipped. This
+    avoids flagging quoted test fixtures and rule-description strings.
+    """
+    stripped = text.strip()
+    if not stripped:
+        return set()
+    try:
+        tree = ast.parse(stripped)
+    except SyntaxError:
+        try:
+            tree = ast.parse("def _review_context():\n    " + stripped)
+        except SyntaxError:
+            return set()
+
+    matched: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Name) and node.func.id == "eval":
+            matched.add("python-eval")
+        if (
+            isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "subprocess"
+            and node.func.attr in {"run", "Popen", "call", "check_call", "check_output"}
+            and any(
+                keyword.arg == "shell"
+                and isinstance(keyword.value, ast.Constant)
+                and keyword.value.value is True
+                for keyword in node.keywords
+            )
+        ):
+            matched.add("python-shell")
+    return matched
+
+
+def _python_file_rule_lines(source: str) -> set[tuple[int, str]]:
+    """Extract real call nodes from the exact PR-head Python file, without running it."""
+    tree = ast.parse(source)
+    matches: set[tuple[int, str]] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Name) and node.func.id == "eval":
+            matches.add((node.lineno, "python-eval"))
+        if (
+            isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "subprocess"
+            and node.func.attr in {"run", "Popen", "call", "check_call", "check_output"}
+        ):
+            for keyword in node.keywords:
+                if (
+                    keyword.arg == "shell"
+                    and isinstance(keyword.value, ast.Constant)
+                    and keyword.value.value is True
+                ):
+                    matches.add((keyword.value.lineno, "python-shell"))
+    return matches
+
+
+def _pr_head_source(client: ReviewAPI, repository: str, path: str, sha: str) -> str | None:
+    """Fetch UTF-8 source by exact SHA; return None for unsupported source formats."""
+    if not path or path.startswith("/") or ".." in path.split("/"):
+        return None
+    escaped_path = quote(path, safe="/")
+    data = client.request(
+        "GET", f"repos/{repository}/contents/{escaped_path}?ref={sha}"
+    ).body
+    content = data.get("content")
+    if data.get("encoding") != "base64" or not isinstance(content, str):
+        return None
+    try:
+        encoded = "".join(content.split()).encode("ascii")
+        if len(encoded) > (_MAX_SOURCE_BYTES * 4 // 3) + 8:
+            return None
+        decoded = base64.b64decode(encoded, validate=True)
+        if len(decoded) > _MAX_SOURCE_BYTES:
+            return None
+        return decoded.decode("utf-8")
+    except (UnicodeError, ValueError, binascii.Error):
+        return None
+
+
+_DIRECT_JS_EVAL = re.compile(
+    r"^(?:(?:return|await)\s+|(?:const|let|var)\s+[\w$]+\s*=\s*|[\w$]+\s*=\s*)?eval\s*\("
+)
+
+
+def inspect_patch(
+    path: str, patch: str, *, file_source: str | None = None
+) -> list[ReviewFinding]:
+    """Rules inspect added lines only; Python syntax is parsed without execution."""
     if not path or path.startswith("/") or ".." in path.split("/"):
         return []
     suffix = path.rsplit(".", 1)[-1].lower()
-    rules = (
-        _RULES[:2] if suffix == "py"
-        else _RULES[2:] if suffix in {"js", "jsx", "ts", "tsx", "mjs", "cjs"} else ()
-    )
+    added = _added_lines(patch)
+    full_rules: set[tuple[int, str]] | None = None
+    if suffix == "py" and file_source is not None:
+        source_lines = file_source.splitlines()
+        for line_number, text in added:
+            if line_number < 1 or line_number > len(source_lines):
+                raise ValueError("PR patch line is outside exact-head source")
+            if source_lines[line_number - 1] != text:
+                raise ValueError("PR patch does not match exact-head source")
+        full_rules = _python_file_rule_lines(file_source)
+
     findings: list[ReviewFinding] = []
-    for line_number, text in _added_lines(patch):
+    for line_number, text in added:
         if text.lstrip().startswith(("#", "//", "*", "/*")):
             continue
-        for rule in rules:
-            if rule[1].search(text):
+        if suffix == "py":
+            matched_rules = (
+                {rule_id for source_line, rule_id in full_rules if source_line == line_number}
+                if full_rules is not None
+                else _python_rule_ids(text)
+            )
+        elif suffix in {"js", "jsx", "ts", "tsx", "mjs", "cjs"}:
+            # Narrow direct-call heuristic; no claim of complete JS parsing.
+            matched_rules = {"javascript-eval"} if _DIRECT_JS_EVAL.search(text.strip()) else set()
+        else:
+            continue
+        for rule in _RULES:
+            if rule[0] in matched_rules:
                 findings.append(_finding(rule, path, line_number, text))
     return findings
 
@@ -205,7 +322,21 @@ def review_pull_request(
         if not _HUNK.search(patch):
             report.incomplete_files.append(path)
             continue
-        report.findings.extend(inspect_patch(path, patch))
+        source: str | None = None
+        if path.endswith(".py") and (
+            re.search(r"\beval\s*\(", patch)
+            or re.search(r"\bshell\s*=\s*True\b", patch)
+        ):
+            # A changed line could be a docstring or quoted fixture. Inspect
+            # the full file AST at the pinned commit before suggesting a fix.
+            source = _pr_head_source(client, repository, path, sha)
+            if source is None:
+                report.incomplete_files.append(path)
+                continue
+        try:
+            report.findings.extend(inspect_patch(path, patch, file_source=source))
+        except (SyntaxError, ValueError):
+            report.incomplete_files.append(path)
 
     report.findings = list({finding.fingerprint: finding for finding in report.findings}.values())
     report.findings = report.findings[:_LIMIT_FINDINGS]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass
 from typing import Any
 
@@ -63,6 +64,18 @@ class FakeAPI:
         if path.startswith(PR_PATH + "/comments?"):
             page = int(path.split("&page=")[1])
             return Response({"data": self.comments[(page - 1) * 100 : page * 100]})
+        if path.startswith("repos/example/demo/contents/"):
+            requested = path.split("/contents/", 1)[1].split("?ref=", 1)[0]
+            file = next(file for file in self.files if file.get("filename") == requested)
+            added = _added_lines(file["patch"])
+            source_lines = ["pass"] * max(line for line, _ in added)
+            for line, text in added:
+                source_lines[line - 1] = text
+            source = "\n".join(source_lines) + "\n"
+            return Response({
+                "encoding": "base64",
+                "content": base64.b64encode(source.encode("utf-8")).decode("ascii"),
+            })
         if method == "POST" and path == PR_PATH + "/comments":
             assert body is not None
             self.comments.append({"body": body["body"]})
@@ -193,3 +206,49 @@ def test_renamed_file_uses_new_filename_and_right_line() -> None:
     report = review_pull_request(api, REPOSITORY, 12, publish=True)
     assert report.posted == 2
     assert all(f.path == "new.py" for f in report.findings)
+
+
+
+def test_python_quoted_fixtures_and_rule_descriptions_are_not_findings() -> None:
+    patch = (
+        "@@ -0,0 +1,4 @@\n"
+        '+sample = "eval(user_input)"\n'
+        '+description = "A line that contains shell=True is suspicious"\n'
+        '+print("eval(x) is only a string")\n'
+        "+eval(untrusted_input)\n"
+    )
+    matches = inspect_patch("app.py", patch)
+    assert [(m.rule_id, m.line) for m in matches] == [("python-eval", 4)]
+
+
+def test_js_direct_eval_is_detected_without_flagging_quoted_text() -> None:
+    patch = (
+        "@@ -0,0 +1,3 @@\n"
+        '+const note = "eval(data)";\n'
+        "+const result = eval(data);\n"
+        "+eval(userInput);\n"
+    )
+    matches = inspect_patch("app.js", patch)
+    assert [(m.rule_id, m.line) for m in matches] == [
+        ("javascript-eval", 2),
+        ("javascript-eval", 3),
+    ]
+
+
+
+def test_exact_head_python_ast_excludes_multiline_quoted_test_fixture() -> None:
+    source = 'PATCH = """\neval(untrusted)\nsubprocess.run(cmd, shell=True)\n"""\n'
+    patch = (
+        "@@ -0,0 +1,4 @@\n"
+        '+PATCH = """\n'
+        "+eval(untrusted)\n"
+        "+subprocess.run(cmd, shell=True)\n"
+        '+"""\n'
+    )
+    assert inspect_patch("fixture.py", patch, file_source=source) == []
+
+
+def test_exact_head_python_source_and_patch_lines_must_match() -> None:
+    patch = "@@ -0,0 +1 @@\n+eval(untrusted)\n"
+    with pytest.raises(ValueError, match="does not match"):
+        inspect_patch("app.py", patch, file_source="eval(safe_constant)\n")
