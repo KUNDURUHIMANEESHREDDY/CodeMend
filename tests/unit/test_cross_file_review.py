@@ -76,8 +76,10 @@ class DummyAnalyzer:
 
 
 class FakeAPI:
-    def __init__(self, base_sha: str) -> None:
+    def __init__(self, base_sha: str, *, state: str = "open", merged: bool = False) -> None:
         self.base_sha = base_sha
+        self.state = state
+        self.merged = merged
         self.current_head = HEAD
         self.posts: list[Any] = []
         self.fetch_count = 0
@@ -91,7 +93,8 @@ class FakeAPI:
         if path == PR:
             self.fetch_count += 1
             return SimpleNamespace(body={
-                "state": "open",
+                "state": self.state,
+                "merged": self.merged,
                 "head": {"sha": self.current_head},
                 "base": {"sha": self.base_sha},
                 "changed_files": 1,
@@ -323,3 +326,28 @@ def test_bogus_model_symbol_reference_is_rejected_even_at_real_line(
     )
     assert report.candidates == []
     assert report.rejected_candidates == 1
+
+
+
+def test_historical_mode_requires_explicit_opt_in_and_merged_status(
+    repo_root: tuple[Path, str],
+) -> None:
+    root, sha = repo_root
+    merged = FakeAPI(sha, state="closed", merged=True)
+    with pytest.raises(GitHubAPIError, match="open PR"):
+        model_review(merged, REPO, 7, context_root=root, analyzer=DummyAnalyzer())
+    historical = model_review(
+        merged, REPO, 7, context_root=root,
+        analyzer=DummyAnalyzer(), historical_mode=True,
+    )
+    assert historical.model_status == "not_requested"
+    assert historical.candidates == []
+    assert merged.posts == []
+
+    unmerged = FakeAPI(sha, state="closed", merged=False)
+    with pytest.raises(GitHubAPIError, match="open PR"):
+        model_review(
+            unmerged, REPO, 7, context_root=root,
+            analyzer=DummyAnalyzer(), historical_mode=True,
+        )
+    assert unmerged.posts == []

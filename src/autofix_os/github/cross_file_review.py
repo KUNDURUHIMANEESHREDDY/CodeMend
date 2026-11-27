@@ -367,16 +367,27 @@ def model_review(
     context_root: Path,
     provider: LLMProvider | None = None,
     analyzer: AnalysisProvider | None = None,
+    historical_mode: bool = False,
 ) -> CrossFileReport:
-    """Optionally query a real provider; never publish model output to GitHub."""
+    """Optionally query a provider, always without publishing model comments.
+
+    Historical mode is an explicit read-only benchmark exception for already
+    merged PRs; the normal CLI and automatic PR workflow never enable it.
+    """
     path = _slug(repository, number)
     pr = client.request("GET", path).body
     head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
     base = pr.get("base") if isinstance(pr.get("base"), dict) else {}
     sha = head.get("sha")
     base_sha = base.get("sha")
-    if pr.get("state") != "open" or not isinstance(sha, str) or not _SHA.fullmatch(sha):
-        raise GitHubAPIError("review requires an open PR and an exact head SHA")
+    is_live = pr.get("state") == "open"
+    is_historical = (
+        historical_mode
+        and pr.get("state") == "closed"
+        and pr.get("merged") is True
+    )
+    if not (is_live or is_historical) or not isinstance(sha, str) or not _SHA.fullmatch(sha):
+        raise GitHubAPIError("review requires an open PR, or explicit read-only historical mode for a merged PR")
     if not isinstance(base_sha, str):
         raise GitHubAPIError("review requires a verifiable base commit SHA")
     if not isinstance(pr.get("changed_files"), int) or pr["changed_files"] > _MAX_CHANGED_FILES:

@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "label_semantics": "introduced = this historical PR caused the narrowly named issue; mitigated = this historical PR addressed that same issue. 'Mitigated' never means globally bug-free.",
+  "cases": [
+    {
+      "id": "click-2796-metavar-introduced",
+      "repo": "pallets/click",
+      "pr": 2796,
+      "base_sha": "8a47580a00f3404e7071b9ecfec3692a1e18309f",
+      "head_sha": "6748e72ea5ee533c57c8bde9e4caf115a706e3f2",
+      "label": "introduced",
+      "family": "click-typer-make-metavar-context",
+      "target_paths": [
+        "src/click/core.py",
+        "src/click/types.py"
+      ],
+      "ground_truth": "A signature change to make_metavar / get_metavar in Click 8.2 broke older Typer callers lacking ctx.",
+      "evidence_urls": [
+        "https://github.com/fastapi/typer/discussions/1215",
+        "https://github.com/pallets/click/pull/2796"
+      ],
+      "expected_scope": "cross-repository caller in Typer (not in Click's own base checkout)"
+    },
+    {
+      "id": "requests-6667-cache-introduced",
+      "repo": "psf/requests",
+      "pr": 6667,
+      "base_sha": "8dd3b26bf59808de24fd654699f592abf6de581e",
+      "head_sha": "4089f3dc65f783beaa53cc032958ab625440d0ac",
+      "label": "introduced",
+      "family": "requests-global-sslcontext-caching",
+      "target_paths": [
+        "src/requests/adapters.py"
+      ],
+      "ground_truth": "Default SSLContext caching led to certificate-loading/adapter compatibility regressions; maintainers later reverted the feature.",
+      "evidence_urls": [
+        "https://github.com/psf/requests/issues/6730",
+        "https://github.com/psf/requests/pull/6767",
+        "https://github.com/psf/requests/pull/6667"
+      ],
+      "expected_scope": "behavioral compatibility and concurrency; outside present narrow AST rules"
+    },
+    {
+      "id": "typer-1225-metavar-pin",
+      "repo": "fastapi/typer",
+      "pr": 1225,
+      "base_sha": "38d1873c80571fb07b5597a7a443086085bdbc27",
+      "head_sha": "648012f344bd0d34503a86a321665af8dcb6c59b",
+      "label": "mitigated",
+      "family": "click-typer-make-metavar-context",
+      "target_paths": [
+        "pyproject.toml"
+      ],
+      "ground_truth": "Temporarily pinned Click <8.2 to mitigate the reported make_metavar ctx incompatibility.",
+      "evidence_urls": [
+        "https://github.com/fastapi/typer/pull/1225",
+        "https://github.com/fastapi/typer/discussions/1215"
+      ],
+      "expected_scope": "dependency version mitigation, not bug-free claim"
+    },
+    {
+      "id": "typer-1222-metavar-compatibility",
+      "repo": "fastapi/typer",
+      "pr": 1222,
+      "base_sha": "4fe48220e56e3116bfcb558f374f9075edd7179b",
+      "head_sha": "45ca749cc91edefc35069548d23dfbadbf42148b",
+      "label": "mitigated",
+      "family": "click-typer-make-metavar-context",
+      "target_paths": [
+        "pyproject.toml",
+        "tests/test_tutorial/test_options/test_callback/test_tutorial001.py"
+      ],
+      "ground_truth": "Upgraded Typer for Click 8.2 compatibility; issue-specific mitigation, not global correctness.",
+      "evidence_urls": [
+        "https://github.com/fastapi/typer/pull/1222",
+        "https://github.com/fastapi/typer/blob/master/docs/release-notes.md"
+      ],
+      "expected_scope": "compatibility upgrade spanning dependency/tests"
+    },
+    {
+      "id": "requests-6767-cache-revert",
+      "repo": "psf/requests",
+      "pr": 6767,
+      "base_sha": "8ff173b186f135670879db9fbe1e68a6b5209c89",
+      "head_sha": "11d68c17bcd66bd3e2c5137b0a7aad7f59967102",
+      "label": "mitigated",
+      "family": "requests-global-sslcontext-caching",
+      "target_paths": [
+        "src/requests/adapters.py"
+      ],
+      "ground_truth": "Reverted the default SSLContext caching feature in response to unresolved edge cases and concurrency incompatibilities.",
+      "evidence_urls": [
+        "https://github.com/psf/requests/pull/6767",
+        "https://github.com/psf/requests/issues/6730"
+      ],
+      "expected_scope": "removal of behavior that created reported regressions"
+    }
+  ]
+}

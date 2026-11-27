@@ -779,3 +779,18 @@ PR-event workflow continues to run the original bounded deterministic checks.
 See docs/llm.md to configure providers, budgets, and consent.
 
 Current limitations: one local Qwen synthetic acceptance passed the AST verifier, while LFM3 failed its response contract. No broad real-world model accuracy or hosted CI success is claimed. Cross-file review remains opt-in and needs a trusted checkout and KALDRAX. See docs/pr_review_benchmarks_20261126.md and runner-allocation issue #17.
+
+
+### Genuine historical PR regression benchmark (experimental)
+
+The independent issue-family benchmark in
+[docs/pr_review_historical_v1.md](docs/pr_review_historical_v1.md) uses
+five actual merged public PRs with pinned base/head SHAs, documented
+issue evidence and three issue-specific mitigations. The benchmark
+runs read-only and only allows closed/merged PR inspection via an
+explicit historical mode; the ordinary reviewer still requires an
+open PR. No historical repository code is executed and no review
+comments are published. Current result: two known regressions
+outside reviewer coverage, three controls unscored, and no local
+model calls reached. The benchmark reports missing coverage rather
+than making unsupported precision or recall claims.
