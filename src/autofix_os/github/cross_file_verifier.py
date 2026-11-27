@@ -64,28 +64,53 @@ def _required_args(fn: ast.FunctionDef) -> int | None:
     return len(fn.args.posonlyargs) + len(fn.args.args) - len(fn.args.defaults)
 
 
+def _accepted_old_positional_count(fn: ast.FunctionDef, provided: int) -> bool:
+    """A regression requires that the unchanged caller worked with the old API.
+
+    Skip calls with keyword-only, starred or variadic parameters: this limited
+    verifier cannot prove their binding without evaluating Python semantics.
+    """
+    required = _required_args(fn)
+    if required is None:
+        return False
+    maximum = len(fn.args.posonlyargs) + len(fn.args.args)
+    return required <= provided <= maximum
+
+
 def _is_direct_import(
     tree: ast.Module, path: str, symbol: str, caller_path: str | None
 ) -> bool:
     targets = _module_names(path)
+    total_bindings = 0
+    matched_bindings = 0
     for node in tree.body:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if (alias.asname or alias.name.split(".")[0]) == symbol:
+                    total_bindings += 1
+            continue
         if not isinstance(node, ast.ImportFrom):
             continue
-        if not any(alias.name == symbol and alias.asname is None for alias in node.names):
-            continue
-        module = node.module or ""
-        if node.level and caller_path:
-            parents = list(PurePosixPath(caller_path).parent.parts)
-            upward = node.level - 1
-            if upward >= len(parents):
+        for alias in node.names:
+            if (alias.asname or alias.name) != symbol:
                 continue
-            prefix = parents[:len(parents) - upward] if upward else parents
-            module = ".".join([*prefix, module] if module else prefix)
-        elif node.level:
-            continue
-        if module in targets or (module.startswith("src.") and module[4:] in targets):
-            return True
-    return False
+            total_bindings += 1
+            if alias.asname is not None or alias.name != symbol:
+                continue
+            module = node.module or ""
+            if node.level and caller_path:
+                parents = list(PurePosixPath(caller_path).parent.parts)
+                upward = node.level - 1
+                if upward >= len(parents):
+                    continue
+                prefix = parents[:len(parents) - upward] if upward else parents
+                module = ".".join([*prefix, module] if module else prefix)
+            elif node.level:
+                continue
+            if module in targets or (module.startswith("src.") and module[4:] in targets):
+                matched_bindings += 1
+    # A competing import may silently rebind the name after the target import.
+    return total_bindings == matched_bindings == 1
 
 
 def _is_unshadowed(tree: ast.Module, symbol: str) -> bool:
@@ -93,6 +118,12 @@ def _is_unshadowed(tree: ast.Module, symbol: str) -> bool:
     # so a positive verdict is still structural, never a runtime guarantee.
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id == symbol and isinstance(node.ctx, (ast.Store, ast.Del)):
+            return False
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == symbol:
+            return False
+        if isinstance(node, (ast.Global, ast.Nonlocal)) and symbol in node.names:
+            return False
+        if isinstance(node, ast.ExceptHandler) and node.name == symbol:
             return False
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) and any(
             a.arg == symbol for a in (
@@ -158,6 +189,7 @@ def verify_python_contract(
                 and isinstance(attr.value.func, ast.Name)
                 and attr.value.func.id == changed_symbol
                 and not attr.value.args and not attr.value.keywords
+                and _accepted_old_positional_count(old, 0)
                 and not hasattr(builtin[new_type[0]], attr.attr)
             ):
                 return StaticContractEvidence(
@@ -181,6 +213,7 @@ def verify_python_contract(
                 and node.func.id == changed_symbol
                 and not node.keywords
                 and all(not isinstance(arg, ast.Starred) for arg in node.args)
+                and _accepted_old_positional_count(old, len(node.args))
                 and old_required <= len(node.args) < new_required
             ):
                 return StaticContractEvidence(

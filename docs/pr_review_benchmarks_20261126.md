@@ -84,3 +84,27 @@ has been shown to independently identify a genuine previously unknown bug.
   against broader languages and real repository conditions remain unverified.
 - False-negative coverage is intentionally extensive outside the limited
   Python AST patterns, and a positive result may still need human review.
+
+
+## False-positive regression hardening (2026-11-26 update)
+
+Additional unit tests exposed a previously unverified failure mode:
+a new required-argument finding could be emitted for a caller that was
+**already invalid** against the old function signature. A similar risk
+existed when an import was shadowed by a second import or local definition.
+
+The independent verifier now requires that a candidate direct call was
+accepted by the old, undecorated function's supported positional signature
+(its minimum and maximum positional-argument counts). It also rejects
+competing imports, local function/class declarations and other detected
+bindings that shadow the target symbol. For literal return changes,
+the original no-argument call must have been valid before the PR.
+
+This is a conservative false-positive reduction; it does not establish
+general Python name resolution or runtime equivalence. The verifier still
+declines decorated functions, dynamically resolved calls, overloaded
+types and other unsupported patterns.
+
+The earlier eight seeded holdout examples intentionally exercised
+well-formed old calls, so this hardening is measured mainly by explicit
+negative regression tests, not by a new unbiased real-defect benchmark.

@@ -104,3 +104,47 @@ def test_relative_import_is_supported_only_with_matching_caller_path() -> None:
         caller_source=caller, caller_line=4, caller_path="src/widget/caller.py",
     )
     assert refused.status == "unverified"
+
+
+@pytest.mark.parametrize(("base","head","caller","changed_line"), [
+    (
+        'def fetch(required):\n    return "hello"\n',
+        'def fetch(required):\n    return {"value": "hello"}\n',
+        CALLER, 2,  # caller fetch() was already invalid against base
+    ),
+    (
+        'def fetch(x, optional=1):\n    return "hello"\n',
+        'def fetch(x, optional, new_required):\n    return "hello"\n',
+        'from src.helper import fetch\n\ndef render():\n    return fetch(1, 2, 3)\n',
+        1,  # caller already supplies too many args to base
+    ),
+    (
+        ORIGINAL,
+        DICT,
+        'from src.helper import fetch\n'
+        'def fetch():\n    return "another"\n'
+        'def render():\n    return fetch().upper()\n',
+        2,  # local declaration shadows import
+    ),
+    (
+        ORIGINAL,
+        DICT,
+        'from src.helper import fetch\n'
+        'from other.module import fetch\n'
+        'def render():\n    return fetch().upper()\n',
+        2,  # second import shadows target
+    ),
+])
+def test_preexisting_invalid_call_or_shadowed_name_not_verified(
+    base: str, head: str, caller: str, changed_line: int,
+) -> None:
+    evidence = verify_python_contract(
+        changed_path="src/helper.py",
+        changed_symbol="fetch",
+        changed_line=changed_line,
+        base_source=base,
+        head_source=head,
+        caller_source=caller,
+        caller_line=len(caller.splitlines()),
+    )
+    assert evidence.status == "unverified"
