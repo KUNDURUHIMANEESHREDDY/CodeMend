@@ -1,0 +1,38 @@
+{
+  "schema_version": 2,
+  "case_id": "click-2796-crossrepo-evidence-orchestration",
+  "historical_pull_request": "https://github.com/pallets/click/pull/2796",
+  "provider_base_commit": "8a47580a00f3404e7071b9ecfec3692a1e18309f",
+  "provider_changed_commit": "6748e72ea5ee533c57c8bde9e4caf115a706e3f2",
+  "consumer_repo": "fastapi/typer",
+  "consumer_commit": "38d1873c80571fb07b5597a7a443086085bdbc27",
+  "dependency_version_evidence": {
+    "status": "declared_range_allows_snapshot",
+    "declared_requirement": "click>=8.0.0",
+    "provider_snapshot_version": "8.2.0.dev",
+    "caveat": "The provider version is a prerelease/dev snapshot; allowing its range does not establish compatibility or a released artifact."
+  },
+  "downstream_call_evidence": {
+    "candidate_count": 3,
+    "annotated_candidate": {
+      "path": "typer/rich_utils.py",
+      "line": 373,
+      "receiver": "param",
+      "evidence_level": "annotated-collection-receiver-candidate"
+    },
+    "caveat": "Receiver runtime type and Typer application execution were not independently verified."
+  },
+  "behavior_replay": {
+    "status": "trusted_probe_regression_observed",
+    "baseline_exit": 0,
+    "changed_exit": 20,
+    "probe_sha256": "0c849fce65d25ff5455d5e3f101b9d43204fc6340b49cd3af517a7276dd1e8d9",
+    "image_id": "sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90",
+    "caveat": "Trusted Click API probe; not a Typer application reproduction."
+  },
+  "review_outcome": "provider_regression_observed_downstream_unverified",
+  "model_inference_invoked": false,
+  "github_comments_posted": 0,
+  "hosted_ci_verified": false,
+  "notes": "Evidence from local, clean exact-SHA snapshots. The normal GitHub PR review/publishing path is unchanged. Two preview and explicit-Docker modes were exercised with independent stage statuses."
+}

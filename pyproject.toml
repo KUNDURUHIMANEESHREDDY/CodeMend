@@ -57,6 +57,8 @@ autofix = "autofix_os.cli.main:main"
 repofix = "autofix_os.cli.main:main"
 
 [project.optional-dependencies]
+# Opt-in PEP 440/508 parser for read-only cross-repository evidence.
+review = ["packaging>=24.0"]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",

@@ -794,3 +794,38 @@ comments are published. Current result: two known regressions
 outside reviewer coverage, three controls unscored, and no local
 model calls reached. The benchmark reports missing coverage rather
 than making unsupported precision or recall claims.
+
+
+### Manual cross-repository behavior replay (experimental)
+
+An optional, **off-by-default** Docker replay runner can apply the *same
+preapproved, digest-checked Python probe* to clean, pinned before/after Git
+snapshots. The before snapshot must pass, and the changed snapshot must
+return the exact expected regression code before behavior is called observed.
+No model-driven scripts or contributed PR code run on the Windows host.
+KALDRAX's separate draft cross-repository analyzer can identify external
+caller candidates; it does not prove receiver types or execution effects.
+The combined historical Click #2796 / Typer research produced a genuine,
+narrow Click behavior reproduction (baseline exit 0, changed exit 20), with
+zero GitHub comments. See
+[docs/isolated_behavior_replay.md](docs/isolated_behavior_replay.md) for
+evidence, limitations, Docker isolation caveats and manual reproduction.
+Automatic invocation and model-generated publishing remain disabled.
+
+
+### Staged read-only code review evidence orchestration (experimental)
+
+The cross-repository benchmark now runs through an explicit five-stage
+coordinator: exact-SHA clean Git checkout admission, PEP 440/508 declared
+dependency-version comparison, KALDRAX downstream AST call discovery,
+optional SHA256-approved before/after Docker probe, and an evidence ledger
+with missing requirements. Code is inspected as data. By default no
+Docker, hosted model or GitHub write occurs. A dependency range that
+permits a version **does not prove application compatibility**.
+
+The existing Click PR #2796 / Typer historical example now demonstrates
+the distinct version-range, downstream call and provider behavior evidence,
+while explicitly leaving Typer runtime failure unverified. For the manual
+invocation, supported metadata, result schema, and safety boundaries, see
+[docs/read_only_review_orchestration.md](docs/read_only_review_orchestration.md).
+Automatic model-generated comments and unknown-PR execution remain disabled.
