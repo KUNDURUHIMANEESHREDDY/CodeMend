@@ -20,7 +20,7 @@ All three source checkouts were clean and pinned to the following exact commits:
 
 The independently reviewed trusted probe at tests/fixtures/click_make_metavar_probe.py calls Click Option.make_metavar() with no context argument. Successful string output returns exit 0, the specific ctx argument TypeError returns exit 20, all unexpected errors return exit 30.
 
-Trusted probe SHA256: 4fcd7f1a368f449fc1b6ab6d5b324545afa282cd87f17b69f54f847dd2091f21
+Trusted probe SHA256: 0c849fce65d25ff5455d5e3f101b9d43204fc6340b49cd3af517a7276dd1e8d9
 
 Local cached Docker image SHA256: e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
 
@@ -33,7 +33,7 @@ Local cached Docker image SHA256: e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134
 | GitHub comments posted | 0 |
 | Files modified in public checkouts | 0 |
 
-The observed run took 5.33 seconds within the replay tool and is preserved as benchmarks/click_2796_isolated_behavior_result.json.
+The observed run took 14.09 seconds within the replay tool and is preserved as benchmarks/click_2796_isolated_behavior_result.json.
 
 The optional KALDRAX scanner found three possible historical Typer call sites, including typer/rich_utils.py:373 where a Click-annotated parameter collection is used. The combined run succeeded with the same independent Click behavioral evidence, recorded in benchmarks/click_2796_cross_repo_behavior_result.json.
 
@@ -58,9 +58,9 @@ $probe = "tests\fixtures\click_make_metavar_probe.py"
 $probeSha = (Get-FileHash $probe -Algorithm SHA256).Hash.ToLowerInvariant()
 
 # Preview only: omit --execute. This MUST decline execution.
-python scripts/replay_isolated_behavior.py --baseline-root "$historical\click-base" --baseline-sha 8a47580a00f3404e7071b9ecfec3692a1e18309f --changed-root "$historical\click-head" --changed-sha 6748e72ea5ee533c57c8bde9e4caf115a706e3f2 --probe $probe --probe-sha256 $probeSha --image python:3.13-slim
+python scripts/verify_isolated_behavior.py --baseline-root "$historical\click-base" --baseline-sha 8a47580a00f3404e7071b9ecfec3692a1e18309f --changed-root "$historical\click-head" --changed-sha 6748e72ea5ee533c57c8bde9e4caf115a706e3f2 --probe $probe --probe-sha256 $probeSha --image python:3.13-slim
 
-# To opt into the restricted Docker replay, append --execute.
+# To opt into the restricted Docker replay, append --execute-isolated.
 # For combined KALDRAX and Docker evaluation:
 python scripts/benchmark_cross_repo_behavior.py --help
 ~~~

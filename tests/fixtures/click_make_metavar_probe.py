@@ -1,7 +1,8 @@
-"""Trusted offline oracle for the historical Click/Typer make_metavar call shape.
+"""Trusted offline oracle for historical Click/Typer make_metavar call shape.
 
-Does not import Typer or execute arbitrary test commands. Runs inside a
-no-network, read-only Docker sandbox against the snapshot at /workspace.
+Runs inside a no-network read-only container against the selected Click
+snapshot at /workspace. Return 0 when the call works, 20 only when the
+required ctx argument causes the specific TypeError, otherwise 30.
 """
 import sys
 
@@ -22,6 +23,4 @@ except TypeError as exc:
 except Exception:
     raise SystemExit(30) from None
 
-if isinstance(result, str):
-    raise SystemExit(0)
-raise SystemExit(30)
+raise SystemExit(0 if isinstance(result, str) else 30)
