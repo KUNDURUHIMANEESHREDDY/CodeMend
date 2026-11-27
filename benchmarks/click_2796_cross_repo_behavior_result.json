@@ -1,0 +1,61 @@
+{
+  "consumer_commit": "38d1873c80571fb07b5597a7a443086085bdbc27",
+  "external_call_evidence": {
+    "inspected_files": 400,
+    "interpretation": "Possible external callers only. Imported-package provenance and AST syntax are observed; dynamic receiver types are not proven. No runtime behavior was tested.",
+    "matches": [
+      {
+        "column": 15,
+        "consumer_path": "typer/core.py",
+        "evidence_level": "package-file-method-name-only",
+        "keyword_args": [],
+        "line": 332,
+        "member": "make_metavar",
+        "positional_args": 0,
+        "receiver": "self",
+        "source_excerpt": "name = self.make_metavar()"
+      },
+      {
+        "column": 26,
+        "consumer_path": "typer/core.py",
+        "evidence_level": "package-file-method-name-only",
+        "keyword_args": [],
+        "line": 501,
+        "member": "make_metavar",
+        "positional_args": 0,
+        "receiver": "self",
+        "source_excerpt": "rv += f\" {self.make_metavar()}\""
+      },
+      {
+        "column": 22,
+        "consumer_path": "typer/rich_utils.py",
+        "evidence_level": "annotated-collection-receiver-candidate",
+        "keyword_args": [],
+        "line": 373,
+        "member": "make_metavar",
+        "positional_args": 0,
+        "receiver": "param",
+        "source_excerpt": "metavar_str = param.make_metavar()"
+      }
+    ],
+    "omitted_files": 190,
+    "provider_package": "click",
+    "warnings": [
+      "consumer file limit reached; coverage incomplete"
+    ]
+  },
+  "github_comments_posted": 0,
+  "independently_observed_behavior": {
+    "baseline_exit": 0,
+    "changed_exit": 20,
+    "comments_posted": 0,
+    "elapsed_seconds": 3.42,
+    "image_id": "sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90",
+    "probe_sha256": "4fcd7f1a368f449fc1b6ab6d5b324545afa282cd87f17b69f54f847dd2091f21",
+    "status": "trusted_probe_regression_observed"
+  },
+  "interpretation": "Separate evidence streams. A matching external call and observed provider regression support investigation, but do not establish that the external application executed or failed.",
+  "provider_base_commit": "8a47580a00f3404e7071b9ecfec3692a1e18309f",
+  "provider_changed_commit": "6748e72ea5ee533c57c8bde9e4caf115a706e3f2",
+  "schema_version": 1
+}
