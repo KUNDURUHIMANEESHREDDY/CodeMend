@@ -1,4 +1,4 @@
-"""Exit codes for AutoFix OS / RepoFixOS.
+"""Exit codes for CodeMend.
 
 The numeric values below are the stable, documented contract of this build:
 scripts and CI gates depend on them, so they are never renumbered. The

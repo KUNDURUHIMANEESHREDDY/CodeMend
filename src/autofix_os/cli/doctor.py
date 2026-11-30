@@ -1,4 +1,4 @@
-"""Doctor diagnostic checks for AutoFix OS."""
+"""Doctor diagnostic checks for CodeMend."""
 
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ def check_python_environment() -> DiagnosticResult:
             name="Python",
             status="error",
             message=f"Unsupported Python version: {version_str}",
-            remediation="AutoFix OS requires Python 3.11 or newer.",
+            remediation="CodeMend requires Python 3.11 or newer.",
         )
     return DiagnosticResult(
         category="Runtime",

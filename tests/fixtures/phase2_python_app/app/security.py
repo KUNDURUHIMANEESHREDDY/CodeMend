@@ -1,7 +1,7 @@
 """Seeded security defects for the bandit seed set.
 
 The credential below is an obviously-fake placeholder. Bandit's B105 title
-embeds the literal, so AutoFix OS redacts it before anything is stored.
+embeds the literal, so CodeMend redacts it before anything is stored.
 """
 
 from __future__ import annotations

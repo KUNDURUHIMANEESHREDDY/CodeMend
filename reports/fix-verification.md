@@ -29,7 +29,7 @@ is expected and the printed outcome is the evidence.
 | 10 | H3/H4 redaction + child env | **PASS** | 10/10 secret shapes redacted; child env contains no credential vars; `ruff --version`/`git --version` still work |
 | 11 | N1 verified-patch artifact fidelity | **PASS** (was FAIL) | stored artifact == original bytes, sha256 matches, re-verification stays `verified` |
 | 12 | N2 branch leak on failed apply | **PASS** (was FAIL) | failed apply leaves no `autofix/*` branch; same branch name reusable |
-| 13 | M1 CLI refuses OS/system targets | **PASS** (plain form) / **FAIL** (`\\?\` form, A3) | `autofix scan C:/Windows/System32/winevt` -> exit 2, "refusing protected system/OS/application directory"; `autofix scan '\\?\C:\Windows\System32\winevt'` -> ran, exit 0 |
+| 13 | M1 CLI refuses OS/system targets | **PASS** (plain form) / **FAIL** (`\\?\` form, A3) | `codemend scan C:/Windows/System32/winevt` -> exit 2, "refusing protected system/OS/application directory"; `codemend scan '\\?\C:\Windows\System32\winevt'` -> ran, exit 0 |
 | A1 | Adversarial: pytest-config bypass of the F1 guard | **FAIL (new, High)** | a patch adding `[tool.pytest.ini_options] addopts="--collect-only -q"` to `pyproject.toml` reaches `verified` with the regression intact |
 | A2 | Adversarial: successful repair leaves `RepairTask` at `verifying` | **FAIL (new, Medium)** | after a real `RepairService` repair: `result.status=verified`, attempt/finding verified/repaired, `task.status=verifying` |
 | A3 | Adversarial: `\\?\` extended path defeats the M1 guard | **FAIL (new, Medium)** | `validate_repo_path(r'\\?\C:\Windows\System32\winevt')` returns the path; the CLI scans it |
@@ -98,7 +98,7 @@ the applied `auth.py` blob is LF-only.
 `python reports/repro_apply5.py` (exit 0):
 
 ```
-[autofix/ctx 9388525] AutoFix OS: verified repair patch
+[autofix/ctx 9388525] CodeMend: verified repair patch
  1 file changed, 1 insertion(+), 1 deletion(-)
 APPLIED -> 9388525a03e49f352006e6f521447539ed674632
 committed blob bytes: b'def hello():\n    return 2\n'
@@ -358,7 +358,7 @@ re-verify outcome: verified
 ```
 
 `attempt`/`finding` are `verified`/`repaired` and `apply` works, so this is a
-visibility/state-machine defect rather than a security one: `autofix status` and any
+visibility/state-machine defect rather than a security one: `codemend status` and any
 "verified repairs" count show the repair as still in progress, and the engine logs a
 warning on every successful repair. Fix direction: have the engine move `verifying ->
 rescanning -> verified` (both edges exist) before finalising, or add the edge.
@@ -375,7 +375,7 @@ the path and `ScanService` proceeds:
 'C:\Windows\System32\winevt'      -> refused (protected)
 '\\.\C:\Windows\System32\winevt'  -> refused
 
-$ autofix scan '\\?\C:\Windows\System32\winevt'
+$ codemend scan '\\?\C:\Windows\System32\winevt'
   ! Scanner 'ruff' did not run: unsupported: no python sources detected (project languages: none)
   ...
 EXIT=0

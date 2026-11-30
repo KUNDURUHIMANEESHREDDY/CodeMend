@@ -5,7 +5,7 @@
 - **Objective:** make the verifier's verdict a *comparison* of the repository's
   own test suite against the pristine base commit, instead of a verdict derived
   from a single exit code.
-- **Specification:** `RepoFixOS.md` §6.6 step 7 (line 311: "Regression checks and
+- **Specification:** `CodeMend.md` §6.6 step 7 (line 311: "Regression checks and
   comparison with the baseline.") and §6.6 (line 314: "A test suite that was
   unavailable, skipped, or failed to start is **not** a pass."), plus §9.3
   (lines 489-494: run the checks against the base commit, and distinguish
@@ -266,7 +266,7 @@ Per behaviour - what the RED was, and what closed it:
    passing in the candidate - is reported as "newly passing"
    (`engine.py:991`), and the gate does not retry: the report records the
    attempts, and the first failure is never suppressed
-   (`RepoFixOS.md` §9.3, lines 493-494). A genuinely flaky test therefore
+   (`CodeMend.md` §9.3, lines 493-494). A genuinely flaky test therefore
    remains a pre-existing failure, not a candidate regression.
 2. **A conftest that silences a test in *both* runs is caught only when the
    static inventory can see the test.** The collected-id rule closes the

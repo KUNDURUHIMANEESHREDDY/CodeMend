@@ -1,4 +1,4 @@
-# Security audit — AutoFix OS (untrusted repository, trusted operator host)
+# Security audit — CodeMend (untrusted repository, trusted operator host)
 
 **Auditor:** security-auditor (independent, read-only task-2)
 **Target:** `C:\Users\himan\Downloads\repair`
@@ -29,12 +29,12 @@ The working tree was being edited by other teammates during this audit. Two clas
 | ID | Sev | file:line | One-line impact |
 |---|---|---|---|
 | **C1** | **critical** | `src/autofix_os/application/repair_service.py:218-229` (also `verification/engine.py:458`) | The repair and test-verification paths spawn host subprocesses **before/without** the container decision, so repository-controlled code and binaries run on the operator's host even when `sandbox.runtime = "docker"`. |
-| **C2** | **critical** | `src/autofix_os/config/loader.py:16-24, 47-59` + `src/autofix_os/scanners/registry.py:91-103` + `src/autofix_os/scanners/adapter.py` (`_run`) | A repository-controlled `.autofix.toml` sets `scanners.tool_paths.ruff` to **any executable**, which `autofix scan` then runs on the host → arbitrary code execution from a single scan. **Reproduced.** |
+| **C2** | **critical** | `src/autofix_os/config/loader.py:16-24, 47-59` + `src/autofix_os/scanners/registry.py:91-103` + `src/autofix_os/scanners/adapter.py` (`_run`) | A repository-controlled `.autofix.toml` sets `scanners.tool_paths.ruff` to **any executable**, which `codemend scan` then runs on the host → arbitrary code execution from a single scan. **Reproduced.** |
 | **H1** | high | `src/autofix_os/application/repair_service.py:218-229` | The two `subprocess.run(["ruff", …])` calls inherit the **full parent environment** (no `env=`, no scrub) → host credentials reach a repository-influenced child. **Reproduced.** |
 | **H2** | high | `src/autofix_os/config/loader.py:47-59` | `sanitize_repo_policy` strips only 4 fields; a repo policy still sets `policy.mode="autofix"`, `sandbox.docker_image`, `sandbox.read_only_root=false`, `sandbox.drop_capabilities=[]`, `llm.endpoint`, `github.allowed_repositories`, `resources.*`, `logging.*`. README's "cannot escalate privileges" claim is false. **Reproduced.** |
 | **H3** | high | `src/autofix_os/security/redaction.py:8-14`, `src/autofix_os/config/redaction.py:9-20` | Token-format gaps: an AWS **secret access key**, `google_api` `AIza…`, npm `npm_…`, Azure SAS `sig=`, JWTs, and `postgres://user:pass@host` all survive both redactors and reach artifacts/logs. **Reproduced.** |
 | **H4** | high | `src/autofix_os/scanners/broker.py:140-146` | The "scrubbed child env" is a name denylist: `AWS_PROFILE`, `SSH_AUTH_SOCK`, `GIT_SSH_COMMAND`, `GPG_AGENT_INFO`, `KUBECONFIG` are passed to every scanner subprocess. **Reproduced.** |
-| **M1** | medium | `src/autofix_os/security/path_safety.py:32-43` | `validate_repo_path` rejects only the drive root; `C:\Windows\System32\winevt` is accepted and `autofix scan "C:/Windows/System32/winevt"` proceeds. **Reproduced.** |
+| **M1** | medium | `src/autofix_os/security/path_safety.py:32-43` | `validate_repo_path` rejects only the drive root; `C:\Windows\System32\winevt` is accepted and `codemend scan "C:/Windows/System32/winevt"` proceeds. **Reproduced.** |
 | **M2** | medium | `src/autofix_os/config/loader.py:49-58` | `sanitize_repo_policy` mutates the caller's input dict (shallow copy + nested `.pop`); the `--policy` operator file is destroyed in place. **Reproduced.** |
 | **M3** | medium | `src/autofix_os/sandbox/container_broker.py:189-259` | `env_overrides` are merged **after** scrubbing and passed with `-e` verbatim; `mounts` accepts `//./pipe/docker_engine` (string-substring `_validate_mount` misses the Windows npipe docker-socket form). Dormant (broker unwired) but it is the only isolation layer the docs point at. |
 | **M4** | medium | `src/autofix_os/repository/git_adapter.py` (`create_worktree`) | `git branch -D autofix/repair-<8hex>` runs unconditionally before `worktree add` → an existing branch with that name is destroyed (acknowledged as T12 "partial"). |
@@ -48,7 +48,7 @@ The working tree was being edited by other teammates during this audit. Two clas
 
 ### C1 — Repository-controlled binaries/code execute on the host regardless of `sandbox.runtime` (critical, confirmed by code + env probe)
 
-**Impact.** `autofix repair` (and `autofix verify`) execute repository-controlled content on the operator's host. The operator-facing control (`sandbox.runtime`, documented fail-closed) does not gate these subprocesses.
+**Impact.** `codemend repair` (and `codemend verify`) execute repository-controlled content on the operator's host. The operator-facing control (`sandbox.runtime`, documented fail-closed) does not gate these subprocesses.
 
 **Evidence — the control and what it actually guards.**
 
@@ -96,7 +96,7 @@ subprocess.run(["ruff", "check", "--fix", "."], cwd=r"$r", capture_output=True, 
 '@ | Out-File -Encoding ascii "$r\probe.py"; python "$r\probe.py"
 ```
 
-The stronger, end-to-end variant is C2's reproduction, which reaches repository-chosen code through the supported `autofix scan` entry point; the repair path additionally feeds it the operator's full environment (H1).
+The stronger, end-to-end variant is C2's reproduction, which reaches repository-chosen code through the supported `codemend scan` entry point; the repair path additionally feeds it the operator's full environment (H1).
 
 **Smallest fix direction.** Introduce one execution seam and route both call sites through it: `from autofix_os.sandbox.preflight import resolve_executor` returning either the host broker (`run_command`) or the `ContainerSandboxBroker`, and call it at `repair_service.py:218`/`229` and `verification/engine.py:451`. Until that exists, make `require_repair_sandbox` refuse `"process"` for `repair`/`verify` and state the host-execution fact in the command output, so the pass/fail decision and the actual behaviour cannot diverge.
 

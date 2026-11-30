@@ -1,6 +1,6 @@
-# AutoFix OS Web Control Center
+# CodeMend Web Control Center
 
-This directory contains the browser control center and Repair IDE for the existing AutoFix OS API.\n\nOpen `control-center.html` for the expanded workspace experience (repository explorer, source editor, findings, repair graph, activity timeline, security challenge catalog, verification evidence, audit trail, and fixed read-only Git inspection). `index.html` remains the original dashboard shell.
+This directory contains the browser control center and Repair IDE for the existing CodeMend API.\n\nOpen `control-center.html` for the expanded workspace experience (repository explorer, source editor, findings, repair graph, activity timeline, security challenge catalog, verification evidence, audit trail, and fixed read-only Git inspection). `index.html` remains the original dashboard shell.
 
 ## Start the UI
 

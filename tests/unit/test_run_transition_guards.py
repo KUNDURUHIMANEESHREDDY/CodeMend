@@ -222,7 +222,7 @@ def test_plan_apply_is_a_candidate_edge_not_an_acceptance(
 
     # PLAN -> APPLY_CANDIDATE produces the candidate patch in a disposable
     # worktree; it does not touch the operator's branch, so assist may cross it
-    # (RepoFixOS section 3.2). The protected edge is the acceptance, and it
+    # (CodeMend section 3.2). The protected edge is the acceptance, and it
     # belongs to the operator.
     tracker = RunStateTracker(RunState.PLAN)
     assist = _context(session, repository_id, role=AGENT, mode="assist")

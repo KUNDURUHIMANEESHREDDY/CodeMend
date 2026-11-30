@@ -1,4 +1,4 @@
-"""Domain errors taxonomy for AutoFix OS."""
+"""Domain errors taxonomy for CodeMend."""
 
 from __future__ import annotations
 

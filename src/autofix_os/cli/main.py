@@ -1,4 +1,4 @@
-"""AutoFix OS — Terminal-First CLI Application Entrypoint."""
+"""CodeMend — Terminal-First CLI Application Entrypoint."""
 
 from __future__ import annotations
 
@@ -46,8 +46,8 @@ class _DomainErrorGroup(typer.core.TyperGroup):
 
 app = typer.Typer(
     cls=_DomainErrorGroup,
-    name="repofix",
-    help="RepoFixOS — Terminal-first autonomous repository analysis and verified code repair.",
+    name="codemend",
+    help="CodeMend — Terminal-first autonomous repository analysis and verified code repair.",
     no_args_is_help=True,
     add_completion=False,
 )
@@ -178,7 +178,7 @@ def _get_context() -> CLIContext:
 
 @app.command(name="version")
 def version_cmd() -> None:
-    """Print AutoFix OS version and build metadata."""
+    """Print CodeMend version and build metadata."""
     ctx = _get_context()
     if ctx.json_mode:
         render_json(
@@ -191,7 +191,7 @@ def version_cmd() -> None:
             ctx.console,
         )
     else:
-        ctx.console.print(f"[bold cyan]AutoFix OS[/bold cyan] version [bold green]{__version__}[/bold green]")
+        ctx.console.print(f"[bold cyan]CodeMend[/bold cyan] version [bold green]{__version__}[/bold green]")
 
 
 @app.command(name="init")
@@ -219,7 +219,7 @@ def init_cmd(
             ctx.console,
         )
     else:
-        ctx.console.print("[bold green]AutoFix OS initialized successfully.[/bold green]")
+        ctx.console.print("[bold green]CodeMend initialized successfully.[/bold green]")
         ctx.console.print(f"Config file: [cyan]{config_file}[/cyan]")
         ctx.console.print(f"State DB:    [cyan]{paths.db_path}[/cyan]")
         ctx.console.print(f"Artifacts:   [cyan]{paths.artifacts_dir}[/cyan]")
@@ -283,7 +283,7 @@ def config_show(
         if ctx.json_mode:
             render_json(data, ctx.console)
         else:
-            table = Table(title="AutoFix OS Storage Paths")
+            table = Table(title="CodeMend Storage Paths")
             table.add_column("Resource", style="bold cyan")
             table.add_column("Filesystem Path")
             for k, v in data.items():
@@ -447,7 +447,7 @@ def db_check_cmd(
     if json_output or ctx.json_mode:
         render_json(report.to_document(), ctx.console)
     else:
-        table = Table(title="AutoFix OS Database Check", show_header=True, header_style="bold cyan")
+        table = Table(title="CodeMend Database Check", show_header=True, header_style="bold cyan")
         table.add_column("Check", style="bold")
         table.add_column("Result", width=10)
         table.add_column("Details")

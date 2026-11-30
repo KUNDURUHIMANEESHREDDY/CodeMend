@@ -268,7 +268,7 @@ def register_application_commands(
                 ctx.console,
             )
         else:
-            table = Table(title="AutoFix OS Prior Runs", show_header=True, header_style="bold cyan")
+            table = Table(title="CodeMend Prior Runs", show_header=True, header_style="bold cyan")
             table.add_column("Run ID", style="bold", width=36)
             table.add_column("Status", width=12)
             table.add_column("Mode", width=10)
@@ -589,7 +589,7 @@ def register_application_commands(
         ctx = get_ctx()
         config, paths, _spec_mode, _internal_mode = resolve_config(get_ctx(), None)
         # The acceptance is the explicit human approval path, so it runs with
-        # assist semantics and crosses the guarded transition (RepoFixOS 3.2).
+        # assist semantics and crosses the guarded transition (CodeMend 3.2).
         apply_svc = ApplyService(config, mode="assist")
 
         with get_session(paths.db_path) as db:
@@ -825,7 +825,7 @@ def register_application_commands(
                 ctx.console,
             )
         else:
-            ctx.console.print(f"[bold cyan]AutoFix OS Clean ({mode_str}):[/bold cyan]")
+            ctx.console.print(f"[bold cyan]CodeMend Clean ({mode_str}):[/bold cyan]")
             ctx.console.print(f"Worktrees cleaned: {len(summary.worktrees_removed)}")
             ctx.console.print(f"Artifacts cleaned: {len(summary.artifacts_removed)}")
             ctx.console.print(f"Bytes freed:       {summary.bytes_freed:,} bytes")
@@ -896,7 +896,7 @@ def register_application_commands(
                 ctx.console,
             )
         else:
-            table = Table(title="AutoFix OS Sandbox Proof", show_header=False)
+            table = Table(title="CodeMend Sandbox Proof", show_header=False)
             table.add_column("Field", style="bold")
             table.add_column("Value")
             table.add_row("Image", proof.image)

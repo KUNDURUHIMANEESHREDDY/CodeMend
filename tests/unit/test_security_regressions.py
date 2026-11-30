@@ -1,4 +1,4 @@
-"""Security regression tests for the gaps found in the RepoFixOS review.
+"""Security regression tests for the gaps found in the CodeMend review.
 
 Each test here locks a behaviour that was previously wrong. They are cheap and
 run everywhere: no scanner, no network, no Docker.

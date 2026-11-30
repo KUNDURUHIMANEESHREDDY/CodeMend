@@ -1,4 +1,4 @@
-# RepoFixOS — Terminal-Based Autonomous Repository Repair System
+# CodeMend — Terminal-Based Autonomous Repository Repair System
 
 > **Document type:** Product requirements, system architecture, safety specification, and implementation blueprint  
 > **Status:** Proposed baseline  
@@ -11,7 +11,7 @@
 
 ## 1. Product vision
 
-RepoFixOS is a terminal-first repository audit and repair system. It inspects a codebase, gathers evidence from static analyzers and tests, prioritizes findings, plans targeted fixes, applies approved patches in an isolated Git worktree, and reruns the checks that establish whether the repair worked.
+CodeMend is a terminal-first repository audit and repair system. It inspects a codebase, gathers evidence from static analyzers and tests, prioritizes findings, plans targeted fixes, applies approved patches in an isolated Git worktree, and reruns the checks that establish whether the repair worked.
 
 It is **not** a one-shot script that asks an LLM to rewrite a repository. It is a controlled workflow that combines deterministic tools, a bounded agent loop, explicit permissions, test evidence, Git-based rollback, and a human-reviewable report.
 
@@ -101,9 +101,9 @@ Default to **audit mode**. Require an explicit `--mode safe-auto` choice for una
 ### 4.1 Audit a local repository
 
 ```bash
-repofix scan .
-repofix audit . --profile production
-repofix report latest --format markdown
+codemend scan .
+codemend audit . --profile production
+codemend report latest --format markdown
 ```
 
 Expected behavior:
@@ -120,10 +120,10 @@ Expected behavior:
 ### 4.2 Repair a local repository
 
 ```bash
-repofix fix . --mode assist
-repofix diff latest
-repofix verify latest
-repofix accept latest --branch repofix/fix-2026-10-19
+codemend fix . --mode assist
+codemend diff latest
+codemend verify latest
+codemend accept latest --branch repofix/fix-2026-10-19
 ```
 
 `accept` must not overwrite an operator's uncommitted edits. It must check the original worktree status and ensure that the source branch has not moved unexpectedly before offering to transfer changes.
@@ -131,7 +131,7 @@ repofix accept latest --branch repofix/fix-2026-10-19
 ### 4.3 Run constrained automatic repairs
 
 ```bash
-repofix fix . --mode safe-auto --max-attempts 3 --time-budget 30m
+codemend fix . --mode safe-auto --max-attempts 3 --time-budget 30m
 ```
 
 The system may repair low-risk issues only. Every repair attempt is isolated, bounded, verified, and logged. Any ambiguity escalates to a review-needed state.
@@ -139,9 +139,9 @@ The system may repair low-risk issues only. Every repair attempt is isolated, bo
 ### 4.4 Work against a GitHub repository
 
 ```bash
-repofix github audit owner/repository --ref main
-repofix github fix owner/repository --ref main --mode assist
-repofix github pr latest --base main
+codemend github audit owner/repository --ref main
+codemend github fix owner/repository --ref main --mode assist
+codemend github pr latest --base main
 ```
 
 Rules:
@@ -163,25 +163,25 @@ The CLI should be discoverable, predictable, and useful when run from scripts. C
 
 | Command | Purpose | Writes source code? |
 |---|---|---:|
-| `repofix init` | Create a starter user config and explain sandbox prerequisites | No |
-| `repofix doctor` | Check runtime, Git, sandbox, providers, permissions, and scanner availability | No |
-| `repofix scan PATH` | Discover project metadata and run configured detection | No |
-| `repofix audit PATH` | Run a named audit profile and create findings | No |
-| `repofix plan RUN_ID` | Create or display an ordered repair plan | No |
-| `repofix fix PATH` | Generate and validate repair patches in an isolated worktree | Worktree only |
-| `repofix diff RUN_ID` | Show a patch with file and line summaries | No |
-| `repofix verify RUN_ID` | Re-run required checks against the candidate patch | Candidate worktree only |
-| `repofix accept RUN_ID` | Transfer/commit an approved patch to a dedicated repair branch | Yes, after confirmation |
-| `repofix reject RUN_ID` | Mark a patch rejected and optionally remove its worktree | No source changes |
-| `repofix resume RUN_ID` | Resume an interrupted run after revalidating state | Depends on run state |
-| `repofix report RUN_ID` | Render Markdown, JSON, or SARIF results | Report files only |
-| `repofix history` | List prior runs and their outcomes | No |
-| `repofix purge` | Preview and remove expired local run artifacts according to retention policy | Deletes selected artifacts only after confirmation |
-| `repofix config show` | Show effective, redacted configuration | No |
-| `repofix config validate` | Validate config schema and policy conflicts | No |
-| `repofix github audit OWNER/REPO` | Audit a remote repository | No local source branch changes |
-| `repofix github fix OWNER/REPO` | Prepare a repair branch in a local workspace | Repair workspace only |
-| `repofix github pr RUN_ID` | Preview/create a pull request from an accepted repair branch | Remote write only with approval |
+| `codemend init` | Create a starter user config and explain sandbox prerequisites | No |
+| `codemend doctor` | Check runtime, Git, sandbox, providers, permissions, and scanner availability | No |
+| `codemend scan PATH` | Discover project metadata and run configured detection | No |
+| `codemend audit PATH` | Run a named audit profile and create findings | No |
+| `codemend plan RUN_ID` | Create or display an ordered repair plan | No |
+| `codemend fix PATH` | Generate and validate repair patches in an isolated worktree | Worktree only |
+| `codemend diff RUN_ID` | Show a patch with file and line summaries | No |
+| `codemend verify RUN_ID` | Re-run required checks against the candidate patch | Candidate worktree only |
+| `codemend accept RUN_ID` | Transfer/commit an approved patch to a dedicated repair branch | Yes, after confirmation |
+| `codemend reject RUN_ID` | Mark a patch rejected and optionally remove its worktree | No source changes |
+| `codemend resume RUN_ID` | Resume an interrupted run after revalidating state | Depends on run state |
+| `codemend report RUN_ID` | Render Markdown, JSON, or SARIF results | Report files only |
+| `codemend history` | List prior runs and their outcomes | No |
+| `codemend purge` | Preview and remove expired local run artifacts according to retention policy | Deletes selected artifacts only after confirmation |
+| `codemend config show` | Show effective, redacted configuration | No |
+| `codemend config validate` | Validate config schema and policy conflicts | No |
+| `codemend github audit OWNER/REPO` | Audit a remote repository | No local source branch changes |
+| `codemend github fix OWNER/REPO` | Prepare a repair branch in a local workspace | Repair workspace only |
+| `codemend github pr RUN_ID` | Preview/create a pull request from an accepted repair branch | Remote write only with approval |
 
 ### 5.2 Recommended options
 
@@ -437,7 +437,7 @@ The contract is enforced at the adapter boundary, not left to the caller -- the 
 
 - **Strict schema.** The completion must be one JSON object whose fields match the expected model exactly. Unknown fields are rejected, never dropped; a value that only validates after a coercion (`"0.92"` for a float, `true` for an integer) is a rejection, except for a field typed as a union of several non-null types, where the pre-schema type check is skipped and the schema's own validation applies; ranges and enums are checked. A payload that breaks the contract is never patched into one that passes and never retried -- the provider will produce the same shape again.
 - **No control channels.** A provider may not approve or verify its own patch, choose a filesystem root, worktree or working directory, change policy, configuration or permissions, or run a shell command. Those keys are rejected wherever they appear, at any depth, and the write targets of a plan must be repository-relative paths.
-- **Budgets, retries, health.** The completion is bounded in bytes and tokens before it is parsed; transport failures are retried with backoff within a bounded number of attempts -- the HTTP adapter retries 429 and 5xx responses but never timeouts, while the OpenCode CLI adapter retries rate limits only, so a CLI crash, a timeout or a non-zero exit is reported immediately. A provider health check is available on the adapter and reports readiness (consent, endpoint, key and budget for the HTTP adapter; consent and CLI presence for the OpenCode adapter), but no run path consults it yet -- `repofix doctor` inspects the configuration directly instead.
+- **Budgets, retries, health.** The completion is bounded in bytes and tokens before it is parsed; transport failures are retried with backoff within a bounded number of attempts -- the HTTP adapter retries 429 and 5xx responses but never timeouts, while the OpenCode CLI adapter retries rate limits only, so a CLI crash, a timeout or a non-zero exit is reported immediately. A provider health check is available on the adapter and reports readiness (consent, endpoint, key and budget for the HTTP adapter; consent and CLI presence for the OpenCode adapter), but no run path consults it yet -- `codemend doctor` inspects the configuration directly instead.
 - **Visible degradation.** A contract violation means the deterministic `--no-model` path is used instead, and the reason is reported with the run: the HTTP repair path catches it and names the reason in the attempt's diagnosis and plan, while the CLI repair path does not catch it yet and the repair is aborted instead. Model output is never partially applied and the downgrade is never silent.
 
 ---
@@ -775,7 +775,7 @@ Use SQLite for local run state, plus a per-run artifact directory. Introduce sch
 - Store artifact hashes so reports and patches can be checked for later modification.
 - Keep raw command output only when useful and safe; otherwise store bounded, redacted excerpts.
 - Avoid storing full source files unnecessarily.
-- Provide `repofix purge` or an equivalent retention command with a clear preview and confirmation.
+- Provide `codemend purge` or an equivalent retention command with a clear preview and confirmation.
 - Store repository paths and remote URLs carefully, since they may reveal private project names.
 - Do not enable telemetry by default. Any future telemetry must be opt-in, documented, minimal, and free of source code, secrets, file paths, and raw command output.
 
@@ -799,7 +799,7 @@ Every run report should include:
 ### 15.1 Sample summary
 
 ```text
-RepoFixOS run: RF-20261019-001
+CodeMend run: RF-20261019-001
 Repository: ./example-project
 Base: 7c0a9f1
 Mode: assist | Profile: production
@@ -811,8 +811,8 @@ Candidate patch: 3 files changed (+28 / -7)
 Verification: FAILED — integration test suite did not pass
 
 No changes were written to the original branch.
-Run `repofix diff RF-20261019-001` to inspect the patch.
-Run `repofix report RF-20261019-001 --format markdown` for the full report.
+Run `codemend diff RF-20261019-001` to inspect the patch.
+Run `codemend report RF-20261019-001 --format markdown` for the full report.
 ```
 
 Do not use “fixed” or “secure” unless the evidence justifies that exact claim. Prefer “candidate patch generated”, “checks passed”, and “human review required”.
@@ -975,7 +975,7 @@ The tree is a target layout, not a requirement to create empty files just to mat
 
 ---
 
-## 19. Testing strategy for RepoFixOS itself
+## 19. Testing strategy for CodeMend itself
 
 The repair system must be tested against good, bad, adversarial, and ambiguous repositories.
 
@@ -1015,7 +1015,7 @@ The repair system must be tested against good, bad, adversarial, and ambiguous r
 
 ### 19.4 End-to-end acceptance tests
 
-Create fixture repositories with known defects and an expected outcome. For each test, establish that RepoFixOS:
+Create fixture repositories with known defects and an expected outcome. For each test, establish that CodeMend:
 
 1. Detects the fixture defect or clearly records a coverage limitation.
 2. Produces the expected finding classification within defined tolerance.
@@ -1094,7 +1094,7 @@ Implement in controlled layers. Do not start with a fully autonomous agent befor
 Deliver:
 
 - Package structure and CLI entry point.
-- `repofix doctor`, `repofix init`, `repofix config validate`.
+- `codemend doctor`, `codemend init`, `codemend config validate`.
 - Repository discovery, Git status collection, clean/dirty detection.
 - Safe subprocess runner with argument arrays, timeouts, output caps, and cancellation.
 - Path validation, redaction utilities, structured logs, SQLite schema/migrations.
@@ -1177,7 +1177,7 @@ Exit gate: no protected-branch write, force-push, merge, or deploy path; all rem
 
 Use a promise no broader than what the implementation proves:
 
-> RepoFixOS audits a repository, prioritizes evidence-backed findings, and can prepare candidate fixes in an isolated workspace. It verifies proposed changes using configured checks and provides a reviewable report. It does not guarantee detection of every defect, and it will not push, merge, deploy, or perform destructive operations without explicit authorization.
+> CodeMend audits a repository, prioritizes evidence-backed findings, and can prepare candidate fixes in an isolated workspace. It verifies proposed changes using configured checks and provides a reviewable report. It does not guarantee detection of every defect, and it will not push, merge, deploy, or perform destructive operations without explicit authorization.
 
 Quick-start instructions should be added only after the actual install and sandbox setup steps have been verified on each supported platform. Do not advertise features that exist only in the architecture document.
 

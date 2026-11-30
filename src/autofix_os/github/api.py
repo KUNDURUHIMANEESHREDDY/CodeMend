@@ -1,6 +1,6 @@
 """GitHub REST API access through the authenticated ``gh`` CLI.
 
-AutoFix OS never holds a GitHub token: the ``gh`` CLI owns the credential
+CodeMend never holds a GitHub token: the ``gh`` CLI owns the credential
 store, and this module drives it. ``gh api --include`` is used so the HTTP
 status line and the response headers are visible to the caller. That matters
 for one failure in particular: an exhausted rate limit is reported by GitHub

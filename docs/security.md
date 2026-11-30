@@ -1,6 +1,6 @@
 # Security
 
-This document describes the security mechanisms that exist in AutoFix OS
+This document describes the security mechanisms that exist in CodeMend
 **today**, where they live in the code, and where they stop. For the threat
 model and per-threat control status, see [`threat-model.md`](threat-model.md).
 
@@ -283,7 +283,7 @@ against 2).
 
 ## 6. Credential handling
 
-- AutoFix OS does **not** persist a GitHub token. `github` commands use the
+- CodeMend does **not** persist a GitHub token. `github` commands use the
   authenticated `gh` CLI, reusing the OS credential store.
 - `github auth status` prints account, protocol and scopes - never the token.
   Raw `gh auth status` output passes through redaction and terminal
@@ -295,7 +295,7 @@ against 2).
   keys survive `sanitize_repo_policy` (categories, which are intersected, and
   the two tighten-only audit gates). `llm.*`, `github.*`, `sandbox.*`,
   `storage.*`, `resources.*`, `logging.*` and `scanners.tool_paths` are dropped
-  before merge. `autofix run --policy PATH` is filtered through the same
+  before merge. `codemend run --policy PATH` is filtered through the same
   allowlist.
 - Credentials in a committed `.toml` or `.env` are the operator's risk; do not
   do it (spec section 9).
@@ -344,7 +344,7 @@ text is neutralised. The diagnosis and planning engines both use it.
   application and GitHub publication. Each row is hash-chained per repository
   (`prev_hash` -> previous `entry_hash`) and signed with **HMAC-SHA256** under
   the chain key over a canonical serialization; `verify_chain` reports the first
-  edited or deleted link and `autofix doctor` runs it. The key lives outside
+  edited or deleted link and `codemend doctor` runs it. The key lives outside
   the database - `<config dir>/audit-chain.key`, or `AUTOFIX_AUDIT_KEY` for
   managed deployments - and never appears in a row, a report or the doctor
   output (`audit/chain_key.py`). Rotation is prepend-and-keep: the first line
@@ -353,7 +353,7 @@ text is neutralised. The diagnosis and planning engines both use it.
   pass.
 - Each event also writes an **anchor** - the event count and the head hash -
   in the same transaction, and the anchor is keyed as well, so deleting the
-  newest events or wiping the table is reported as not-ok by `autofix doctor`
+  newest events or wiping the table is reported as not-ok by `codemend doctor`
   (`audit/audit.py`;
   `tests/unit/test_audit_anchor.py::test_a_deleted_tail_is_detected`,
   `::test_a_wiped_table_is_detected`,
@@ -384,7 +384,7 @@ derived from model output. See [`operations.md`](operations.md#exit-codes).
    this was built on: the image was built and a real repository suite ran
    inside it (`tests/integration/test_sandbox_container_real.py`,
    `tests/integration/test_sandbox_prove_real.py`). It is provable on demand:
-   `autofix sandbox build` builds the image and `autofix sandbox prove` runs a
+   `codemend sandbox build` builds the image and `codemend sandbox prove` runs a
    repository's own test suite inside the container through the same preflight
    and the same executor the repair uses (`sandbox/prove.py`). On a host
    without a daemon the proof exits `9` and the integration test that runs it
@@ -398,7 +398,7 @@ derived from model output. See [`operations.md`](operations.md#exit-codes).
 9. The **resolution container's network is unrestricted**: Docker's bridge
    network has no per-host restriction, and that was measured on this host (it
    reached pypi.org, example.com and a raw IP). What bounds it is the command
-   AutoFix OS builds, not the network: it carries no credentials, sees no host
+   CodeMend builds, not the network: it carries no credentials, sees no host
    filesystem, has a read-only root, runs non-root with dropped capabilities
    and is disposable. An operator who needs the egress restricted to one host
    must enforce it outside the container - a private index they control, or a
@@ -422,6 +422,6 @@ derived from model output. See [`operations.md`](operations.md#exit-codes).
 8. A derived image carries the repository's own dependencies, and the
    prefetch that fills the wheelhouse resolves them in a disposable container
    (the host never fetches a dependency). What remains is the boundary
-   itself: `autofix sandbox prove` proves that a suite ran in the container,
+   itself: `codemend sandbox prove` proves that a suite ran in the container,
    not that the container is unbreakable. The escape suite is a regression
    guard over the vectors it names, not a proof of safety.

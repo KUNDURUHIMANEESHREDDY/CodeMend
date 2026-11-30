@@ -226,7 +226,7 @@ class ApplyService:
         if mode == MODE_AUDIT:
             # The default mode is read-only, but this command is the explicit
             # human acceptance path: the operator reviewed the diff and asked for
-            # it, which is assist semantics (RepoFixOS section 3.2).
+            # it, which is assist semantics (CodeMend section 3.2).
             mode = MODE_ASSIST
 
         identity = current_approver or "operator"

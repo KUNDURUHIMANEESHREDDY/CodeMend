@@ -1,4 +1,4 @@
-"""Persistence package for AutoFix OS."""
+"""Persistence package for CodeMend."""
 
 from autofix_os.persistence.database import create_sqlite_engine, get_session, init_db
 

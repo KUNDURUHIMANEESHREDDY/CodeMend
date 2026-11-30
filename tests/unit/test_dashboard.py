@@ -1,4 +1,4 @@
-"""Unit tests for the AutoFix OS web dashboard."""
+"""Unit tests for the CodeMend web dashboard."""
 
 from __future__ import annotations
 

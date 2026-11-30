@@ -1,4 +1,4 @@
-# AutoFix OS - correctness / behaviour audit (task-3)
+# CodeMend - correctness / behaviour audit (task-3)
 
 Auditor: `bug-auditor`. Scope: correctness and behaviour only (security boundaries are
 `security-auditor`'s report). Repository: `C:\Users\himan\Downloads\repair`, audited
@@ -19,7 +19,7 @@ re-run against the current tree and is unaffected (the repros build their own te
 | ID | Severity | Location | One-line description |
 |----|----------|----------|----------------------|
 | F1 | **High** | `src/autofix_os/verification/engine.py:425-465`, `:89-100`, `:314-331` | The "independent" verifier grades a patch with the same patch's test files; only *deletions* are protected, so a patch that rewrites/weakens the tests reaches `overall == "verified"` |
-| F2 | **High** | `src/autofix_os/application/apply_service.py:20-46`, `src/autofix_os/application/query_service.py:136-156` | `autofix apply` (documented as "export the **verified** patch") never checks the attempt/finding status - it applies and commits a `rejected` patch |
+| F2 | **High** | `src/autofix_os/application/apply_service.py:20-46`, `src/autofix_os/application/query_service.py:136-156` | `codemend apply` (documented as "export the **verified** patch") never checks the attempt/finding status - it applies and commits a `rejected` patch |
 | F3 | Medium | `src/autofix_os/repository/git_adapter.py:165-173` | `apply_patch_to_new_branch` feeds git a `str` with `text=True`, so on Windows Python writes CRLF to git's stdin and `git apply` rejects every patch with context lines - `apply` is broken on Windows |
 | F4 | Medium | `src/autofix_os/verification/engine.py:961-966` | `_finalize` overwrites a terminal state (`cancelled`, `verified`) whenever `can_transition` is false, silently violating `orchestration/state_machine.py` |
 | F5 | Medium | `src/autofix_os/verification/engine.py:506-512`, `:621-626` | A medium-severity finding is "fixed" by moving the same violation to another file: the origin rescan is keyed on `(file_path, rule_id)` and the new-finding rescan only looks at `>= high`; reproduced as `verified` with the F401 still in the repo |
@@ -99,7 +99,7 @@ config knob stops being decorative.
 
 ---
 
-## F2 (High) - `autofix apply` commits a rejected patch as a "verified repair patch"
+## F2 (High) - `codemend apply` commits a rejected patch as a "verified repair patch"
 
 **Expected.** `ApplyService.apply_verified_patch` (`apply_service.py:20`) and the CLI
 docstring (`cli/commands.py:580-587`, "Export a verified patch to a new Git branch") say
@@ -111,7 +111,7 @@ gate and no `verify_run` call.
 
 **Actual.** After `verify_run` returns `rejected` (attempt persisted as `rejected`, task
 `rejected`), `apply_verified_patch` succeeds and creates a branch whose commit message is
-`AutoFix OS: verified repair patch`.
+`CodeMend: verified repair patch`.
 
 **Repro** - `reports/repro_apply_rejected.py` (scan -> rejected-by-verifier attempt ->
 apply; the patch is a pure file addition so the Windows quirk of F3 does not mask it):
@@ -123,7 +123,7 @@ python reports/repro_apply_rejected.py       # exit 0
 ```
 [INFO] [autofix.verification] verification attempt=28d40195... outcome=rejected
 checks={... 'unit_tests': 'inconclusive', 'origin_scanner_rescan': 'failed', 'secret_rescan': 'failed', ...}
-[autofix/from-rejected ad29433] AutoFix OS: verified repair patch
+[autofix/from-rejected ad29433] CodeMend: verified repair patch
  1 file changed, 2 insertions(+)
  create mode 100644 sneaky.py
 verify_run outcome      : rejected
@@ -157,7 +157,7 @@ worktree. `create_worktree` deliberately forces LF
 `GitError: Failed to apply patch to new branch`. The sibling helper
 `patching/patcher.py:12-15` already documents this exact failure and passes **bytes**
 (`diff_text.encode("utf-8", "surrogateescape")`); only the apply path was missed.
-`docs/supported-matrix.md:17` lists Windows as a supported target, so `autofix apply` is
+`docs/supported-matrix.md:17` lists Windows as a supported target, so `codemend apply` is
 unusable on Windows for any patch containing context lines (i.e. every real repair).
 
 **Repro** - `reports/repro_apply5.py` (LF patch generated with `-c core.autocrlf=false`,
@@ -274,7 +274,7 @@ appears anywhere in the rescan with a matching fingerprint/symbol, and report
    _check("new_high_findings", "not_applicable", required=True, ...)` - and the gate treats
    a required `not_applicable` as a pass (`gate.py:64`). `scan_service._iter_adapters`
    hard-fails on unknown ids, so this is reachable when the config changes between the scan
-   and `autofix verify` (the verifier builds adapters from `self.config`):
+   and `codemend verify` (the verifier builds adapters from `self.config`):
    ```
    $ python -c "... engine._new_findings(None, None, {'secrets-regex'}, Path(t)) ..."
    check_type= new_high_findings status= not_applicable required= True

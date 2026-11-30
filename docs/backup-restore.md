@@ -1,6 +1,6 @@
 # Backup and restore
 
-AutoFix OS keeps all durable state in a local **SQLite** database plus an
+CodeMend keeps all durable state in a local **SQLite** database plus an
 artifact directory. There is no server, so backup and restore are local file
 operations - now with built-in, verified commands.
 
@@ -8,16 +8,16 @@ operations - now with built-in, verified commands.
 
 ```bash
 # Write a consistent, checksummed bundle to a new or empty directory.
-autofix backup create <BACKUP_DIR>
+codemend backup create <BACKUP_DIR>
 
 # Verify the bundle, then replace live state. --force is required when the live
 # database holds data or the artifact directory is non-empty.
-autofix backup restore <BACKUP_DIR> [--force]
+codemend backup restore <BACKUP_DIR> [--force]
 
 # SQLite integrity, foreign keys, WAL mode, and artifact-checksum report.
-autofix db check
-autofix --json db check          # JSON on stdout
-autofix db check --json          # same, command-local flag
+codemend db check
+codemend --json db check          # JSON on stdout
+codemend db check --json          # same, command-local flag
 ```
 
 JSON output goes to **stdout**; human diagnostics go to **stderr**. Exit codes
@@ -49,8 +49,8 @@ PATH`), or the `--json` flag that `db check` also accepts after the command.
 | User config | `<config_file>` | `config.toml`; contains no credentials in the default install. **Not included in a bundle** |
 | Worktrees | `<data_dir>/worktrees/` | **Transient.** Do not back these up |
 
-`autofix backup create` captures the database and artifact files only. Copy the
-config file yourself if it matters to you (`autofix config show --paths` prints
+`codemend backup create` captures the database and artifact files only. Copy the
+config file yourself if it matters to you (`codemend config show --paths` prints
 its location); the bundle manifest records the source `data_dir`/`db_path` but
 not the config.
 
@@ -60,7 +60,7 @@ Resolve the real paths on the machine you are backing up - they are generated
 by `platformdirs` and can be overridden:
 
 ```bash
-autofix config show --paths
+codemend config show --paths
 ```
 
 Typical defaults (application name `AutoFixOS`, author `AutoFixOS`). **Confirm
@@ -89,7 +89,7 @@ Environment overrides (`config/paths.py`): `AUTOFIX_CONFIG_DIR` and
 - copying the three files at slightly different moments can produce an
   inconsistent snapshot.
 
-`autofix backup create` avoids all three problems: it opens the live database
+`codemend backup create` avoids all three problems: it opens the live database
 and runs SQLite's `VACUUM INTO <bundle>/autofix.db`, which produces one
 consistent database file from a single read transaction. The resulting snapshot
 is then checked with `PRAGMA integrity_check` before the manifest is written.
@@ -137,7 +137,7 @@ uses (SQLite 3.27+).
 
 Notes on the fields:
 
-- `schema_version` is SQLite's `PRAGMA user_version`. AutoFix OS uses an
+- `schema_version` is SQLite's `PRAGMA user_version`. CodeMend uses an
   additive self-healing schema and does not stamp a version, so it is `0` for a
   database created by this release.
 - `declared_checksum` is what the `artifacts` table recorded. The bundle's
@@ -165,7 +165,7 @@ Restore is deliberately conservative, in this order:
 4. **Overwrite gate.** If the live database has at least one row in any user
    table, or the live artifact directory contains any file, `--force` is
    required. A database that exists but holds zero rows (for example straight
-   after `autofix init`) may be replaced without `--force`.
+   after `codemend init`) may be replaced without `--force`.
 5. **Staging.** The database and artifacts are copied into a temporary
    `.autofix-restore-*` directory beside the live database. The staged database
    is switched to WAL, artifact rows have their absolute `path` rewritten to
@@ -207,8 +207,8 @@ Do **not** copy `autofix.db` alone while a `-wal` file exists.
 The built-in check is the primary gate:
 
 ```bash
-autofix db check             # human table; exit 4 if anything fails
-autofix --json db check      # machine document
+codemend db check             # human table; exit 4 if anything fails
+codemend --json db check      # machine document
 ```
 
 It runs:
@@ -222,15 +222,15 @@ It runs:
 Then confirm the data is readable and expected runs are present:
 
 ```bash
-autofix runs --limit 10
-autofix status <A_KNOWN_RUN_ID>
-autofix findings <A_KNOWN_RUN_ID> --evidence
+codemend runs --limit 10
+codemend status <A_KNOWN_RUN_ID>
+codemend findings <A_KNOWN_RUN_ID> --evidence
 ```
 
 `findings --evidence` prints `checksum=... verified=yes|no` per evidence row.
 **`verified=no` means the restore is incomplete or wrong.** The old caveat still
 applies to the `findings`/`report` commands: they do not change their exit code
-for unverified evidence. `autofix db check` does, and is the check to gate on.
+for unverified evidence. `codemend db check` does, and is the check to gate on.
 
 Manual equivalents, if you need them:
 
@@ -274,12 +274,12 @@ artifact_retention_days = 30
 audit_retention_days = 90
 ```
 
-`autofix clean` removes AutoFix-owned temporary worktrees and expired
+`codemend clean` removes AutoFix-owned temporary worktrees and expired
 artifacts; it defaults to **dry-run**, so run it without `--no-dry-run` first:
 
 ```bash
-autofix clean              # report only
-autofix clean --no-dry-run # actually delete
+codemend clean              # report only
+codemend clean --no-dry-run # actually delete
 ```
 
 What `clean` actually does (`application/lifecycle_service.py`):
@@ -303,7 +303,7 @@ destructive, and back up first if the artifacts matter.
 
 `<data_dir>/worktrees/` holds disposable Git worktrees created per repair
 attempt. They are removed after each attempt, on success and on failure. If a
-crash leaves one behind, `autofix clean` handles it. Backing them up is
+crash leaves one behind, `codemend clean` handles it. Backing them up is
 pointless and can confuse state recovery.
 
 ## What is not protected
@@ -315,7 +315,7 @@ pointless and can confuse state recovery.
   accidental corruption and partial copies; an attacker who can rewrite both a
   file and `manifest.json` is not detected.
 - The config file is not part of a bundle.
-- There is no scheduled/automatic backup. Run `autofix backup create` yourself
+- There is no scheduled/automatic backup. Run `codemend backup create` yourself
   or wrap it in your own scheduler.
 - Backup under **concurrent writers** is covered by a short smoke test: a writer
   thread commits rows while `VACUUM INTO` runs, and the snapshot is verified to

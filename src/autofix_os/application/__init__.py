@@ -1,4 +1,4 @@
-"""Application services package for AutoFix OS."""
+"""Application services package for CodeMend."""
 
 from autofix_os.application.apply_service import ApplyService
 from autofix_os.application.export_service import ExportService

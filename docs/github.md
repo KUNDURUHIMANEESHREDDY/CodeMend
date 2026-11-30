@@ -1,16 +1,16 @@
 # GitHub integration and publication
 
-`autofix github ...` layers GitHub operations on top of the local analysis
+`codemend github ...` layers GitHub operations on top of the local analysis
 engine. Local analysis never depends on GitHub access, and nothing in this
 module reads, copies, or prints a token: authentication belongs entirely to the
 `gh` CLI (`gh auth login`), and Git push credentials come from the ambient Git
 credential configuration that `gh auth login` installs.
 
 ```
-autofix github auth status
-autofix github repos
-autofix github scan OWNER/REPO [--ref REF] [--mode report|propose|autofix]
-autofix github publish RUN_ID [--draft-pr]
+codemend github auth status
+codemend github repos
+codemend github scan OWNER/REPO [--ref REF] [--mode report|propose|autofix]
+codemend github publish RUN_ID [--draft-pr]
 ```
 
 ## `github publish` (implemented)
@@ -20,7 +20,7 @@ autofix github publish RUN_ID [--draft-pr]
 1. **Gates** (section 11.2) are evaluated first, as pure in-memory/DB checks.
 2. **Durable idempotency** is consulted; a retried publication returns the
    recorded pull request and starts no subprocess at all.
-3. The verified patch is **materialized in an isolated clone** that AutoFix OS
+3. The verified patch is **materialized in an isolated clone** that CodeMend
    owns (under `storage.worktrees_dir`, default `<data_dir>/worktrees`).
 4. Only the dedicated `autofix/...` branch is **pushed, without force**.
 5. A **draft pull request** is created with `gh pr create`, using explicit
@@ -120,8 +120,8 @@ allowed_repositories = []      # empty = any repository; otherwise an allowlist 
   "branch": "autofix/fix-1a2b3c4d",
   "base_branch": "main",
   "draft": true,
-  "title": "AutoFix OS: verified repair for ...",
-  "body": "## AutoFix OS verified repair ...",
+  "title": "CodeMend: verified repair for ...",
+  "body": "## CodeMend verified repair ...",
   "base_sha": "0123456789abcdef0123456789abcdef01234567",
   "commit_sha": "...",
   "changed_files": ["app.py"],

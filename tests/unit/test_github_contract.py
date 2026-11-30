@@ -352,7 +352,7 @@ def test_a_live_pull_request_can_be_created_against_the_named_repository() -> No
         owner,
         repo,
         title="autofix: live contract check",
-        body="Opened by the AutoFix OS live contract test. Close it.",
+        body="Opened by the CodeMend live contract test. Close it.",
         head=os.environ.get("AUTOFIX_GITHUB_TEST_BRANCH", "main"),
         base=os.environ.get("AUTOFIX_GITHUB_TEST_BASE", "main"),
         draft=True,

@@ -1,4 +1,4 @@
-"""AutoFix OS CLI package."""
+"""CodeMend CLI package."""
 
 from autofix_os.cli.main import app, main
 

@@ -1,4 +1,4 @@
-"""SQLAlchemy ORM models for AutoFix OS core entities."""
+"""SQLAlchemy ORM models for CodeMend core entities."""
 
 from __future__ import annotations
 

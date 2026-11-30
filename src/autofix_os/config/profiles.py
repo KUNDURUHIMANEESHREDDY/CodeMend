@@ -1,4 +1,4 @@
-"""RepoFixOS operating modes and audit profiles (spec sections 3 and 5.2).
+"""CodeMend operating modes and audit profiles (spec sections 3 and 5.2).
 
 The engine has always executed in three internal modes -- ``report``,
 ``propose`` and ``autofix``. The proposal specifies four operator-facing modes

@@ -1,4 +1,4 @@
-"""RepoFixOS risk tiers R0-R4 (spec section 11.3).
+"""CodeMend risk tiers R0-R4 (spec section 11.3).
 
 The engine already refuses unattended repair for high-risk categories, but it
 expresses that as an ad-hoc category list plus a single-letter tier allowlist.

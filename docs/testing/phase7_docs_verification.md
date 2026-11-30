@@ -307,7 +307,7 @@ Evidence abbreviations: `OPS` = `docs/operations.md`, `BR` =
 
 ### C. Content the spec requires that these two docs do not yet contain
 
-Mapped to the authoritative spec (`autofix_os_terminal_production_spec.md`):
+Mapped to the authoritative spec (`codemend_terminal_production_spec.md`):
 
 - **8.1** (documented backup/restore *and* schema migrations): a migration section
   covering `ensure_schema()` startup self-heal (create tables + `ALTER TABLE ADD

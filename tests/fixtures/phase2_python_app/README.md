@@ -5,7 +5,7 @@ token are obviously-fake placeholders (`AKIAFAKE...`, `ghp_FAKE...`); they are
 not real, never were real, and grant access to nothing. They exist only so the
 `detect-secrets` adapter has a deterministic, well-known pattern to find.
 
-This directory is a test fixture for AutoFix OS Phase 2. It is deliberately
+This directory is a test fixture for CodeMend Phase 2. It is deliberately
 broken so the real scanner matrix produces a known, reproducible set of
 findings. **Do not "fix" the seeds, and do not copy this code anywhere.**
 

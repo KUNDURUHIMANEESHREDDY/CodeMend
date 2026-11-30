@@ -1,6 +1,6 @@
 name: Security
 
-# Supply-chain checks for AutoFix OS itself.
+# Supply-chain checks for CodeMend itself.
 # Dependency vulnerabilities and missing SBOM evidence fail the workflow.
 on:
   push:

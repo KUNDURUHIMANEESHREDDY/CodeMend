@@ -1,4 +1,4 @@
-# AutoFix OS — Autonomous Codebase Analysis and Repair Platform
+# CodeMend — Autonomous Codebase Analysis and Repair Platform
 
 > **Status:** Project specification / implementation blueprint  
 > **Approach:** Local-first, with GitHub support built into the architecture  
@@ -6,7 +6,7 @@
 
 ## 1. Product vision
 
-AutoFix OS is a repository-level engineering agent that analyzes software projects, discovers defects, investigates likely root causes, proposes minimal changes, applies patches in an isolated workspace, and validates those changes with tests and security scans.
+CodeMend is a repository-level engineering agent that analyzes software projects, discovers defects, investigates likely root causes, proposes minimal changes, applies patches in an isolated workspace, and validates those changes with tests and security scans.
 
 It is not just a scanner that generates a report, nor an LLM that edits files without proof. Its core workflow is:
 

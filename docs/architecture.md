@@ -1,6 +1,6 @@
 # Architecture
 
-AutoFix OS is a **local-first, terminal-first** CLI application. It has no
+CodeMend is a **local-first, terminal-first** CLI application. It has no
 required server component: no HTTP API, no browser UI, no Redis, and no hosted
 control plane (spec section 3, spec section 3.2). State lives in a local SQLite
 database owned by the operator.
@@ -138,7 +138,7 @@ approved one.
 
 ## Request flow: independent verify
 
-`autofix verify --run R [--finding F]` calls
+`codemend verify --run R [--finding F]` calls
 `VerificationEngine.verify_run(...)`, which creates a **fresh** worktree at the
 stored base SHA for every attempt, applies the stored patch artifact, and re-runs
 the checks from scratch. It never trusts the repair attempt's own worktree.
@@ -146,7 +146,7 @@ Exit is `0` only for a fully verified patch, `5` otherwise.
 
 ## Request flow: GitHub publication
 
-`autofix github publish` refuses unless the attempt is `verified`, a checked
+`codemend github publish` refuses unless the attempt is `verified`, a checked
 patch artifact exists, the base SHA is a real commit, and the target branch is
 not the default branch. It then:
 
@@ -188,7 +188,7 @@ run in the container is a real run of the operator's tools.
 The path was proven on the machine this was built on: the image was built and a
 real repository suite ran inside it
 (`tests/integration/test_sandbox_container_real.py`,
-`tests/integration/test_sandbox_prove_real.py`), and `autofix sandbox prove`
+`tests/integration/test_sandbox_prove_real.py`), and `codemend sandbox prove`
 exercises the same preflight and the same executor the repair uses. What that
 proof does not cover: no adversarial escape attempt has been made against the
 container boundary.

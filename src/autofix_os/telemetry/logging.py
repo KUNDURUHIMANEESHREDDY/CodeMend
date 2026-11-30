@@ -1,4 +1,4 @@
-"""Structured logging, secret redaction, and terminal safety for AutoFix OS."""
+"""Structured logging, secret redaction, and terminal safety for CodeMend."""
 
 from __future__ import annotations
 

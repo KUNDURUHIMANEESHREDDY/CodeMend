@@ -1,6 +1,6 @@
 # Security Policy
 
-AutoFix OS analyzes untrusted repositories and, in repair modes, runs tools
+CodeMend analyzes untrusted repositories and, in repair modes, runs tools
 against their content. Security is therefore part of the product surface, not
 an afterthought. This file is the entry point; the detailed material lives in:
 
@@ -13,7 +13,7 @@ an afterthought. This file is the entry point; the detailed material lives in:
 
 ## Supported versions
 
-Security fixes are applied to the current `0.1.0` line only. AutoFix OS is at
+Security fixes are applied to the current `0.1.0` line only. CodeMend is at
 Phase 0: it is usable, but it has **not** been validated as production-ready
 against the spec definition of production-ready (section 17). See
 [`CHANGELOG.md`](CHANGELOG.md) and [`README.md`](README.md#limitations-and-known-gaps)
@@ -31,7 +31,7 @@ request - need a private channel" and no details.
 
 Include, where possible:
 
-- affected command and version (`autofix version`);
+- affected command and version (`codemend version`);
 - operating system and Python version;
 - a minimal, self-contained reproduction (a repository fixture or exact
   command sequence);
@@ -56,11 +56,11 @@ We will credit reporters in the release notes unless you ask us not to.
 
 ## In scope
 
-- AutoFix OS CLI code under `src/autofix_os/`.
+- CodeMend CLI code under `src/autofix_os/`.
 - Packaging and release process for this repository.
 - Command-injection, path-traversal, terminal-escape injection, and secret
-  disclosure in AutoFix OS's own output and state.
-- Prompt-injection or policy-bypass paths that affect AutoFix OS's own
+  disclosure in CodeMend's own output and state.
+- Prompt-injection or policy-bypass paths that affect CodeMend's own
   decisions.
 
 ## Out of scope
@@ -68,7 +68,7 @@ We will credit reporters in the release notes unless you ask us not to.
 - Vulnerabilities in third-party scanners (Ruff, Bandit, Semgrep, Gitleaks,
   OSV-Scanner, Trivy, Checkov, mypy, pyright) - report those upstream. AutoFix
   OS is responsible only for how it invokes and interprets them.
-- Vulnerabilities in the target repositories AutoFix OS is asked to scan.
+- Vulnerabilities in the target repositories CodeMend is asked to scan.
 - Findings that require an already-compromised host or operator account.
 - The legacy FastAPI web API and HTML dashboard code under
   `src/autofix_os/api/`, `src/autofix_os/dashboard/`, `src/autofix_os/auth/`
@@ -157,11 +157,11 @@ What is implemented and tested today:
   (`src/autofix_os/github/publish.py:150`, `:543`, `:565`, `:701`).
 - Audit events are hash-chained per repository (`prev_hash` / `entry_hash`,
   HMAC-SHA256 under the chain key over a canonical serialization); `verify_chain`
-  reports the first edited or deleted link, and `autofix doctor` includes that
+  reports the first edited or deleted link, and `codemend doctor` includes that
   check (`src/autofix_os/audit/audit.py`, `src/autofix_os/cli/doctor.py`). Each
   event also writes a keyed anchor (event count + head hash) in the same
   transaction, so a deleted tail or a wiped table is reported as not-ok by
-  `autofix doctor` (`src/autofix_os/audit/audit.py`;
+  `codemend doctor` (`src/autofix_os/audit/audit.py`;
   `tests/unit/test_audit_anchor.py::test_a_deleted_tail_is_detected`,
   `::test_a_wiped_table_is_detected`).
 - The chain key lives outside the database - `<config dir>/audit-chain.key`, or
@@ -182,7 +182,7 @@ What is implemented and tested today:
   posture; `scanners.tool_paths`, `policy.mode`, sandbox/LLM/GitHub/storage/
   resource/logging keys cannot be set by a repository
   (`src/autofix_os/config/loader.py`).
-- `autofix apply` requires persisted verification evidence - a verified patch
+- `codemend apply` requires persisted verification evidence - a verified patch
   artifact, a verified attempt and a `repaired` finding - before touching a
   branch.
 
@@ -191,7 +191,7 @@ Known limits (see the linked docs for detail and impact):
 - Container execution was proven on the machine this was built on: the image
   was built and a real repository suite ran inside it
   (`tests/integration/test_sandbox_container_real.py`,
-  `tests/integration/test_sandbox_prove_real.py`), and `autofix sandbox prove`
+  `tests/integration/test_sandbox_prove_real.py`), and `codemend sandbox prove`
   exercises the same preflight and the same executor the repair uses. What that
   proof does not cover: no adversarial escape attempt has been made against the
   container boundary.
@@ -210,7 +210,7 @@ Known limits (see the linked docs for detail and impact):
   (`tests/integration/test_llm_provider_live_loopback.py`). No live vendor
   account was used, so vendor-specific behaviour (latency, rate limits,
   billing, retention) and any adversarial injection corpus remain unproven.
-- `autofix github publish` performs a real non-force push and `gh pr create`,
+- `codemend github publish` performs a real non-force push and `gh pr create`,
   but it was validated against a local bare remote and a fake `gh`, not live
   github.com.
 - Redaction is pattern-based and the SQLite database and artifacts are not
@@ -224,5 +224,5 @@ Known limits (see the linked docs for detail and impact):
   is a secret, not a signature - the chain shows that the rows were written by
   somebody who had the key and have not been edited since, not *who* wrote
   them. The anchor does make deleting the latest events, or wiping the table,
-  visible to `autofix doctor`. Events written before the chain existed are
+  visible to `codemend doctor`. Events written before the chain existed are
   reported as unverifiable.

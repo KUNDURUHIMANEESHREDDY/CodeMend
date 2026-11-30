@@ -1,4 +1,4 @@
-# RepoFixOS example configuration.
+# CodeMend example configuration.
 #
 # Copy to the configuration directory (see `repofix config show` for the path)
 # and edit. Unknown keys are rejected: a typo fails with exit code 2 instead

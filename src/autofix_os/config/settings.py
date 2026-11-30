@@ -8,7 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="AUTOFIX_", env_file=".env", extra="ignore")
 
-    app_name: str = "AutoFix OS"
+    app_name: str = "CodeMend"
     debug: bool = False
     database_url: str = "sqlite:///./autofix.db"
     redis_url: str = "redis://localhost:6379/0"

@@ -1,6 +1,6 @@
-# Contributing to AutoFix OS
+# Contributing to CodeMend
 
-Thanks for helping. AutoFix OS is a terminal-first, local-first code analysis
+Thanks for helping. CodeMend is a terminal-first, local-first code analysis
 and repair tool. Two rules shape every contribution:
 
 1. **Documentation must match real behaviour.** Spec section 19 item 5 forbids
@@ -80,7 +80,7 @@ Notes on the gate:
 
 ## Making a change
 
-1. **Read the code you are documenting or changing.** AutoFix OS has a small
+1. **Read the code you are documenting or changing.** CodeMend has a small
    number of deliberately honest modules; guessed behaviour is the most common
    source of bad contributions.
 2. **Keep CLI handlers thin.** Parse arguments, call an application service,
@@ -120,10 +120,10 @@ related, follow [`SECURITY.md`](SECURITY.md) instead of opening a public issue.
 
 When reporting a bug, include:
 
-- `autofix version` output and your OS/Python version;
+- `codemend version` output and your OS/Python version;
 - the exact command and the full output;
 - whether the target path is a Git repository;
-- the relevant entry from `autofix doctor`.
+- the relevant entry from `codemend doctor`.
 
 ## Documentation style
 
@@ -132,7 +132,7 @@ When reporting a bug, include:
 - Prefer "not implemented yet" / "not validated end-to-end" over vague
   qualifiers such as "experimental" or "coming soon".
 - Reference spec sections by number when a behaviour is traceable to the
-  specification: `autofix_os_terminal_production_spec.md`.
+  specification: `codemend_terminal_production_spec.md`.
 
 ## License
 

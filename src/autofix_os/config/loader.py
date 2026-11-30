@@ -200,7 +200,7 @@ def init_default_config_file(paths: AppPaths | None = None, overwrite: bool = Fa
     from autofix_os.scanners.matrix import SUPPORTED_SCANNER_IDS
 
     matrix_scanners = ", ".join(f'"{scanner}"' for scanner in SUPPORTED_SCANNER_IDS)
-    default_toml = f"""# AutoFix OS Default Configuration
+    default_toml = f"""# CodeMend Default Configuration
 [policy]
 mode = "report" # "report" | "propose" | "autofix"
 allowed_repair_categories = ["code_quality", "lint", "formatting", "type_error"]

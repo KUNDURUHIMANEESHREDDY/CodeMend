@@ -1,7 +1,7 @@
 """R1: the repair flow walks its guarded edges with a context.
 
 The repair flow produces a candidate patch in a disposable worktree and
-verifies it independently. Every edge it crosses is guarded (RepoFixOS
+verifies it independently. Every edge it crosses is guarded (CodeMend
 section 6): the policy in force, the sandbox it runs in and the base commit
 it planned against are re-verified at the instant of the crossing, so a
 policy revoked mid-run, a sandbox that went away or a branch that moved

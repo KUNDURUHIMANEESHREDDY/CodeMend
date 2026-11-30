@@ -91,7 +91,7 @@ pytestmark = pytest.mark.skipif(
         (
             "Phase 2 acceptance requires the real scanner binaries; missing: "
             + (", ".join(MISSING_TOOLS) or "none")
-            + ". Install with: pip install 'autofix-os[phase2]'."
+            + ". Install with: pip install 'codemend[phase2]'."
         )
         if MISSING_TOOLS
         else (

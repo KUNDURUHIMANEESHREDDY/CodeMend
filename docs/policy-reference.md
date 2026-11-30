@@ -152,5 +152,5 @@ artifact_retention_days = 30
 audit_retention_days = 90
 ```
 
-`repofix purge` previews what would be removed under this policy and only
+`codemend purge` previews what would be removed under this policy and only
 deletes when asked.

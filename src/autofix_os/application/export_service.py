@@ -32,7 +32,7 @@ from autofix_os.scanners.adapter import severity_rank
 from autofix_os.telemetry.logging import sanitize_terminal_string
 
 TOOL_VERSION = "0.1.0"
-TOOL_URI = "https://github.com/autofix-os/autofix"
+TOOL_URI = "https://github.com/KUNDURUHIMANEESHREDDY/CodeMend"
 SARIF_SCHEMA = (
     "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/"
     "Schemata/sarif-schema-2.1.0.json"
@@ -365,7 +365,7 @@ class ExportService:
                 {
                     "tool": {
                         "driver": {
-                            "name": "AutoFix OS",
+                            "name": "CodeMend",
                             "version": TOOL_VERSION,
                             "informationUri": TOOL_URI,
                             "rules": [rules[rule_id] for rule_id in sorted(rules)],
@@ -440,7 +440,7 @@ class ExportService:
         rule = "=" * 78
         lines: list[str] = [
             rule,
-            "AutoFix OS Analysis Report",
+            "CodeMend Analysis Report",
             rule,
             f"Run ID:     {run.id}",
             f"Repository: {sanitize_terminal_string(repo.canonical_location) if repo else 'unknown'}",
@@ -579,7 +579,7 @@ class ExportService:
         )
 
         lines: list[str] = []
-        lines.append("# RepoFixOS run report")
+        lines.append("# CodeMend run report")
         lines.append("")
         lines.append(f"- **Run ID**: {run.id}")
         lines.append(f"- **Tool version**: {TOOL_VERSION}")

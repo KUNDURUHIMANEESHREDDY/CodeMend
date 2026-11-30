@@ -1,4 +1,4 @@
-"""RepoFixOS command-contract tests (spec sections 5.1, 5.2, 6, 11.3, 13).
+"""CodeMend command-contract tests (spec sections 5.1, 5.2, 6, 11.3, 13).
 
 These tests lock the contract the proposal states: the command surface, the
 mode and profile vocabulary, the risk tiers, the run lifecycle, and the
@@ -396,7 +396,7 @@ def test_report_supports_markdown_and_the_latest_alias(
 
     report = CliRunner().invoke(APP, ["report", run_id, "--format", "markdown"])
     assert report.exit_code == 0, report.stdout
-    assert "# RepoFixOS run report" in report.stdout
+    assert "# CodeMend run report" in report.stdout
     assert run_id in report.stdout
 
     latest = CliRunner().invoke(APP, ["report", "latest", "--format", "markdown"])

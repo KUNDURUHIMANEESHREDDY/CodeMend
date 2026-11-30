@@ -410,7 +410,7 @@ def test_publish_pushes_dedicated_branch_and_opens_draft_pr(
     assert "does not prove that the repository is bug-free" in body
     assert "Auto-merge: disabled" in body
     title = _arg_value(create_argv, "--title") or ""
-    assert title.startswith("AutoFix OS: verified repair for ")
+    assert title.startswith("CodeMend: verified repair for ")
 
     # The fake gh really executed.
     assert fake.pr_creates()

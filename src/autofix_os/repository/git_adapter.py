@@ -410,7 +410,7 @@ def create_worktree(repo_path: Path, branch: str, target_dir: Path, base_sha: st
         if not branch.startswith("autofix/") or existing != base:
             raise GitError(
                 f"Branch '{branch}' already exists at {existing[:12]} and was not "
-                "created by AutoFix OS; refusing to delete it"
+                "created by CodeMend; refusing to delete it"
             )
         if _branch_is_checked_out(repo_path, branch):
             raise GitError(
@@ -455,7 +455,7 @@ def create_worktree(repo_path: Path, branch: str, target_dir: Path, base_sha: st
 def remove_worktree(repo_path: Path, target_dir: Path) -> None:
     # Validate worktree directory ownership before cleanup
     if not target_dir.name.startswith("repair-") and "autofix" not in target_dir.name.lower():
-        raise GitError(f"Refusing to remove worktree not owned by AutoFix OS: {target_dir}")
+        raise GitError(f"Refusing to remove worktree not owned by CodeMend: {target_dir}")
     with contextlib.suppress(GitError):
         _run(["worktree", "remove", "--force", str(target_dir)], cwd=repo_path, timeout=60)
     # prune
@@ -505,7 +505,7 @@ def apply_patch_to_new_branch(repo_path: Path, patch_diff: str, new_branch: str,
 
         # Stage and commit
         subprocess.run(["git", "add", "."], cwd=str(temp_dir), check=True)
-        commit_msg = f"AutoFix OS: verified repair patch\n\nBase commit: {base_sha}\nApplied via AutoFix OS."
+        commit_msg = f"CodeMend: verified repair patch\n\nBase commit: {base_sha}\nApplied via CodeMend."
         subprocess.run(["git", "commit", "-m", commit_msg], cwd=str(temp_dir), check=True)
 
         new_sha = get_head_sha(temp_dir) or ""

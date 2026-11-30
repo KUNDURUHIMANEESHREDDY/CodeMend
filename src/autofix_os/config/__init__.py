@@ -1,4 +1,4 @@
-"""Configuration package for AutoFix OS."""
+"""Configuration package for CodeMend."""
 
 from autofix_os.config.loader import init_default_config_file, load_config
 from autofix_os.config.paths import AppPaths, get_default_paths

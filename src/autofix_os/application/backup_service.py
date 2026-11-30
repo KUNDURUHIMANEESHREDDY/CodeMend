@@ -1,6 +1,6 @@
 """Backup, validated restore, and state-database health checks.
 
-All durable AutoFix OS state lives in one SQLite database plus an artifact
+All durable CodeMend state lives in one SQLite database plus an artifact
 directory, so a backup is a local file operation. Two rules shape this module:
 
 * **The snapshot must be WAL-safe.** The live database runs with
@@ -305,7 +305,7 @@ def _sha256_file(path: Path) -> str:
 
 def _tool_version() -> str:
     try:
-        return metadata.version("autofix-os")
+        return metadata.version("codemend")
     except metadata.PackageNotFoundError:
         return _DEFAULT_TOOL_VERSION
 
@@ -573,7 +573,7 @@ class BackupService:
         warnings: list[str] = []
         if manifest.tool_version != current_tool_version:
             warnings.append(
-                f"bundle was created by AutoFix OS {manifest.tool_version}; "
+                f"bundle was created by CodeMend {manifest.tool_version}; "
                 f"this build is {current_tool_version}. The schema pass is additive, "
                 "so the restore was allowed."
             )

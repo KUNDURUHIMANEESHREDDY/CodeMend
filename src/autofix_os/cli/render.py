@@ -1,4 +1,4 @@
-"""Terminal rendering using Rich for AutoFix OS."""
+"""Terminal rendering using Rich for CodeMend."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def get_console(no_color: bool = False, stderr: bool = False) -> Console:
 
 
 def render_doctor_results(results: list[DiagnosticResult], console: Console) -> None:
-    table = Table(title="AutoFix OS Environment Diagnostics (Doctor)", show_header=True, header_style="bold cyan")
+    table = Table(title="CodeMend Environment Diagnostics (Doctor)", show_header=True, header_style="bold cyan")
     table.add_column("Category", style="dim", width=16)
     table.add_column("Component", style="bold", width=22)
     table.add_column("Status", justify="center", width=10)

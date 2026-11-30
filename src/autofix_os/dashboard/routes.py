@@ -12,7 +12,7 @@ dashboard_router = APIRouter(tags=["dashboard"])
 
 @dashboard_router.get("/dashboard", response_class=HTMLResponse)
 def dashboard() -> HTMLResponse:
-    """Serve the minimal AutoFix OS web dashboard."""
+    """Serve the minimal CodeMend web dashboard."""
     return HTMLResponse(content=get_dashboard_html(), status_code=200)
 
 

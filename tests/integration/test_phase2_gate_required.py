@@ -43,7 +43,7 @@ def test_a_required_phase2_gate_cannot_skip() -> None:
     assert not missing, (
         "the Phase 2 acceptance gate is required (AUTOFIX_PHASE2_REQUIRED=1) but "
         f"these tools are missing: {', '.join(missing)}. Install them with: "
-        "pip install 'autofix-os[phase2]'."
+        "pip install 'codemend[phase2]'."
     )
     assert NETWORK_ENABLED, (
         "the Phase 2 acceptance gate is required (AUTOFIX_PHASE2_REQUIRED=1) but the "

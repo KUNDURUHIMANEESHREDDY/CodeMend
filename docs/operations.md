@@ -1,9 +1,9 @@
 # Operations
 
 How to install, initialise, verify, run, configure, upgrade and troubleshoot
-AutoFix OS.
+CodeMend.
 
-AutoFix OS is a **terminal-first, local-first** CLI. It does not require a
+CodeMend is a **terminal-first, local-first** CLI. It does not require a
 browser, a web server, PostgreSQL or Redis.
 
 > **How this document was verified.** Every command, flag, default, path and
@@ -14,8 +14,8 @@ browser, a web server, PostgreSQL or Redis.
 > Statements about Linux/macOS paths, about concurrency, and about anything that
 > was not actually executed are labelled as inferred or unexercised.
 >
-> **Lifecycle/operations slice (added later).** `autofix backup create`,
-> `autofix backup restore`, `autofix db check`, `autofix logs --follow`, and
+> **Lifecycle/operations slice (added later).** `codemend backup create`,
+> `codemend backup restore`, `codemend db check`, `codemend logs --follow`, and
 > broker process-tree termination were added and tested after that Phase 7 pass.
 > The sections below state what `tests/unit/test_backup_restore.py`,
 > `test_logs_follow.py`, and `test_process_tree.py` actually exercise, including
@@ -57,8 +57,8 @@ Either way this installs the `autofix` console script, declared in
 point as `python -m autofix_os.cli.main`.
 
 ```bash
-autofix version
-# AutoFix OS version 0.1.0
+codemend version
+# CodeMend version 0.1.0
 ```
 
 If the console script is not on `PATH`, run the module instead:
@@ -78,8 +78,8 @@ PYTHONPATH=src python -m autofix_os.cli.main version
 writes a default `config.toml` and creates the SQLite schema.
 
 ```bash
-autofix init          # does not overwrite an existing config.toml
-autofix init --force  # overwrite it
+codemend init          # does not overwrite an existing config.toml
+codemend init --force  # overwrite it
 ```
 
 The generated `[scanners] enabled` list is built from the validated matrix
@@ -91,7 +91,7 @@ rewritten unless you pass `--force`; see [Scanner selection](#scanner-selection)
 ## Verify the environment: `doctor`
 
 ```bash
-autofix doctor
+codemend doctor
 ```
 
 `doctor` runs these checks: Python version, Git, the repair-execution sandbox,
@@ -122,7 +122,7 @@ a scan that silently ran without it would not be the scan you asked for.
 
 ### Example output
 
-Reformatted from a real `autofix doctor` run on Windows, with the Sandbox row
+Reformatted from a real `codemend doctor` run on Windows, with the Sandbox row
 updated to its current wording. `status` is verbatim; `message` is verbatim
 except where elided with `...` (filesystem paths) or replaced by a placeholder
 (`<account>` for the GitHub username, `<user>` and `<db path>` in the storage
@@ -191,20 +191,20 @@ This is how you turn that into evidence:
 
 ```bash
 # 1. Build the image once (the default sandbox.docker_image).
-autofix sandbox build
+codemend sandbox build
 
 # 2. Prove the container path: the repository's own test suite runs inside
 #    the container, through the same preflight and executor the repair uses.
-autofix sandbox prove --repo /path/to/some/repository
+codemend sandbox prove --repo /path/to/some/repository
 ```
 
-`autofix sandbox build` runs `docker build` over
+`codemend sandbox build` runs `docker build` over
 `docker/sandbox-image/Dockerfile` and produces `autofix-sandbox:scanner-tools`
 (the configured `sandbox.docker_image`; `--image` overrides it). A missing
 docker CLI or an unreachable daemon is a **named failure with exit `9`**, not a
 silent success, and there is no fallback that "builds" the image on the host.
 
-`autofix sandbox prove` runs a repository's test suite inside the container and
+`codemend sandbox prove` runs a repository's test suite inside the container and
 reports the image, the runtime, the command, the suite's exit code and the
 verdict. Exit `0` means the suite really ran inside the container and passed;
 exit `5` means the suite ran and failed (a failing suite, not a tooling
@@ -235,10 +235,10 @@ finding set — so a scan must not depend on which runtime produced it.
 
 - The sandbox image installs exactly those versions (they are passed to
   `docker build` as build arguments), so the image is reproducible.
-- `autofix sandbox build` reads each tool's version back out of the image it
+- `codemend sandbox build` reads each tool's version back out of the image it
   built and compares it with the manifest. A mismatch is a **named failure**
   (exit `9`), never a silent "Built sandbox image".
-- `autofix doctor` compares the **host's** tools with the manifest. A mismatch
+- `codemend doctor` compares the **host's** tools with the manifest. A mismatch
   is a warning that names the tool, both versions and the exact command that
   fixes it (`pip install ruff==0.17.0`). A tool that is not in the manifest is
   reported as *unpinned* — that is the honest word for it, not a mismatch.
@@ -246,7 +246,7 @@ finding set — so a scan must not depend on which runtime produced it.
   never a silent default.
 
 Changing a version in the manifest means **two** things: rebuild the image
-(`autofix sandbox build`) and reinstall the host tool
+(`codemend sandbox build`) and reinstall the host tool
 (`pip install <tool>==<version>`). Skip one of them and the two runtimes drift
 apart again.
 
@@ -272,8 +272,8 @@ on the operator's disk.
 
 An area that is too small for a virtualenv is refused **before** the
 container starts, with the size in force and the smallest one that works
-(`autofix sandbox build`, `autofix doctor`, and every container run).
-`autofix doctor` shows the sizes in force under "Sandbox / Sandbox Writable
+(`codemend sandbox build`, `codemend doctor`, and every container run).
+`codemend doctor` shows the sizes in force under "Sandbox / Sandbox Writable
 Areas", so an operator can see whether a prefetched environment will fit
 before they prefetch one.
 
@@ -281,19 +281,19 @@ The procedure, in order:
 
 ```bash
 # 1. Build the image (pinned to scanner-versions.toml).
-autofix sandbox build
+codemend sandbox build
 
 # 2. Resolve the repository's dependencies into a wheelhouse, in a
 #    disposable container (the host only orchestrates).
 #    (The prefetch is opt-in: sandbox.prefetch_dependencies = true and
 #    sandbox.prefetch_wheelhouse pointing at a directory under the operator's
 #    data directory - never inside the repository.)
-autofix sandbox prefetch --repo /path/to/repository
+codemend sandbox prefetch --repo /path/to/repository
 
 # 3. Prove the real container path: the repository's own test suite runs
 #    inside the container, through the same preflight and executor the
 #    repair uses.
-autofix sandbox prove --repo /path/to/repository
+codemend sandbox prove --repo /path/to/repository
 ```
 
 **What the prefetch actually does.** The resolution runs in a **disposable
@@ -305,7 +305,7 @@ the memory, CPU and process limits. Its environment is a positive allowlist
 reduced to `HOME`/`LANG`/`TMP*` plus the index URL: no `PIP_*` settings, no
 tokens, no cloud keys, no SSH agent.
 
-The repository's dependency source is **parsed by AutoFix OS, never handed to
+The repository's dependency source is **parsed by CodeMend, never handed to
 pip**: only strict `name==version` pins are accepted, and an option line, an
 editable install, a direct URL or a path requirement is refused with the
 offending line named. The wheels are resolved with `--only-binary=:all:`, so
@@ -335,7 +335,7 @@ What remains is a limit of the design, not a gap in the work:
   network has no per-host restriction, and that was measured on this host: the
   resolution container reached pypi.org, example.com and a raw IP
   (1.1.1.1:443). What bounds it is not the network but the command - the only
-  thing it ever runs is the pip invocation AutoFix OS builds (our own parsed
+  thing it ever runs is the pip invocation CodeMend builds (our own parsed
   pins, the operator's index, `--only-binary=:all:`, so nothing is ever
   built), it carries no credentials, sees no host filesystem, has a read-only
   root, runs non-root with dropped capabilities, and is disposable. The one
@@ -349,7 +349,7 @@ What remains is a limit of the design, not a gap in the work:
   is reported as unavailable, never as a clean result, and the versions the
   image and the host run are pinned in `scanner-versions.toml`. A project's
   own dependencies are carried by a **derived image**
-  (`autofix sandbox build-image --repo PATH`), built from the same wheelhouse
+  (`codemend sandbox build-image --repo PATH`), built from the same wheelhouse
   with `--no-index --find-links --require-hashes` and no network.
 
 ## Storage paths
@@ -359,13 +359,13 @@ State does not live in the scanned repository by default. Paths come from
 be overridden with `AUTOFIX_CONFIG_DIR` / `AUTOFIX_DATA_DIR`.
 
 ```bash
-autofix config show --paths
+codemend config show --paths
 ```
 
 Captured on Windows (PowerShell):
 
 ```text
-                            AutoFix OS Storage Paths
+                            CodeMend Storage Paths
 +------------------------------------------------------------------------------+
 | Resource      | Filesystem Path                                              |
 |---------------+--------------------------------------------------------------|
@@ -392,12 +392,12 @@ guidance.
 Effective configuration is shown with secrets redacted:
 
 ```bash
-autofix config show           # TOML, redacted
-autofix --json config show    # JSON, redacted
-autofix config validate       # validate the active config file
-autofix config validate -c path/to/config.toml
-autofix policy show           # active [policy] table
-autofix policy validate .autofix.toml
+codemend config show           # TOML, redacted
+codemend --json config show    # JSON, redacted
+codemend config validate       # validate the active config file
+codemend config validate -c path/to/config.toml
+codemend policy show           # active [policy] table
+codemend policy validate .autofix.toml
 ```
 
 `-c/--config` exists on **`config validate` only**. Other commands always use
@@ -467,7 +467,7 @@ Later sources override earlier ones (`config/loader.py::load_config`):
   historical default was `["ruff", "bandit", "gitleaks", "osv", "semgrep"]`, so
   an upgraded install can still select scanners that the current default no
   longer includes - and if those binaries are not installed, `doctor` reports
-  `[FAIL]` and scans can exit `4`. Re-run `autofix init --force` to regenerate
+  `[FAIL]` and scans can exit `4`. Re-run `codemend init --force` to regenerate
   the current default, or edit `scanners.enabled` by hand.
 
 ## Exit codes
@@ -543,7 +543,7 @@ Practical mappings in the current code:
 
 ## Upgrade, schema migration and rollback
 
-Installing a newer AutoFix OS over an existing state directory does not delete
+Installing a newer CodeMend over an existing state directory does not delete
 user state. Three different mechanisms are involved, and they are not the same
 thing.
 
@@ -556,7 +556,7 @@ forward-only and idempotent: it never drops or rewrites a column. Additive
 schema changes therefore need no migration step at all. The one thing it cannot
 do is add a *foreign key* to a table that already exists - see section 2.
 
-`autofix doctor` does **not** perform this pass - it only opens the file and
+`codemend doctor` does **not** perform this pass - it only opens the file and
 reads `journal_mode`. After `doctor` on a brand-new data directory the database
 file exists but has zero tables; the schema appears the first time a real
 DB-backed command (`runs`, `findings`, `scan`, ...) runs.
@@ -607,7 +607,7 @@ already healed needs a stamp first, because there is no revision row to start
 from:
 
 ```bash
-# Point at a COPY of the db_path printed by `autofix config show --paths`.
+# Point at a COPY of the db_path printed by `codemend config show --paths`.
 AUTOFIX_DATABASE_URL="sqlite:///<data_dir>/autofix.db" alembic stamp a7c41f0be2d9
 AUTOFIX_DATABASE_URL="sqlite:///<data_dir>/autofix.db" alembic upgrade head
 ```
@@ -618,7 +618,7 @@ Do **not** point it at live state. Treat the self-healing path above as the
 supported one, and back up first if you intend to try it.
 
 **3. Rollback.** No `alembic downgrade` has been tested. There is an
-`autofix db` command group, but it only contains `db check` (health reporting);
+`codemend db` command group, but it only contains `db check` (health reporting);
 it has no migration or downgrade command. The only supported rollback is
 restoring the pre-upgrade backup - see [`backup-restore.md`](backup-restore.md).
 
@@ -634,47 +634,47 @@ Rules:
 
 ```bash
 # 1. Check the environment.
-autofix doctor
+codemend doctor
 
 # 2. Initialise local state.
-autofix init
+codemend init
 
 # 3. Report-only scan of the current directory (never modifies files).
-autofix scan .
-autofix --json scan . --mode report     # --json is a global option
+codemend scan .
+codemend --json scan . --mode report     # --json is a global option
 
 # 4. Inspect the run.
-autofix runs --limit 10
-autofix status <RUN_ID>
-autofix findings <RUN_ID> --severity high
-autofix findings <RUN_ID> --evidence    # stored evidence + checksum verification
-autofix logs <RUN_ID>
+codemend runs --limit 10
+codemend status <RUN_ID>
+codemend findings <RUN_ID> --severity high
+codemend findings <RUN_ID> --evidence    # stored evidence + checksum verification
+codemend logs <RUN_ID>
 
 # 5. Repair a single eligible finding (isolated worktree; active tree untouched).
-autofix repair <RUN_ID> --finding <FINDING_ID>
-autofix diff <RUN_ID> --finding <FINDING_ID>
+codemend repair <RUN_ID> --finding <FINDING_ID>
+codemend diff <RUN_ID> --finding <FINDING_ID>
 
 # 6. Export a verified patch, then accept it on a new branch. `apply`
 #    records an approval for the exact patch digest and refuses when a
 #    different patch would ride on it.
-autofix export patch <RUN_ID> --output fix.patch
-autofix apply <RUN_ID> --branch autofix/my-fix --approver <you>
+codemend export patch <RUN_ID> --output fix.patch
+codemend apply <RUN_ID> --branch autofix/my-fix --approver <you>
 
 # 7. Generate a report.
-autofix report <RUN_ID> --format sarif --output report.sarif
-autofix report <RUN_ID> --format json    # includes evidence_artifacts[].verified
+codemend report <RUN_ID> --format sarif --output report.sarif
+codemend report <RUN_ID> --format json    # includes evidence_artifacts[].verified
 
 # 8. Clean AutoFix-owned temporaries (dry-run by default).
-autofix clean
-autofix clean --no-dry-run
+codemend clean
+codemend clean --no-dry-run
 
 # 9. Back up state, verify it, and restore it when needed.
-autofix backup create <BACKUP_DIR>          # new or empty directory
-autofix db check                            # exit 4 if a check fails
-autofix backup restore <BACKUP_DIR> --force
+codemend backup create <BACKUP_DIR>          # new or empty directory
+codemend db check                            # exit 4 if a check fails
+codemend backup restore <BACKUP_DIR> --force
 ```
 
-`autofix scan .` on a non-Git directory still works in `report` mode; repair
+`codemend scan .` on a non-Git directory still works in `report` mode; repair
 modes require a Git repository.
 
 Also available: `run`, `resume`, `cancel`, `verify` and the `github` group. Read
@@ -686,22 +686,22 @@ implemented, and the reference says which.
 Recovery is terminal-only, because all durable state is in SQLite:
 
 ```bash
-autofix runs --limit 20            # find the run and its status
-autofix status <RUN_ID>            # status, mode, base SHA, finding count
-autofix logs <RUN_ID>              # durable audit events for the run
-autofix logs <RUN_ID> --follow     # poll for new events until Ctrl-C
-autofix findings <RUN_ID> --evidence
-autofix resume <RUN_ID>            # or:
-autofix cancel <RUN_ID>
-autofix clean                      # then: autofix clean --no-dry-run
+codemend runs --limit 20            # find the run and its status
+codemend status <RUN_ID>            # status, mode, base SHA, finding count
+codemend logs <RUN_ID>              # durable audit events for the run
+codemend logs <RUN_ID> --follow     # poll for new events until Ctrl-C
+codemend findings <RUN_ID> --evidence
+codemend resume <RUN_ID>            # or:
+codemend cancel <RUN_ID>
+codemend clean                      # then: autofix clean --no-dry-run
 ```
 
 Honest limits of that path:
 
-- `autofix resume` **only flips the run's status back to `running` and writes a
+- `codemend resume` **only flips the run's status back to `running` and writes a
   `run_resumed` audit event.** It does not re-execute the scan or the repair and
   there is no checkpoint-replay engine. `cli-reference.md` records the same gap.
-- `autofix cancel` settles the run and its repair tasks/attempts and records
+- `codemend cancel` settles the run and its repair tasks/attempts and records
   `run_cancelled`. It cannot interrupt a scanner subprocess running in another
   process.
 - There is **no startup sweep** that detects interrupted runs. SQLite holds the
@@ -709,9 +709,9 @@ Honest limits of that path:
   you `resume` or `cancel` it explicitly. Lease/heartbeat helpers exist
   (`orchestration/leases.py`), but nothing reclaims expired leases
   automatically.
-- If a crash left a worktree behind, `autofix clean` removes AutoFix-owned
+- If a crash left a worktree behind, `codemend clean` removes AutoFix-owned
   leftovers (dry-run first).
-- A rejected candidate with attempt budget left is not discarded: `autofix
+- A rejected candidate with attempt budget left is not discarded: `codemend
   repair` records `rejected -> replan -> plan` and adds a second `plans` row
   (version 2) whose `replan_reason` names the failed attempt. Version 1, the
   rejected attempt and its verification checks stay in the database, so the
@@ -722,12 +722,12 @@ Honest limits of that path:
 ## Backup, restore, and database health
 
 ```bash
-autofix backup create <BACKUP_DIR>        # new or empty directory
-autofix backup restore <BACKUP_DIR>       # refuses existing data without --force
-autofix backup restore <BACKUP_DIR> --force
-autofix db check                          # exit 4 if any check fails
-autofix --json db check                   # JSON on stdout
-autofix db check --json                   # command-local JSON flag
+codemend backup create <BACKUP_DIR>        # new or empty directory
+codemend backup restore <BACKUP_DIR>       # refuses existing data without --force
+codemend backup restore <BACKUP_DIR> --force
+codemend db check                          # exit 4 if any check fails
+codemend --json db check                   # JSON on stdout
+codemend db check --json                   # command-local JSON flag
 ```
 
 `backup create` runs `VACUUM INTO` against the live database (WAL-safe), copies
@@ -740,7 +740,7 @@ SQLite integrity, foreign keys, WAL mode, and artifact checksums.
 
 Overwrite rule: `--force` is required when the live database has at least one
 row in a user table or the artifact directory contains a file. A database with
-zero rows (for example immediately after `autofix init`) can be replaced without
+zero rows (for example immediately after `codemend init`) can be replaced without
 `--force`.
 
 Bundle layout, manifest fields, and exit codes are in
@@ -803,11 +803,11 @@ scanner stays `required_by_default` in `doctor`, so `doctor` keeps printing
 
 **`doctor` says `Unknown scanner id(s)` / a scan exits `2`.**
 `scanners.enabled` names something that is not a registered scanner id. Run
-`autofix doctor` for the registered ids, and remember aliases such as `osv`.
+`codemend doctor` for the registered ids, and remember aliases such as `osv`.
 
 **A scan returns exit code `3` but I expected `0`.**
 Exit `3` means a finding met `policy.failure_severity_threshold` (default
-`high`). Review with `autofix findings <RUN_ID>`, or raise the threshold in
+`high`). Review with `codemend findings <RUN_ID>`, or raise the threshold in
 `config.toml`.
 
 **A scan returns exit code `4`.**
@@ -823,7 +823,7 @@ Exit `0` means no *blocking* condition was found for the scanners that ran. It
 is not a security guarantee, and it is affected by which scanners your
 `config.toml` selects (see [Scanner selection](#scanner-selection)).
 
-**`autofix config show` prints settings without `[section]` headers.**
+**`codemend config show` prints settings without `[section]` headers.**
 Rich interprets `[section]` as markup, so the human-readable TOML loses table
 headers (and may wrap long values). Use `autofix --json config show` for the
 complete structure. This is a display quirk only; the config file itself is
@@ -831,9 +831,9 @@ unchanged.
 
 **`autofix --json <command>` fails with `No such option: --json`.**
 `--json` is a **root-level** option and must come before the command:
-`autofix --json scan .`, not `autofix scan . --json`.
+`autofix --json scan .`, not `codemend scan . --json`.
 
-**`autofix verify <RUN_ID>` prints `REJECTED` / exits `5`.**
+**`codemend verify <RUN_ID>` prints `REJECTED` / exits `5`.**
 That is the gate working. `verify` rebuilds each candidate patch in a fresh
 worktree at the recorded base and re-runs integrity, apply, diff policy,
 workspace, syntax, test, origin-rescan, secret-rescan and new-findings checks.
@@ -854,7 +854,7 @@ a draft PR, printing the PR URL. A missing `gh` authentication or an
 unreachable remote fails loudly with exit `7`; nothing is pushed. See
 [`github.md`](github.md).
 
-**`autofix logs <RUN_ID> --follow` keeps running / a new event has not appeared
+**`codemend logs <RUN_ID> --follow` keeps running / a new event has not appeared
 yet.**
 `--follow` polls the durable `audit_events` table every 0.5 seconds and prints
 only events it has not printed yet, so a newly appended event can take up to one
@@ -871,7 +871,7 @@ still exit `0`. Restore to the identical absolute data directory. See
 [`backup-restore.md`](backup-restore.md).
 
 **The worktree directory grows.**
-Repair worktrees are removed after each attempt. Run `autofix clean` (dry-run
+Repair worktrees are removed after each attempt. Run `codemend clean` (dry-run
 by default) to remove AutoFix-owned leftovers and expired artifacts.
 
 ## Phase 7 scope: what this release does and does not include
@@ -891,8 +891,8 @@ Delivered and verified in this slice:
 - The terminal-only recovery path for a failed or interrupted run documented
   (spec 13.3), including what `resume` and `cancel` actually do.
 - Artifact-checksum validation documented through
-  `autofix findings <RUN_ID> --evidence` and
-  `autofix report <RUN_ID> --format json`.
+  `codemend findings <RUN_ID> --evidence` and
+  `codemend report <RUN_ID> --format json`.
 
 **Not done in this slice - explicitly out of scope, and not claimed anywhere:**
 
@@ -901,10 +901,10 @@ Delivered and verified in this slice:
 | SBOM generation for release artifacts (spec 14.3) | **Not implemented.** No SBOM is produced, and no command generates one. |
 | Release packaging (standalone executable, signed/checksummed artifacts, pinned scanner images) | **Not implemented.** Install from source as a Python package; spec 14.1 forbids claiming standalone packaging until it is tested per OS. |
 | Load / long-run tests (Phase 7) | **Not run.** No throughput, endurance or soak results exist. |
-| Sandbox isolation tests (Phase 7, 13.3) | **Run against a live daemon.** The image was built and a real repository test suite ran inside it (`tests/integration/test_sandbox_container_real.py`, `tests/integration/test_sandbox_prove_real.py`), through the same preflight and executor the repair uses (`autofix sandbox prove`). What remains unproven is that no *adversarial* escape has been attempted against the container boundary: the isolation is exercised, not attacked. |
+| Sandbox isolation tests (Phase 7, 13.3) | **Run against a live daemon.** The image was built and a real repository test suite ran inside it (`tests/integration/test_sandbox_container_real.py`, `tests/integration/test_sandbox_prove_real.py`), through the same preflight and executor the repair uses (`codemend sandbox prove`). What remains unproven is that no *adversarial* escape has been attempted against the container boundary: the isolation is exercised, not attacked. |
 | Known-issue benchmark corpus and metrics (spec 13.2) | **Not present.** No precision/recall, fix-rate or regression numbers are published. |
-| `autofix db check` (spec 8.3) | **Implemented after the Phase 7 docs slice.** See [Backup, restore, and database health](#backup-restore-and-database-health). `doctor` still reports storage presence and WAL mode only. |
-| Backup/restore commands (spec 8.3) | **Implemented after the Phase 7 docs slice.** `autofix backup create` / `restore`; covered by `tests/unit/test_backup_restore.py`. |
+| `codemend db check` (spec 8.3) | **Implemented after the Phase 7 docs slice.** See [Backup, restore, and database health](#backup-restore-and-database-health). `doctor` still reports storage presence and WAL mode only. |
+| Backup/restore commands (spec 8.3) | **Implemented after the Phase 7 docs slice.** `codemend backup create` / `restore`; covered by `tests/unit/test_backup_restore.py`. |
 | Run-bundle export with manifest and checksums (spec 8.4) | **No CLI command.** `ArtifactRegistry.export_bundle` exists in code with zero call sites. The backup bundle has its own manifest but is not a run-bundle export. |
 | Retention by artifact category (spec 8.4) | **Not implemented.** Only the two global settings above exist. |
 

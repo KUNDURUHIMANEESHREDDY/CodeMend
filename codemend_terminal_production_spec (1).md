@@ -1,4 +1,4 @@
-# AutoFix OS — Terminal-First Production Engineering Specification
+# CodeMend — Terminal-First Production Engineering Specification
 
 > **Document type:** Product requirements, architecture, CLI contract, security model, and implementation plan  
 > **Product:** Autonomous repository analysis and verified code repair  
@@ -11,7 +11,7 @@
 
 ## 1. Product definition
 
-AutoFix OS is a terminal-first software maintenance agent. A developer runs it from a terminal, points it at a local project or GitHub repository, and it analyzes the codebase for security weaknesses, defects, dependency risks, test failures, unsafe configuration, and selected quality/performance problems. For findings that meet the repair policy, it investigates root causes, prepares a minimal patch in an isolated worktree/sandbox, runs tests and independent checks, and keeps a full audit trail.
+CodeMend is a terminal-first software maintenance agent. A developer runs it from a terminal, points it at a local project or GitHub repository, and it analyzes the codebase for security weaknesses, defects, dependency risks, test failures, unsafe configuration, and selected quality/performance problems. For findings that meet the repair policy, it investigates root causes, prepares a minimal patch in an isolated worktree/sandbox, runs tests and independent checks, and keeps a full audit trail.
 
 The product must behave like a dependable engineering tool—not a chat interface that edits files without proof. It should support unattended work within explicit limits, while surfacing uncertainty and handing off changes it cannot verify safely.
 
@@ -58,37 +58,37 @@ The CLI is the product's primary interface. It must have useful help text, predi
 Use `autofix` as the executable name. The following command surface is the intended contract; command names can be refined during implementation, but equivalent operations must remain available.
 
 ```text
-autofix --help
-autofix version
-autofix init
-autofix doctor
+codemend --help
+codemend version
+codemend init
+codemend doctor
 
-autofix scan [PATH] [--mode report|propose|autofix] [--ref REF]
-autofix run [PATH] [--mode report|propose|autofix] [--policy POLICY]
-autofix status RUN_ID
-autofix runs [--limit N] [--json]
-autofix findings RUN_ID [--severity LEVEL] [--status STATUS] [--json]
-autofix repair RUN_ID --finding FINDING_ID
-autofix resume RUN_ID
-autofix cancel RUN_ID
-autofix diff RUN_ID [--finding FINDING_ID]
-autofix verify RUN_ID
-autofix report RUN_ID [--format text|json|sarif] [--output FILE]
-autofix export patch RUN_ID --output FILE
-autofix apply RUN_ID --branch BRANCH_NAME
-autofix logs RUN_ID [--follow]
+codemend scan [PATH] [--mode report|propose|autofix] [--ref REF]
+codemend run [PATH] [--mode report|propose|autofix] [--policy POLICY]
+codemend status RUN_ID
+codemend runs [--limit N] [--json]
+codemend findings RUN_ID [--severity LEVEL] [--status STATUS] [--json]
+codemend repair RUN_ID --finding FINDING_ID
+codemend resume RUN_ID
+codemend cancel RUN_ID
+codemend diff RUN_ID [--finding FINDING_ID]
+codemend verify RUN_ID
+codemend report RUN_ID [--format text|json|sarif] [--output FILE]
+codemend export patch RUN_ID --output FILE
+codemend apply RUN_ID --branch BRANCH_NAME
+codemend logs RUN_ID [--follow]
 
-autofix github auth status
-autofix github repos
-autofix github scan OWNER/REPO [--ref REF] [--mode MODE]
-autofix github publish RUN_ID [--draft-pr]
+codemend github auth status
+codemend github repos
+codemend github scan OWNER/REPO [--ref REF] [--mode MODE]
+codemend github publish RUN_ID [--draft-pr]
 
-autofix config show
-autofix config validate
-autofix policy show
-autofix policy validate PATH
+codemend config show
+codemend config validate
+codemend policy show
+codemend policy validate PATH
 
-autofix clean [--dry-run]
+codemend clean [--dry-run]
 ```
 
 Command details:
@@ -107,30 +107,30 @@ Command details:
 
 ```powershell
 # Check local prerequisites
-autofix doctor
+codemend doctor
 
 # Initialize user configuration and local state
-autofix init
+codemend init
 
 # Audit the current project without modifying its working tree
-autofix scan . --mode report
+codemend scan . --mode report
 
 # Review findings and execution details
-autofix runs
-autofix findings RUN_ID
-autofix logs RUN_ID
+codemend runs
+codemend findings RUN_ID
+codemend logs RUN_ID
 
 # Repair one eligible finding in an isolated worktree
-autofix repair RUN_ID --finding FINDING_ID
-autofix status RUN_ID
-autofix diff RUN_ID
+codemend repair RUN_ID --finding FINDING_ID
+codemend status RUN_ID
+codemend diff RUN_ID
 
 # Export verified work as a new branch/worktree
-autofix apply RUN_ID --branch autofix/fix-issue-123
+codemend apply RUN_ID --branch autofix/fix-issue-123
 
 # Scan a GitHub repository from the terminal
-autofix github auth status
-autofix github scan OWNER/REPO --ref main --mode report
+codemend github auth status
+codemend github scan OWNER/REPO --ref main --mode report
 ```
 
 The command examples are interface targets, not a claim that the commands already exist.
@@ -269,7 +269,7 @@ Module contracts should be typed and testable. CLI commands must be thin adapter
 
 ### 4.2 GitHub repository intake
 
-For the first interactive version, prefer reusing the official GitHub CLI (`gh`) login and credential flow. `autofix doctor` must detect whether `gh` is installed and authenticated. Scope every operation to the user-selected repository and ref. Never echo a token or store it in the plain-text AutoFix config.
+For the first interactive version, prefer reusing the official GitHub CLI (`gh`) login and credential flow. `codemend doctor` must detect whether `gh` is installed and authenticated. Scope every operation to the user-selected repository and ref. Never echo a token or store it in the plain-text AutoFix config.
 
 For unattended CI, a later integration may use a GitHub App with only the permissions needed for read access and, if explicitly enabled, branch/pull-request creation. It must validate webhook signatures and delivery IDs if webhooks are supported. Do not require a custom GitHub App for basic local usage.
 
@@ -482,7 +482,7 @@ Suggested locations:
 - Linux data: `$XDG_DATA_HOME/autofix-os/` (fallback to `~/.local/share/autofix-os/`)
 - macOS: standard Application Support/config locations via `platformdirs`
 
-Confirm exact paths through `autofix doctor` and `autofix config show --paths`. Where supported, restrict filesystem permissions. Local artifact storage may include source excerpts and patches, so provide configurable retention and redaction. Do not silently upload artifacts to a remote service.
+Confirm exact paths through `codemend doctor` and `codemend config show --paths`. Where supported, restrict filesystem permissions. Local artifact storage may include source excerpts and patches, so provide configurable retention and redaction. Do not silently upload artifacts to a remote service.
 
 ### 8.2 Required entities
 
@@ -507,8 +507,8 @@ Use database constraints and indexes for run status, repository, finding fingerp
 - Use expiring leases or lock records to prevent duplicate repair of the same repository/finding.
 - On startup, detect interrupted runs and mark them resumable, failed, or requiring cleanup according to their last durable state.
 - Use a single-writer or explicit cross-process lock strategy for SQLite coordination.
-- `autofix clean` must not delete artifacts referenced by active runs or retained audit records.
-- Include `autofix db check` or equivalent doctor functionality and a tested backup/restore path.
+- `codemend clean` must not delete artifacts referenced by active runs or retained audit records.
+- Include `codemend db check` or equivalent doctor functionality and a tested backup/restore path.
 
 ### 8.4 Artifact integrity and retention
 
@@ -523,7 +523,7 @@ Use database constraints and indexes for run status, repository, finding fingerp
 
 ## 9. Configuration and policy
 
-Use a versioned TOML configuration file plus CLI overrides. Provide `autofix config validate` and show effective configuration with secrets redacted. Precedence should be documented, for example: built-in secure defaults, user config, repository policy file (restricted fields only), environment variables, explicit CLI flags.
+Use a versioned TOML configuration file plus CLI overrides. Provide `codemend config validate` and show effective configuration with secrets redacted. Precedence should be documented, for example: built-in secure defaults, user config, repository policy file (restricted fields only), environment variables, explicit CLI flags.
 
 A repository-level policy file must not be allowed to grant itself more privileges, enable external publication, relax sandbox isolation, or access host secrets. Security-critical controls can only be weakened by the operator's trusted config.
 
@@ -573,7 +573,7 @@ The local analysis engine must not depend on GitHub access. GitHub features are 
 ### 11.1 Interactive mode
 
 - Reuse an authenticated GitHub CLI installation when possible.
-- `autofix github auth status` must explain how to authenticate without printing tokens.
+- `codemend github auth status` must explain how to authenticate without printing tokens.
 - Ask the user to choose or explicitly specify `OWNER/REPO` and a ref; never assume a repository based solely on untrusted file content.
 - Display the exact repository, branch/ref and commit SHA before a write action.
 - Use least privilege, and do not persist private keys or tokens in AutoFix's config.
@@ -683,7 +683,7 @@ Distribution options can include `pipx`/`uv tool` for developer installs and a s
 
 ### 14.2 External prerequisites
 
-`autofix doctor` should clearly identify required versus optional tools. The first release may require:
+`codemend doctor` should clearly identify required versus optional tools. The first release may require:
 
 - Git;
 - Docker Engine/Docker Desktop with Linux containers (for the documented sandbox backend);
@@ -712,7 +712,7 @@ Implement vertical slices and keep the CLI useful at every phase. Do not build a
 
 - Define package, entry point, supported OS/Python matrix, formatting/lint/type/test tooling, locked dependencies and CI.
 - Implement `autofix --help`, `version`, structured logging, error taxonomy, configuration schema, secret redaction and exit-code mapping.
-- Add `autofix doctor` for foundational prerequisite checks.
+- Add `codemend doctor` for foundational prerequisite checks.
 
 **Acceptance gate:** clean installation works; help/version/config checks work; lint/type/unit checks pass; logs do not leak test secrets.
 
@@ -757,7 +757,7 @@ Implement vertical slices and keep the CLI useful at every phase. Do not build a
 
 ### Phase 6 — GitHub terminal workflow
 
-- Implement `autofix github auth status`, `repos`, and `scan` with GitHub CLI integration.
+- Implement `codemend github auth status`, `repos`, and `scan` with GitHub CLI integration.
 - Add isolated repair branch creation and guarded publication/PR creation after verification.
 - Handle auth failures, rate limits, stale base SHA and branch conflicts.
 

@@ -1,4 +1,4 @@
-"""RepoFixOS command-contract commands (spec sections 5.1, 5.2, 6.4, 11.3).
+"""CodeMend command-contract commands (spec sections 5.1, 5.2, 6.4, 11.3).
 
 The engine already knows how to scan, repair, verify and publish. What it did
 not expose is the *operator contract* the proposal specifies: the ``audit``,
@@ -519,7 +519,7 @@ def register_spec_commands(
                 ExitCode.APPROVAL_REQUIRED,
             )
         # The acceptance is the explicit human approval path, so it runs with
-        # assist semantics and crosses the guarded transition (RepoFixOS 3.2).
+        # assist semantics and crosses the guarded transition (CodeMend 3.2).
         apply_svc = ApplyService(config, mode="assist")
         query_svc = QueryService()
 

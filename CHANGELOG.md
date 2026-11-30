@@ -79,7 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reason when no daemon answers. One honest finding: Docker Desktop for
   Windows enforces the memory limit only approximately, and that is stated
   rather than papered over.
-- **Baseline-vs-candidate test comparison** (`RepoFixOS.md` section 6.6 step 7
+- **Baseline-vs-candidate test comparison** (`CodeMend.md` section 6.6 step 7
   and section 9.3). The judging pytest run now happens twice -- against the
   pristine base tree and against the candidate -- and the verdict is decided from
   per-test ids, not a single exit code. Only *candidate-introduced* failures
@@ -93,7 +93,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   base failure rather than a candidate regression, the baseline is computed
   once per base commit, and the report now surfaces the baseline and candidate
   detail next to the verdict.
-- **Run-level records** (`RepoFixOS.md` section 14.1): `analysis_runs.policy_digest`
+- **Run-level records** (`CodeMend.md` section 14.1): `analysis_runs.policy_digest`
   (SHA-256 of the effective redacted policy, also in every report format), and the
   `plans`, `approvals` and `commands` tables with a single writer
   (`persistence/run_records.py`). A replan *appends* a plan version and never
@@ -155,7 +155,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   too. The remote and push URLs are validated (a URL starting with `-` is
   refused) and passed after a `--` separator. The revalidation is covered
   against a local bare remote; no live GitHub account was used.
-- **RepoFixOS command contract** (proposal `RepoFixOS.md` section 5.1):
+- **RepoFixOS command contract** (proposal `CodeMend.md` section 5.1):
   `audit`, `plan`, `fix`, `accept`, `reject`, `history`, `purge`, and the
   `github audit` / `github fix` / `github pr` trio. The older commands still
   work and now honour the same global options.
@@ -183,7 +183,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Configuration sections from the proposal: `[general]`, `[git]`,
   `[approval]`, `[provider]`, `schema_version`, and the protected/blocked
   path lists. See [`docs/policy-reference.md`](docs/policy-reference.md) and
-  [`examples/repofix.toml`](examples/repofix.toml).
+  [`examples/codemend.toml`](examples/codemend.toml).
 
 ### Fixed
 
@@ -562,7 +562,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `/sbin`, `/lib`, `/boot`, `/dev`, `/sys`, `/proc`, `/root`, `/var`, the user
   home root and the AutoFix state/config directories) by resolved,
   component-wise comparison; an ordinary nested checkout is still accepted.
-- **The run lifecycle is a guarded state machine** (`RepoFixOS.md` section 6).
+- **The run lifecycle is a guarded state machine** (`CodeMend.md` section 6).
   Every edge declares the actor roles and operating modes allowed to cross it
   and the evidence that must be re-verified at the instant of the crossing: the
   effective policy digest, version and summary, the sandbox probe, and the base
@@ -574,7 +574,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   between the repair and the acceptance, a second operator accepting a patch
   somebody else approved, and a base commit that moved are all refusals, not
   branches.
-- **Provider output is validated at the adapter boundary** (`RepoFixOS.md`
+- **Provider output is validated at the adapter boundary** (`CodeMend.md`
   section 8.1). The completion must be one JSON object that matches the
   expected model exactly: unknown fields are rejected instead of dropped, a
   value that only validates after a coercion is a rejection, and a payload that
@@ -584,7 +584,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   parsed, transport failures are retried with backoff, and a health check
   reports readiness. A contract violation degrades to the deterministic
   `--no-model` path with the reason reported with the run, never partially.
-- **Scanner plug-ins have a runtime contract** (`RepoFixOS.md` section 9). A
+- **Scanner plug-ins have a runtime contract** (`CodeMend.md` section 9). A
   plug-in is checked when it is loaded -- a name, a parser contract version, a
   version (a method, a string or none), an applicability check
   (`is_applicable()` or `is_available()`), `run()`, and a `ScannerSpec` whose
@@ -595,7 +595,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   suppresses another plug-in's findings.
 - **Scanner tools follow the operator's runtime, scoped to the operation.**
   See *Known gaps and limitations*.
-- **The repair flow crosses the guarded edges too** (`RepoFixOS.md` section 6).
+- **The repair flow crosses the guarded edges too** (`CodeMend.md` section 6).
   `PLAN -> APPLY_CANDIDATE`, `APPLY_CANDIDATE -> VERIFY` and
   `VERIFY -> ACCEPTED_CANDIDATE` now carry a transition context, so a policy
   revoked mid-run, a base commit that moved and an unusable sandbox stop the
@@ -739,7 +739,7 @@ describing a capability as working when it was not run and tested.
   are not advertised or documented. They are not part of the terminal-first
   release.
 
-[Unreleased]: https://example.invalid/autofix-os/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/KUNDURUHIMANEESHREDDY/CodeMend/compare/v0.1.0...HEAD
 
 ## [0.1.0] - 2026-10-18
 

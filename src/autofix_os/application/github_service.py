@@ -6,7 +6,7 @@
    rejected publication cannot have produced a side effect;
 2. checks durable :class:`IdempotencyKey` state, so a retried request returns
    the existing pull request instead of creating a second one;
-3. materializes the verified patch in a fresh clone owned by AutoFix OS --
+3. materializes the verified patch in a fresh clone owned by CodeMend --
    never the user's active worktree;
 4. pushes only a dedicated ``autofix/...`` branch to the configured remote,
    never with force;

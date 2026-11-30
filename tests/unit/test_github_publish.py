@@ -263,7 +263,7 @@ def _request(**overrides: Any) -> PublishRequest:
 def test_build_pr_title_is_bounded() -> None:
     title = build_pr_title(_request(finding_titles=("x" * 400,)))
     assert len(title) <= 120
-    assert title.startswith("AutoFix OS: verified repair for ")
+    assert title.startswith("CodeMend: verified repair for ")
 
 
 def test_pr_body_contains_every_required_section() -> None:

@@ -5,8 +5,8 @@ Reference for every command that **actually exists** in
 `src/autofix_os/cli/spec_commands.py`. Commands in the proposal that are not
 listed here do not exist.
 
-Executable name: `repofix` (the proposal's canonical name) or `autofix` --
-both console scripts run the same Typer application, as does
+Executable name: `codemend` (canonical), with legacy aliases `repofix` and `autofix`.
+All three console scripts run the same Typer application, as does
 `python -m autofix_os.cli.main`.
 
 Implementation status is stated per command. Spec section 19 item 5 forbids
@@ -15,7 +15,7 @@ presenting an unimplemented behaviour as working.
 ## Global options
 
 These apply before the command name, for example
-`repofix --json findings <RUN_ID>`.
+`codemend --json findings <RUN_ID>`.
 
 | Option | Effect |
 |---|---|
@@ -62,7 +62,7 @@ The machine-readable mapping lives in
 ### `version`
 
 ```text
-autofix version
+codemend version
 ```
 
 Prints the version and, with `--json`, build metadata. **Implemented and
@@ -71,7 +71,7 @@ verified.**
 ### `init`
 
 ```text
-autofix init [--force|-f]
+codemend init [--force|-f]
 ```
 
 Creates the config directory, data directory, artifacts and worktrees
@@ -82,7 +82,7 @@ and creates the SQLite schema. JSON keys: `status`, `config_file`, `data_dir`,
 ### `doctor`
 
 ```text
-autofix doctor
+codemend doctor
 ```
 
 Runs prerequisite checks: Python, Git, repair execution/sandbox guarantee,
@@ -110,7 +110,7 @@ will run on the host and this is not isolation. JSON keys: `status`
 ### `scan`
 
 ```text
-autofix scan [PATH] [--mode|-m report|propose|autofix] [--ref REF]
+codemend scan [PATH] [--mode|-m report|propose|autofix] [--ref REF]
 ```
 
 Scans without modifying files in `report` mode. Captures the base commit SHA and
@@ -136,7 +136,7 @@ files rather than executing repository code.
 ### `run`
 
 ```text
-autofix run [PATH] [--mode|-m report|propose|autofix] [--policy POLICY]
+codemend run [PATH] [--mode|-m report|propose|autofix] [--policy POLICY]
 ```
 
 Runs the scan and, in `propose`/`autofix` mode, attempts only findings that
@@ -165,7 +165,7 @@ attempted and none verified. **Implemented and bounded.**
 ### `status`
 
 ```text
-autofix status RUN_ID
+codemend status RUN_ID
 ```
 
 Prints status, mode, base commit and finding count. Unknown run ID -> exit `2`.
@@ -174,7 +174,7 @@ Prints status, mode, base commit and finding count. Unknown run ID -> exit `2`.
 ### `runs`
 
 ```text
-autofix runs [--limit|-n N]     # default 20
+codemend runs [--limit|-n N]     # default 20
 ```
 
 Lists recent runs newest-first. JSON is a list of run objects. **Implemented.**
@@ -182,7 +182,7 @@ Lists recent runs newest-first. JSON is a list of run objects. **Implemented.**
 ### `findings`
 
 ```text
-autofix findings RUN_ID [--severity|-s LEVEL] [--status STATUS]
+codemend findings RUN_ID [--severity|-s LEVEL] [--status STATUS]
                        [--category CATEGORY] [--scanner ID]
                        [--sort severity|file|rule] [--limit N] [--evidence]
 ```
@@ -194,7 +194,7 @@ redacted excerpt for every source observation. **Implemented.**
 ### `logs`
 
 ```text
-autofix logs RUN_ID [--follow]
+codemend logs RUN_ID [--follow]
 ```
 
 One-shot mode prints stored audit events. `--follow` polls the durable SQLite
@@ -208,7 +208,7 @@ Ctrl-C / closed pipe stops cleanly. **Implemented; streaming tested.**
 ### `repair`
 
 ```text
-autofix repair RUN_ID --finding|-f FINDING_ID
+codemend repair RUN_ID --finding|-f FINDING_ID
 ```
 
 Targets one finding. Checks policy eligibility, refuses unsafe sandbox
@@ -230,7 +230,7 @@ verified path is covered by `tests/integration/test_repair_service_verified.py`.
 ### `verify`
 
 ```text
-autofix verify RUN_ID [--finding|-f FINDING_ID]
+codemend verify RUN_ID [--finding|-f FINDING_ID]
 ```
 
 The real independent gate. It loads the persisted patch and checksum, requires
@@ -255,7 +255,7 @@ attempt verifies. **Implemented and covered by engine + CLI tests.**
 ### `resume`
 
 ```text
-autofix resume RUN_ID
+codemend resume RUN_ID
 ```
 
 Delegates to `LifecycleService.resume_run`, records the checkpoint, and reports
@@ -265,7 +265,7 @@ engine. **Implemented as plumbing.**
 ### `cancel`
 
 ```text
-autofix cancel RUN_ID
+codemend cancel RUN_ID
 ```
 
 Cancels a run and marks active repair attempts cancelled, releasing AutoFix
@@ -274,7 +274,7 @@ worktrees. **Implemented.**
 ### `diff`
 
 ```text
-autofix diff RUN_ID [--finding|-f FINDING_ID]
+codemend diff RUN_ID [--finding|-f FINDING_ID]
 ```
 
 Prints the candidate patch with safe terminal rendering; content is never
@@ -283,7 +283,7 @@ executed. JSON key: `diff`. **Implemented.**
 ### `apply`
 
 ```text
-autofix apply RUN_ID --branch|-b BRANCH
+codemend apply RUN_ID --branch|-b BRANCH
 ```
 
 Applies the run's patch to a **new** Git branch via a temporary worktree and
@@ -297,13 +297,13 @@ The user's active working tree is not touched. JSON keys: `status`, `branch`,
 ### `export patch`
 
 ```text
-autofix export patch RUN_ID --output|-o FILE
+codemend export patch RUN_ID --output|-o FILE
 ```
 
 Writes the run's stored unified diff to a file. There is no `export report`;
 use `report`. **Implemented**, but it does not re-run verification: the exported
 file may be unverified. `apply` is the command that requires persisted
-verification evidence; run `autofix verify` when you need fresh proof.
+verification evidence; run `codemend verify` when you need fresh proof.
 
 ---
 
@@ -312,7 +312,7 @@ verification evidence; run `autofix verify` when you need fresh proof.
 ### `report`
 
 ```text
-autofix report RUN_ID [--format|-f text|json|sarif] [--output|-o FILE]
+codemend report RUN_ID [--format|-f text|json|sarif] [--output|-o FILE]
 ```
 
 Generates a text, JSON or SARIF v2.1.0 report and prints it or writes it to
@@ -321,7 +321,7 @@ Generates a text, JSON or SARIF v2.1.0 report and prints it or writes it to
 ### `clean`
 
 ```text
-autofix clean [--dry-run|--no-dry-run]
+codemend clean [--dry-run|--no-dry-run]
 ```
 
 Removes AutoFix-owned temporary worktrees and expired artifacts. **Dry-run is
@@ -335,7 +335,7 @@ the default.** JSON keys: `dry_run`, `worktrees_removed`, `artifacts_removed`,
 ### `backup create`
 
 ```text
-autofix backup create DESTINATION
+codemend backup create DESTINATION
 ```
 
 Creates a WAL-consistent SQLite snapshot with `VACUUM INTO`, copies artifacts,
@@ -346,7 +346,7 @@ corrupt-checksum and failed-restore preservation cases.
 ### `backup restore`
 
 ```text
-autofix backup restore SOURCE [--force]
+codemend backup restore SOURCE [--force]
 ```
 
 Verifies the manifest and every checksum, validates SQLite integrity/foreign
@@ -360,7 +360,7 @@ swap. JSON adds `bundle_tool_version`, `current_tool_version`, `warnings`.
 ### `db check`
 
 ```text
-autofix db check [--json]
+codemend db check [--json]
 ```
 
 Runs SQLite `integrity_check`, `foreign_key_check`, WAL-mode verification, and
@@ -378,7 +378,7 @@ the container path really works on this host.
 ### `sandbox build`
 
 ```text
-autofix sandbox build [--image NAME]
+codemend sandbox build [--image NAME]
 ```
 
 Builds `docker/sandbox-image/Dockerfile` with `docker build`, tagged as the
@@ -390,7 +390,7 @@ too. There is no host-side fallback build.
 ### `sandbox prove`
 
 ```text
-autofix sandbox prove [--repo PATH] [--image NAME]
+codemend sandbox prove [--repo PATH] [--image NAME]
 ```
 
 Runs a repository's own test suite **inside** the container, through the same
@@ -418,7 +418,7 @@ failing suite.
 ### `sandbox prefetch`
 
 ```text
-autofix sandbox prefetch [--repo PATH] [--wheelhouse DIR]
+codemend sandbox prefetch [--repo PATH] [--wheelhouse DIR]
 ```
 
 Resolves a repository's test dependencies **on the host**, where the network is
@@ -438,7 +438,7 @@ analysis.
 ### `github auth status`
 
 ```text
-autofix github auth status
+codemend github auth status
 ```
 
 Checks `gh auth status`, printing account, protocol and scopes. The token is
@@ -447,7 +447,7 @@ never printed. Exit `7` when not authenticated or `gh` is missing. **Implemented
 ### `github repos`
 
 ```text
-autofix github repos
+codemend github repos
 ```
 
 Lists accessible repositories via `gh repo list --json nameWithOwner`. **Implemented.**
@@ -455,7 +455,7 @@ Lists accessible repositories via `gh repo list --json nameWithOwner`. **Impleme
 ### `github scan`
 
 ```text
-autofix github scan OWNER/REPO [--ref REF] [--mode|-m report|propose|autofix]
+codemend github scan OWNER/REPO [--ref REF] [--mode|-m report|propose|autofix]
 ```
 
 Clones or fetches the repository into the data directory's `github_cache` and
@@ -465,7 +465,7 @@ runs the same core scan pipeline. JSON mirrors `scan` plus the repository.
 ### `github publish`
 
 ```text
-autofix github publish RUN_ID [--draft-pr]
+codemend github publish RUN_ID [--draft-pr]
 ```
 
 Performs a **real** publication after gates pass:
@@ -498,7 +498,7 @@ github.com run was not exercised.** See [`github.md`](github.md).
 ### `config show`
 
 ```text
-autofix config show [--paths]
+codemend config show [--paths]
 ```
 
 Without `--paths`: effective configuration with secrets redacted. With
@@ -507,7 +507,7 @@ Without `--paths`: effective configuration with secrets redacted. With
 ### `config validate`
 
 ```text
-autofix config validate [--config|-c PATH]
+codemend config validate [--config|-c PATH]
 ```
 
 Validates syntax/schema; exit `2` on failure. **Implemented.**
@@ -515,7 +515,7 @@ Validates syntax/schema; exit `2` on failure. **Implemented.**
 ### `policy show`
 
 ```text
-autofix policy show
+codemend policy show
 ```
 
 Prints the active `[policy]` table. **Implemented.**
@@ -523,7 +523,7 @@ Prints the active `[policy]` table. **Implemented.**
 ### `policy validate`
 
 ```text
-autofix policy validate PATH
+codemend policy validate PATH
 ```
 
 Validates a repository policy file (`.autofix.toml`); exit `2` if missing or
@@ -543,10 +543,10 @@ network call. `anthropic` is explicitly unsupported. See [`llm.md`](llm.md).
 
 ## Commands from the spec that do NOT exist
 
-- `autofix export report` - use `autofix report`.
-- `autofix db check` exists; there is no separate `autofix db migrate`.
-- No TUI, web dashboard, hosted API, auto-merge, deploy, or `autofix restore`
-  top-level command (use `autofix backup restore`).
+- `codemend export report` - use `codemend report`.
+- `codemend db check` exists; there is no separate `codemend db migrate`.
+- No TUI, web dashboard, hosted API, auto-merge, deploy, or `codemend restore`
+  top-level command (use `codemend backup restore`).
 
 ## Behaviour gaps in implemented commands
 
@@ -555,13 +555,13 @@ network call. `anthropic` is explicitly unsupported. See [`llm.md`](llm.md).
 | `repair` / `verify` | Require a usable sandbox: `docker` only with CLI + daemon + configured image, else the fail-closed preflight refuses; `process` is trusted-local, not isolation. The container path was proven on the machine this was built on - the image was built and a real repository suite ran inside it (`tests/integration/test_sandbox_container_real.py`, `tests/integration/test_sandbox_prove_real.py`); no adversarial escape attempt has been made against the container boundary |
 | `github publish` | The push is proven over a real transport against a local bare remote (`tests/integration/test_github_publish_local_push.py`); only the `gh` CLI boundary is stubbed, so the GitHub API and the PR step are not exercised against live github.com |
 | `resume` | Checkpoint plumbing only; does not replay a full queue |
-| `report` / `export patch` | Do not re-run verification; pair with `autofix verify` |
+| `report` / `export patch` | Do not re-run verification; pair with `codemend verify` |
 | LLM providers | No live-vendor validation, cost enforcement, or Anthropic support |
 | `run` | One attempt per eligible finding per invocation; no multi-attempt retry loop |
 
 ---
 
-# RepoFixOS command contract
+# CodeMend command contract
 
 The proposal (section 5.1) names a command contract. It is implemented in
 `src/autofix_os/cli/spec_commands.py` and is additive: the older commands
@@ -569,16 +569,16 @@ above still work and now honour the same global options.
 
 | Command | Purpose | Writes source code? |
 |---|---|---:|
-| `repofix audit PATH` | Run a named audit profile and produce ranked findings | No |
-| `repofix plan RUN_ID` | Show the ordered repair plan with risk tier and required checks | No |
-| `repofix fix PATH` | Generate and validate candidate patches in an isolated worktree | Worktree only |
-| `repofix accept RUN_ID --branch NAME` | Transfer a verified patch to a repair branch | Yes, after approval |
-| `repofix reject RUN_ID` | Mark a candidate rejected, optionally removing its worktree | No |
-| `repofix history` | List prior runs with their outcome | No |
-| `repofix purge` | Preview and remove expired artifacts under the retention policy | Selected artifacts only |
-| `repofix github audit OWNER/REPO` | Audit a remote repository | No |
-| `repofix github fix OWNER/REPO` | Prepare a repair branch locally; never pushes | Local workspace only |
-| `repofix github pr RUN_ID` | Preview a pull request; creates it only with `--create` | Remote write only when permitted |
+| `codemend audit PATH` | Run a named audit profile and produce ranked findings | No |
+| `codemend plan RUN_ID` | Show the ordered repair plan with risk tier and required checks | No |
+| `codemend fix PATH` | Generate and validate candidate patches in an isolated worktree | Worktree only |
+| `codemend accept RUN_ID --branch NAME` | Transfer a verified patch to a repair branch | Yes, after approval |
+| `codemend reject RUN_ID` | Mark a candidate rejected, optionally removing its worktree | No |
+| `codemend history` | List prior runs with their outcome | No |
+| `codemend purge` | Preview and remove expired artifacts under the retention policy | Selected artifacts only |
+| `codemend github audit OWNER/REPO` | Audit a remote repository | No |
+| `codemend github fix OWNER/REPO` | Prepare a repair branch locally; never pushes | Local workspace only |
+| `codemend github pr RUN_ID` | Preview a pull request; creates it only with `--create` | Remote write only when permitted |
 
 `report`, `diff` and `verify` accept the alias `latest` for the run id, and
 `report --format markdown` produces a Markdown report alongside `text`,

@@ -1,21 +1,22 @@
-# AutoFix OS / RepoFixOS
+# CodeMend
+
+**Detect. Repair. Verify.**
 
 **Terminal-first, local-first code analysis and independently verified repair.**
 
-AutoFix OS is a command-line tool that scans a repository for defects,
+CodeMend is a command-line tool that scans a repository for defects,
 vulnerabilities and secrets, records what it found in a durable local state
 store, and - in repair modes - attempts a bounded, policy-controlled fix inside
 a disposable Git worktree. There is no server and no browser UI: the product is
 the command, its output, its exit codes, and the state it keeps.
 
-> **RepoFixOS audits a repository, prioritizes evidence-backed findings, and
+> **CodeMend audits a repository, prioritizes evidence-backed findings, and
 > can prepare candidate fixes in an isolated workspace. It verifies proposed
 > changes using configured checks and provides a reviewable report. It does not
 > guarantee detection of every defect, and it will not push, merge, deploy, or
 > perform destructive operations without explicit authorization.**
 
-The command is installed as both `repofix` (the canonical name) and
-`autofix`. They are the same program.
+The canonical command is `codemend`. The legacy `repofix` and `autofix` commands remain aliases. Existing configuration, environment variables and local state paths retain their original identifiers for compatibility.
 
 This README describes what the code **actually does today**. Where a capability
 is incomplete, it says so next to the feature because spec section 19 item 5
@@ -32,7 +33,7 @@ unless it was run and tested.
 > runtime. The container path was proven on the machine this was built on: the
 > image was built, a real repository suite ran inside it
 > (`tests/integration/test_sandbox_container_real.py`,
-> `tests/integration/test_sandbox_prove_real.py`), and `autofix sandbox prove`
+> `tests/integration/test_sandbox_prove_real.py`), and `codemend sandbox prove`
 > exercises the same production path on demand. What that proof does not cover:
 > no adversarial escape attempt has been made against the container boundary,
 > and the image carries the tool set, not a project's dependencies. Read
@@ -75,11 +76,11 @@ The `[dev]` extra adds pytest, Ruff and mypy. Runtime-only install:
 python -m pip install -e .
 ```
 
-Either installs the `autofix` console script, declared in `pyproject.toml` as:
+Either installs the `codemend` console script, declared in `pyproject.toml` as:
 
 ```toml
 [project.scripts]
-autofix = "autofix_os.cli.main:main"
+codemend = "autofix_os.cli.main:main"
 ```
 
 Without an install, run the module directly:
@@ -96,8 +97,8 @@ PYTHONPATH=src python -m autofix_os.cli.main --help
 Verify the install:
 
 ```text
-$ autofix version
-AutoFix OS version 0.1.0
+$ codemend version
+CodeMend version 0.1.0
 ```
 
 ---
@@ -110,7 +111,7 @@ AutoFix OS version 0.1.0
 | Git | **Required** | Base SHA capture, worktrees, apply and publication |
 | Scanner binaries | **Required for the validated matrix** | `ruff`, `mypy`, `bandit`, `pip-audit`, `detect-secrets`; a missing scanner is exit `4`, never clean |
 | Docker | Required for the default `sandbox.runtime = "docker"` | The CLI, a running daemon and the configured image must all be present, or repair refuses before any side effect. `process` is an explicit trusted-local opt-in |
-| GitHub CLI (`gh`) | Optional | Only for `autofix github ...`; auth is owned by `gh` |
+| GitHub CLI (`gh`) | Optional | Only for `codemend github ...`; auth is owned by `gh` |
 | LLM provider | Optional | No model by default (`none`); `openai`, `custom` and `ollama` require consent; `mock` is an explicit opt-in for tests |
 
 The authoritative matrix is in
@@ -122,26 +123,26 @@ The authoritative matrix is in
 
 ```bash
 # 1. Check prerequisites. Exit non-zero when a required control is unavailable.
-autofix doctor
+codemend doctor
 
 # 2. Create config, directories and the SQLite schema.
-autofix init
+codemend init
 
 # 3. See where state lives.
-autofix config show --paths
+codemend config show --paths
 
 # 4. Report-only scan of the current repository (never modifies files).
-autofix scan .
+codemend scan .
 
 # 5. Inspect the run.
-autofix runs --limit 10
-autofix status <RUN_ID>
-autofix findings <RUN_ID> --severity high
-autofix findings <RUN_ID> --evidence
+codemend runs --limit 10
+codemend status <RUN_ID>
+codemend findings <RUN_ID> --severity high
+codemend findings <RUN_ID> --evidence
 
 # 6. Inspect stored audit events (or stream new ones).
-autofix logs <RUN_ID>
-autofix logs <RUN_ID> --follow
+codemend logs <RUN_ID>
+codemend logs <RUN_ID> --follow
 ```
 
 `scan` prints a run ID and a summary, and exits `3` if a finding met the
@@ -160,15 +161,15 @@ mean the repository is secure or bug-free.
 #   [sandbox]
 #   runtime = "process"
 
-autofix repair <RUN_ID> --finding <FINDING_ID>
-autofix verify <RUN_ID>                 # independent re-check from persisted state
-autofix diff <RUN_ID> --finding <FINDING_ID>
+codemend repair <RUN_ID> --finding <FINDING_ID>
+codemend verify <RUN_ID>                 # independent re-check from persisted state
+codemend diff <RUN_ID> --finding <FINDING_ID>
 
 # Export the stored patch. This does not re-run verification, so the file
 # may be unverified. `apply` is the command that enforces verification: it
 # refuses unless persisted evidence says the patch was verified.
-autofix export patch <RUN_ID> --output fix.patch
-autofix apply <RUN_ID> --branch autofix/fix-<FINDING_ID> --approver <you>
+codemend export patch <RUN_ID> --output fix.patch
+codemend apply <RUN_ID> --branch autofix/fix-<FINDING_ID> --approver <you>
 ```
 
 `apply` records an approval for the exact patch digest (the same SHA-256 the
@@ -183,47 +184,47 @@ Repair eligibility is constrained by policy: `allowed_repair_categories`
 defaults to `code_quality`, `lint`, `formatting`, `type_error`; confidence must
 be `high`; and categories such as `auth`, `crypto`, `secrets`, `migration`,
 `ci`, `deploy` and `infra` are treated as high risk and are not auto-repaired.
-`autofix run --mode autofix` attempts only policy-eligible findings, at most
+`codemend run --mode autofix` attempts only policy-eligible findings, at most
 `resources.total_findings_cap` per run.
 
 Every command is documented in [`docs/cli-reference.md`](docs/cli-reference.md).
 
 ---
 
-## The RepoFixOS command contract
+## The CodeMend command contract
 
-The proposal in [`RepoFixOS.md`](RepoFixOS.md) names a command contract. It is
+The proposal in [`CodeMend.md`](CodeMend.md) names a command contract. It is
 implemented and additive - the older commands still work.
 
 ```bash
 # Read-only audit under a named profile
-repofix audit . --profile production
+codemend audit . --profile production
 
 # What would be repaired, in what order, at what risk tier
-repofix plan latest
+codemend plan latest
 
 # Generate candidate patches in an isolated worktree (nothing is accepted)
-repofix fix . --mode assist --max-attempts 3 --time-budget 30m
+codemend fix . --mode assist --max-attempts 3 --time-budget 30m
 
 # Inspect, re-verify, and accept explicitly
-repofix diff latest
-repofix verify latest
-repofix accept latest --branch repofix/fix-2026-10-20 --yes
+codemend diff latest
+codemend verify latest
+codemend accept latest --branch repofix/fix-2026-10-20 --yes
 
 # Or reject the candidate
-repofix reject latest
+codemend reject latest
 
 # Reports: markdown, json and SARIF
-repofix report latest --format markdown
+codemend report latest --format markdown
 
 # History and retention
-repofix history
-repofix purge --dry-run
+codemend history
+codemend purge --dry-run
 
 # Remote repository, without any remote write
-repofix github audit owner/repository --ref main
-repofix github fix owner/repository --ref main
-repofix github pr latest --base main          # preview only
+codemend github audit owner/repository --ref main
+codemend github fix owner/repository --ref main
+codemend github pr latest --base main          # preview only
 ```
 
 Modes are `audit` (read-only), `assist` (candidates, no acceptance),
@@ -255,7 +256,7 @@ policy, the risk tiers and the approval gates.
 6. Computes the exit code from the policy threshold and scanner failures,
    records `scan_completed`, and prints a summary.
 
-Findings land in SQLite and are inspectable with `autofix runs`, `status`,
+Findings land in SQLite and are inspectable with `codemend runs`, `status`,
 `findings`, `logs`, `report`, and `diff`.
 
 ---
@@ -294,7 +295,7 @@ the patch is rejected unless it is *less frequent* than the recorded baseline
 `scanners.enabled` makes the new-findings check `inconclusive`, never
 `not_applicable`; and a task already in a terminal state (`cancelled`,
 `timed_out`) is not forced out of it by a later verification outcome.
-`autofix verify` re-runs this gate from persisted state alone; it is not a
+`codemend verify` re-runs this gate from persisted state alone; it is not a
 prettier `diff` viewer.
 
 The user's active working tree is never edited. Patch export only writes the
@@ -346,7 +347,7 @@ adapters; only Python has a validated multi-tool matrix - see
 
 ## Data sharing and LLM providers
 
-AutoFix OS ships three LLM modes:
+CodeMend ships three LLM modes:
 
 - **`none` (default)** - no model is contacted. Scanning, the deterministic
   fixers and the verification gate work fully without a model, and a repair that
@@ -395,10 +396,10 @@ Full contract and residual gaps: [`docs/llm.md`](docs/llm.md).
 ## GitHub publication
 
 ```bash
-autofix github auth status
-autofix github repos
-autofix github scan OWNER/REPO --ref main --mode report
-autofix github publish RUN_ID --draft-pr
+codemend github auth status
+codemend github repos
+codemend github scan OWNER/REPO --ref main --mode report
+codemend github publish RUN_ID --draft-pr
 ```
 
 `github publish` now performs a real publication after all gates pass:
@@ -457,7 +458,7 @@ What is implemented and tested:
 - **Protected-file invariant** - a repair patch cannot modify or delete the
   tests, CI workflows, security policy or lint/type configuration that grade it
   (`verification/engine.py`).
-- **Apply requires evidence** - `autofix apply` refuses unless the patch
+- **Apply requires evidence** - `codemend apply` refuses unless the patch
   artifact and attempt are recorded `verified` and the finding `repaired`.
 
 Read the full detail and gaps in [`docs/security.md`](docs/security.md) and
@@ -479,16 +480,16 @@ code and tests.
    mounts, env) is asserted. The image that carries the tools is built from
    `docker/sandbox-image/Dockerfile` (`autofix-sandbox:scanner-tools`), and a tool
    the image lacks is reported as unavailable, never as clean.
-   The path is provable on demand: `autofix sandbox build` builds the image and
-   `autofix sandbox prove --repo PATH` runs a repository's own suite inside the
+   The path is provable on demand: `codemend sandbox build` builds the image and
+   `codemend sandbox prove --repo PATH` runs a repository's own suite inside the
    container through the same preflight and executor the repair uses (exit `0`
    only when it really ran there). It was proven on the machine this was built
    on -- the image was built and the real-container tests ran instead of
    skipping. The image denies network and the root filesystem is read-only, so a
    repository with its own dependencies needs an image that carries them:
-   `autofix sandbox build-image --repo PATH` builds a **derived image** from
+   `codemend sandbox build-image --repo PATH` builds a **derived image** from
    the prefetched wheelhouse with `--no-index --find-links --require-hashes`
-   and no network, and `autofix sandbox prefetch --repo PATH` fills that
+   and no network, and `codemend sandbox prefetch --repo PATH` fills that
    wheelhouse in a disposable container (the host never fetches a
    dependency). Without them the proof says "the suite could not be
    collected inside the image" rather than reporting a failing suite.
@@ -560,7 +561,7 @@ code and tests.
 15. **The manifest anchors the image, but the wheels are only as good as the
     operator's own lock.** `scanner-versions.toml` records the base image's
     `sha256` digest, the derived image is built `FROM <image>@sha256:...`, a
-    moved base is refused, and `autofix doctor` compares the local image's
+    moved base is refused, and `codemend doctor` compares the local image's
     digest with the manifest's. The wheels' hashes are the operator's own
     lock: nothing outside this machine signs them.
 
@@ -575,7 +576,7 @@ statement that the repository is secure or bug-free.
 State lives outside the repository, in a `platformdirs`-resolved data directory:
 
 ```bash
-autofix config show --paths
+codemend config show --paths
 ```
 
 The SQLite database runs in **WAL mode**, so the database and its WAL/SHM files
@@ -583,9 +584,9 @@ belong together. Use the built-in, checksummed backup rather than copying the
 live DB file:
 
 ```bash
-autofix backup create ./backup-2026-10-19
-autofix backup restore ./backup-2026-10-19 --force
-autofix db check
+codemend backup create ./backup-2026-10-19
+codemend backup restore ./backup-2026-10-19 --force
+codemend db check
 ```
 
 `backup create` uses `VACUUM INTO` for a WAL-consistent snapshot, copies
@@ -617,12 +618,12 @@ Prefer the installed `autofix` entry point.
 remove its name from `scanners.enabled`.
 
 **Scan exits `3`.** A finding met `policy.failure_severity_threshold` (default
-`high`). Inspect with `autofix findings <RUN_ID>` or raise the threshold.
+`high`). Inspect with `codemend findings <RUN_ID>` or raise the threshold.
 
 **Scan exits `4`.** At least one required scanner failed, timed out or was
 unavailable. Read the printed gaps and the run's `error_summary`.
 
-**`autofix verify` exits `5`.** At least one required check failed or was
+**`codemend verify` exits `5`.** At least one required check failed or was
 inconclusive. Run it without `--json` to see the check table; do not treat the
 patch as verified.
 
@@ -631,7 +632,7 @@ verified attempt, an exact/current base SHA, a dedicated `autofix/...` branch,
 and publication enabled for the repository.
 
 **Worktree/artifact directories grow.** Worktrees are removed after each
-attempt. `autofix clean` (dry-run by default) removes leftovers and expired
+attempt. `codemend clean` (dry-run by default) removes leftovers and expired
 artifacts; add `--no-dry-run` to actually delete.
 
 More operational detail: [`docs/operations.md`](docs/operations.md).
@@ -655,7 +656,7 @@ More operational detail: [`docs/operations.md`](docs/operations.md).
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Dev setup, gate commands, PR expectations |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history and the known-gaps list |
 
-The authoritative specification is `autofix_os_terminal_production_spec.md` in
+The authoritative specification is `codemend_terminal_production_spec.md` in
 the repository root. Where code and spec disagree, this README describes the
 code as it is and records the disagreement as a gap.
 

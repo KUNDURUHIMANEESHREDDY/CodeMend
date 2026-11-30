@@ -1,4 +1,4 @@
-"""Configuration schemas for AutoFix OS / RepoFixOS.
+"""Configuration schemas for CodeMend.
 
 Every section named in the proposal's example configuration is implemented
 here, and unknown keys are rejected rather than ignored. Silently dropping a

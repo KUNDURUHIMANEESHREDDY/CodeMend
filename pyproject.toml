@@ -3,7 +3,7 @@ requires = ["setuptools>=84.1.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "autofix-os"
+name = "codemend"
 version = "0.1.0"
 description = "Terminal-first autonomous repository analysis and independently verified code repair."
 readme = "README.md"
@@ -51,9 +51,9 @@ dependencies = [
 ]
 
 [project.scripts]
+codemend = "autofix_os.cli.main:main"
 autofix = "autofix_os.cli.main:main"
-# The proposal's canonical CLI name (spec section 5.1). Both entry points run
-# the same program; ``repofix`` is the name the documentation uses.
+# Legacy command aliases retained for compatibility.
 repofix = "autofix_os.cli.main:main"
 
 [project.optional-dependencies]
@@ -76,7 +76,7 @@ scanners = [
 ]
 # Everything needed to reproduce the Phase 2 acceptance gate end to end.
 phase2 = [
-    "autofix-os[dev,scanners]",
+    "codemend[dev,scanners]",
 ]
 
 [tool.setuptools.packages.find]

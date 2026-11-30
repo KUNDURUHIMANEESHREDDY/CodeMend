@@ -1,4 +1,4 @@
-"""Scanner adapter contract for AutoFix OS (Phase 2).
+"""Scanner adapter contract for CodeMend (Phase 2).
 
 This module is the *frozen seam* between the detection engine and every scanner
 implementation. Adapters must not re-invent status semantics, severity mapping,

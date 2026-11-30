@@ -1,4 +1,4 @@
-"""Platform-aware paths for AutoFix OS configuration, data, and artifacts."""
+"""Platform-aware paths for CodeMend configuration, data, and artifacts."""
 
 from __future__ import annotations
 

@@ -1,6 +1,6 @@
-"""OpenAI-compatible HTTP provider for AutoFix OS.
+"""OpenAI-compatible HTTP provider for CodeMend.
 
-This module is the *only* place in AutoFix OS that performs outbound LLM
+This module is the *only* place in CodeMend that performs outbound LLM
 network I/O. It targets the widely implemented ``POST {base_url}/chat/completions``
 contract used by OpenAI, Ollama's OpenAI-compatible API, vLLM, LM Studio, and
 other self-hosted gateways.
@@ -88,7 +88,7 @@ DEFAULT_MAX_OUTPUT_BYTES = 262_144
 DEFAULT_TOKEN_BUDGET = 100_000
 
 _SYSTEM_PROMPT = (
-    "You are AutoFix OS, a defensive code-repair assistant. "
+    "You are CodeMend, a defensive code-repair assistant. "
     "Reply with exactly one JSON object and no prose, markdown fences, or comments."
 )
 

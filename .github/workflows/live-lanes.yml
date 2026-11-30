@@ -91,7 +91,7 @@ jobs:
           git checkout -B autofix/live-contract-check origin/main
           ('live contract check ' + (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')) | Set-Content -Path '.autofix-live-contract-check.txt' -Encoding ascii
           git add .autofix-live-contract-check.txt
-          git -c user.name='AutoFix OS CI' -c user.email='ci@autofix-os.invalid' commit -m 'chore: live contract check marker'
+          git -c user.name='CodeMend CI' -c user.email='ci@autofix-os.invalid' commit -m 'chore: live contract check marker'
           git push origin autofix/live-contract-check
 
       - name: Live GitHub contract - a real draft pull request
@@ -129,7 +129,7 @@ jobs:
           if (Get-Command gh -ErrorAction SilentlyContinue) {
             $prs = gh pr list --head autofix/live-contract-check --state open --json number --jq '.[].number' 2>$null
             foreach ($pr in $prs) {
-              gh pr close $pr --comment 'Closed by the AutoFix OS live lane.' 2>$null
+              gh pr close $pr --comment 'Closed by the CodeMend live lane.' 2>$null
             }
           }
           git push origin --delete autofix/live-contract-check 2>$null

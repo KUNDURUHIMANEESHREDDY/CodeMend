@@ -9,7 +9,7 @@ def get_dashboard_html() -> str:
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AutoFix OS — Autonomous Codebase Analysis & Repair</title>
+    <title>CodeMend — Autonomous Codebase Analysis & Repair</title>
     <style>
         :root {
             --bg: #0f172a;

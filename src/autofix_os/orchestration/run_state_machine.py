@@ -89,7 +89,7 @@ AGENT = "agent"
 OPERATOR = "operator"
 SYSTEM = "system"
 
-#: Operating modes from RepoFixOS section 3.
+#: Operating modes from CodeMend section 3.
 MODE_AUDIT = "audit"
 MODE_ASSIST = "assist"
 MODE_SAFE_AUTO = "safe-auto"

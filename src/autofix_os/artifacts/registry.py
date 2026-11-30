@@ -1,4 +1,4 @@
-"""Artifact storage, hashing, and retention registry for AutoFix OS."""
+"""Artifact storage, hashing, and retention registry for CodeMend."""
 
 from __future__ import annotations
 

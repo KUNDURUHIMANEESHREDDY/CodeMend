@@ -1,4 +1,4 @@
-# AutoFix OS — Production Engineering Specification
+# CodeMend — Production Engineering Specification
 
 > **Document type:** Product requirements + architecture + implementation contract  
 > **Target:** Production-oriented autonomous code analysis and repair platform  
@@ -10,14 +10,14 @@
 
 ## 1. Product definition
 
-AutoFix OS is a software-engineering platform that analyzes a repository, identifies and prioritizes defects, investigates root causes, prepares repairs in an isolated environment, runs independent verification, and produces an auditable patch or GitHub pull request.
+CodeMend is a software-engineering platform that analyzes a repository, identifies and prioritizes defects, investigates root causes, prepares repairs in an isolated environment, runs independent verification, and produces an auditable patch or GitHub pull request.
 
 It must do more than generate recommendations. For eligible findings, it should carry out a bounded repair workflow and report whether the change was **verified**, **partially verified**, **rejected**, or **left unresolved**.
 
 ### 1.1 Supported operating modes
 
-1. **Local mode:** The user selects a local Git repository. AutoFix OS reads repository state and creates changes only inside a system-owned worktree or sandbox. It must not overwrite the user's existing working tree or uncommitted changes.
-2. **GitHub mode:** The user authorizes a specific repository. AutoFix OS analyzes a defined commit, creates a repair branch from that exact base, and may open a pull request after policy and verification checks pass.
+1. **Local mode:** The user selects a local Git repository. CodeMend reads repository state and creates changes only inside a system-owned worktree or sandbox. It must not overwrite the user's existing working tree or uncommitted changes.
+2. **GitHub mode:** The user authorizes a specific repository. CodeMend analyzes a defined commit, creates a repair branch from that exact base, and may open a pull request after policy and verification checks pass.
 3. **CI mode (later release):** A GitHub webhook or CI job requests a scan for a commit or pull request. Webhook-triggered runs must be authenticated, idempotent, rate-limited, and scoped to authorized repositories.
 4. **Report-only mode:** Scan and report findings without attempting changes.
 5. **Propose-only mode:** Generate patches for review, but do not publish or accept them automatically.
@@ -40,7 +40,7 @@ All modes must use the same repository abstraction, finding model, repair state 
 
 - No system can guarantee discovery of every bug or vulnerability.
 - A passing build is not proof that a finding is fixed.
-- AutoFix OS must not deploy application code to production automatically in the initial release.
+- CodeMend must not deploy application code to production automatically in the initial release.
 - The initial release must not merge repair pull requests into protected branches automatically.
 - The LLM must not make its own changes exempt from verification or safety policy.
 - The platform is not a substitute for an organization's security program, threat modeling, incident response, or human review of high-impact changes.
@@ -103,7 +103,7 @@ The API must remain responsive while scans and repair attempts run. No scanner, 
 
 1. The user connects GitHub using a GitHub App or an appropriately scoped authorization flow.
 2. The user chooses a repository and target branch/commit.
-3. AutoFix OS records the exact base SHA and the granted permissions.
+3. CodeMend records the exact base SHA and the granted permissions.
 4. The repository is fetched using a scoped, short-lived credential where supported.
 5. The analysis and repair workflow runs in the same sandbox architecture used by local mode.
 6. A verified patch can be pushed to a new branch only if policy permits it.
@@ -256,7 +256,7 @@ Avoid introducing Kubernetes, a service mesh, or multiple databases until scale 
 - Canonicalize paths and resolve symlinks before access decisions.
 - Reject system directories, home-wide paths, temporary root directories, and paths outside allowed roots unless an administrator explicitly configures them.
 - The service account must not run as a privileged administrator/root account.
-- Repository writes occur only in an AutoFix OS-managed clone/worktree. Export/apply actions must be explicit and confirm the destination.
+- Repository writes occur only in an CodeMend-managed clone/worktree. Export/apply actions must be explicit and confirm the destination.
 
 ### 6.3 GitHub authorization
 
@@ -267,7 +267,7 @@ Avoid introducing Kubernetes, a service mesh, or multiple databases until scale 
 - Store installation metadata, not long-lived plaintext personal access tokens.
 - Protect tokens using an approved secret manager or encrypted-at-rest credential store, with rotation and revocation support.
 - Use short-lived credentials where available; never pass GitHub credentials into the execution sandbox.
-- Publish only to an AutoFix OS-generated branch with a name tied to the repair run.
+- Publish only to an CodeMend-generated branch with a name tied to the repair run.
 - Never force-push or write directly to the default/protected branch.
 - Before PR creation, verify current base SHA, destination repository, changed paths, patch size, and required verification state.
 
@@ -314,7 +314,7 @@ Repository content is untrusted data, including README files, comments, test out
 - Provide the model a limited, typed tool interface; do not expose an unrestricted shell or arbitrary host APIs.
 - Require a policy check before each mutating action and before commands execute.
 - Keep credentials and unrelated repository data out of model context.
-- Prevent the model from changing AutoFix OS policy, scanner settings, sandbox restrictions, verification requirements, or its own permission scopes.
+- Prevent the model from changing CodeMend policy, scanner settings, sandbox restrictions, verification requirements, or its own permission scopes.
 - Validate model tool arguments against schemas and re-check all file paths server-side.
 - Cap model calls, tool calls, patch size, files changed, retries, input/output tokens, and cost per run.
 - Treat tool output and retrieved code as untrusted evidence; quote and delimit it in prompts so it is not confused with instructions.
@@ -1007,7 +1007,7 @@ All defaults must be configurable by administrators, but production must start c
 
 ## 22. Definition of production-ready
 
-AutoFix OS may be described as production-ready only when all of the following are true for a documented, bounded support matrix:
+CodeMend may be described as production-ready only when all of the following are true for a documented, bounded support matrix:
 
 - Local repository scans work end to end without modifying the user's active worktree.
 - GitHub integration supports selected repositories and least-privilege access.
