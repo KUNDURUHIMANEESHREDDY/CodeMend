@@ -422,8 +422,12 @@ def _resolve_on_host(
     distribution: no build backend runs on the host either.
     """
     interpreter = python or sys.executable
+    wheelhouse.mkdir(parents=True, exist_ok=True)
     argv = [
         interpreter,
+        # -P keeps the working directory off sys.path: `python -m pip` would
+        # otherwise import a repository-controlled pip.py as the operator.
+        "-P",
         "-m",
         "pip",
         "download",
@@ -441,7 +445,9 @@ def _resolve_on_host(
         *(pin.spec for pin in pins),
     ]
     env = build_child_env()
-    result = (runner or _host_runner)(argv, repo, env)
+    # A neutral cwd: the repository is untrusted input, never the place the
+    # resolver is started from.
+    result = (runner or _host_runner)(argv, wheelhouse, env)
     return (result.exit_code, (result.stderr or "") + (result.stdout or ""))
 
 
