@@ -19,7 +19,6 @@ from autofix_os.sandbox.prove import (
     DERIVED_LOCK_NAME,
     build_derived_image,
     derived_image_name,
-    manifest_image_digest,
 )
 
 BASE_IMAGE = DEFAULT_IMAGE
@@ -93,15 +92,14 @@ def test_the_derived_image_carries_the_tools_and_the_dependencies(
 
 
 def test_the_build_refuses_a_base_whose_digest_does_not_match(
-    docker_daemon: None, tmp_path: Path
+    docker_daemon: None, local_base_digest: str, tmp_path: Path
 ) -> None:
-    """A base the manifest does not anchor is refused, with both digests named."""
+    """A base the expected digest does not anchor is refused, with both digests named."""
     from autofix_os.domain.errors import SandboxError
 
     repo = tmp_path / "demo-repo"
     repo.mkdir()
     house = _wheelhouse(tmp_path)
-    expected = manifest_image_digest()
     other = "sha256:" + "00" * 32
 
     with pytest.raises(SandboxError) as excinfo:
@@ -109,16 +107,20 @@ def test_the_build_refuses_a_base_whose_digest_does_not_match(
 
     message = str(excinfo.value)
     assert other in message
-    assert expected in message
+    assert local_base_digest in message
 
 
-def test_the_derived_image_is_not_the_base_image(docker_daemon: None, tmp_path: Path) -> None:
+def test_the_derived_image_is_not_the_base_image(
+    docker_daemon: None, local_base_digest: str, tmp_path: Path
+) -> None:
     """A derived image has its own name: the base image is never overwritten."""
     repo = tmp_path / "demo-repo"
     repo.mkdir()
     house = _wheelhouse(tmp_path)
 
-    plan = build_derived_image(repo, house, base_image=BASE_IMAGE)
+    plan = build_derived_image(
+        repo, house, base_image=BASE_IMAGE, expected_digest=local_base_digest
+    )
 
     assert plan.image != BASE_IMAGE
     assert "derived-" in plan.image
