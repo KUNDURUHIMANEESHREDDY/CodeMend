@@ -12,6 +12,15 @@ Gate status: **not yet met** - all High findings are fixed, but Medium findings
 remain (listed below with dispositions). P0.2 stays open until they are fixed or
 explicitly accepted by the operator.
 
+Update after the first CI pass on `main`: also fixed with regression tests -
+configured container memory/CPU/PID limits are now wired into the policy,
+`docker run` uses `--pull never`, mounts that *contain* a sensitive path (home,
+root, `/etc`, the Docker socket) are rejected, rendered patch diffs are
+redacted in both human and JSON output, and the FastAPI session dependency
+closes its session (a leaked pooled connection exhausted the pool on macOS CI).
+The cross-platform cleanup tests were made platform-explicit after CI caught
+Windows/POSIX assumptions.
+
 ## Fixed (with regression tests)
 
 | Severity | Finding | Fix | Commit |
