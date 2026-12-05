@@ -124,6 +124,21 @@ One reported failure (`test_pr_review_workflow`) was a mid-run artifact: the tes
 
 The 39 skips are environmental/opt-in, not silent passes: 13 require real Phase-2 scanner binaries, 9 require POSIX `dir_fd`/`fsync`, 2 require POSIX process-group kill, 2 need the optional `kaldrax` module, 2 need the `bandit` binary, 2 need the `detect-secrets` binary, and the live-provider/live-PR tests require explicit env flags and credentials.
 
+### 8. P0.2 security-boundary audit (in progress)
+
+Four independent read-only audits (host processes, Docker, secrets, filesystem/state) were consolidated into `docs/security/p02-boundary-audit-2026-12-05.md`. All four High findings found by the audits are fixed with regression tests:
+
+| High finding | Fix | Commit |
+| --- | --- | --- |
+| Host cleanup could delete outside the worktree via C-quoted `git status` | `git status -z`, lexical validation, `lstat`-based deletion | `d1c37f7` |
+| Restored-DB `Artifact.path` used unconfined for read/export/delete/copy | `confine_to_root` in registry, lifecycle and backup | `6ee02dc`, `72ed027` |
+| Docker timeout left the container running with the worktree mounted | Named containers + `docker rm -f` on timeout/cancel | `d9c3221` |
+| Host resolver ran `python -m pip` with the repository as cwd | Neutral cwd + `-P` | `2e6e699` |
+
+Also fixed: candidate-influenceable JUnit XML parsing (bounded, no-follow, no DTD/entities) and redaction of JSON-quoted keys (`089c2d7`).
+
+Local scanner evidence: `bandit` 5 medium (1 real, now fixed; 4 triaged false positives/acceptable), `detect-secrets` false positives only, `pip-audit` clean on both locks and the environment, real Docker escape suite 17 passed. The P0.2 gate is **not** yet met: Medium findings (image pinning at run time, mount allowlist, resource-limit wiring, scan host fallback, output buffering, unredacted diff display, raw stderr in errors, file permissions, bare executable resolution, ruff target validation) remain open with dispositions recorded in the audit document.
+
 ## Blocked / environment gaps
 
 - **Live lanes:** no listener on `localhost:20128` and no valid `sk-or-v1-…` credential. BLOCKED, not PASS/FAIL. The live GitHub contract lane passes independently.
