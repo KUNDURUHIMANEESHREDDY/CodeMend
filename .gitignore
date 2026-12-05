@@ -37,3 +37,9 @@ _map_cites.py
 # Artefacts of a local/CI run of the Phase 2 acceptance gate.
 phase2-gate.txt
 phase2-smoke.txt
+
+# Local verification scratch (worktree-only; never commit these).
+.wheel-venv/
+dist_wt_p01/
+gitleaks_artifact/
+pytest_*.log
