@@ -33,21 +33,25 @@ def test_untracked_paths_rejects_traversal_and_absolute_entries(
 ) -> None:
     worktree = tmp_path / "wt"
     worktree.mkdir()
-    output = "\0".join(
-        [
-            "?? good.txt",
-            "?? ../escape.txt",
-            "?? sub/../../escape2.txt",
-            "?? C:/Windows/escape3.txt",
-            "?? nested/ok.txt",
-            "",
-        ]
-    )
+    entries = [
+        "?? good.txt",
+        "?? ../escape.txt",
+        "?? sub/../../escape2.txt",
+        "?? nested/ok.txt",
+        "",
+    ]
+    expected = {"good.txt", "nested/ok.txt"}
+    if os.name != "nt":
+        # A drive-letter path is only absolute on Windows; on POSIX the colon
+        # is an ordinary filename character inside the worktree.
+        entries.insert(3, "?? C:/Windows/escape3.txt")
+        expected.add("C:/Windows/escape3.txt")
+    output = "\0".join(entries)
     monkeypatch.setattr(engine_module, "run_command", lambda *a, **k: _status(output))
 
     paths = engine_module.VerificationEngine._untracked_paths(worktree)
 
-    assert paths == {"good.txt", "nested/ok.txt"}
+    assert paths == expected
 
 
 def test_cleanup_does_not_follow_a_symlink_out_of_the_worktree(

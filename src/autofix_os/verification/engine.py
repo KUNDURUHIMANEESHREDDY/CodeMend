@@ -290,6 +290,10 @@ def _read_untrusted_report(path: Path) -> bytes | None:
     """
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
+        # O_NOFOLLOW does not exist on Windows, where lstat still reports a
+        # symlink/reparse point. Reject it before the open can follow it.
+        if stat.S_ISLNK(path.lstat().st_mode):
+            return None
         descriptor = os.open(path, flags)
     except OSError:
         return None
