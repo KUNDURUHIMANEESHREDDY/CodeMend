@@ -21,6 +21,14 @@ closes its session (a leaked pooled connection exhausted the pool on macOS CI).
 The cross-platform cleanup tests were made platform-explicit after CI caught
 Windows/POSIX assumptions.
 
+Further fixes in the same pass: container output is captured into temporary
+files and only a bounded head is read back (a repository test can no longer
+OOM the host); Windows no longer resolves bare executable names from the
+repository working directory (`NODEFAULTCURRENTDIRECTORYINEXEPATH` plus a
+fully-qualified `taskkill`); and subprocess output that reaches an exception
+message is redacted, ANSI-stripped and flattened (git/gh errors can echo a
+credential-bearing remote URL).
+
 ## Fixed (with regression tests)
 
 | Severity | Finding | Fix | Commit |
