@@ -451,6 +451,17 @@ def _resolve_on_host(
     return (result.exit_code, (result.stderr or "") + (result.stdout or ""))
 
 
+def _seal_wheelhouse(wheelhouse: Path, files: Sequence[Path]) -> None:
+    """Make the resolved wheelhouse read-only for everyone after resolution."""
+    if sys.platform == "win32":
+        return  # Windows enforces access through ACLs, not POSIX modes
+    for path in files:
+        with contextlib.suppress(OSError):
+            path.chmod(0o444)
+    with contextlib.suppress(OSError):
+        wheelhouse.chmod(0o755)
+
+
 def write_lock(
     wheelhouse: Path,
     pins: Sequence[RequirementPin],
@@ -838,6 +849,12 @@ def prefetch_dependencies(
         resolved_on=resolved_on,
         index_url=index_url,
     )
+    # Resolution is over: nothing needs to write here again. The resolution
+    # container ran as an unprivileged user, so the directory was world
+    # writable; a local user could otherwise swap a wheel between now and the
+    # judging install. The host has already hashed these exact files into the
+    # lock, so a later substitution no longer matches it anyway.
+    _seal_wheelhouse(wheelhouse, files)
     return PrefetchResult(
         repo=repo,
         wheelhouse=wheelhouse,
