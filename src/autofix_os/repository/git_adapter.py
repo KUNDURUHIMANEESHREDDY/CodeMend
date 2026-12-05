@@ -8,6 +8,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from autofix_os.security.redaction import safe_subprocess_message
+
 
 class GitError(Exception):
     """Raised when a git command fails."""
@@ -120,7 +122,10 @@ def _run(args: list[str], cwd: Path, timeout: int = 30, text: bool = True) -> st
     if isinstance(stderr, bytes):
         stderr = stderr.decode("utf-8", errors="replace")
     if proc.returncode != 0:
-        raise GitError(stderr.strip() or f"git failed: {' '.join(args)}")
+        raise GitError(
+            safe_subprocess_message(stderr)
+            or f"git failed: {' '.join(safe_subprocess_message(arg) for arg in args)}"
+        )
     stdout: str | bytes = proc.stdout
     if isinstance(stdout, bytes):
         return stdout.decode("utf-8", errors="replace")
@@ -221,7 +226,7 @@ def _config_keys(config: Path) -> list[str]:
         # guard gets bypassed under load or on a corrupt file.
         raise GitError(
             f"git config could not be read from {config}: "
-            + (proc.stderr.strip() or f"git exited {proc.returncode}")
+            + (safe_subprocess_message(proc.stderr) or f"git exited {proc.returncode}")
         )
     return [item.split("\n", 1)[0].lower() for item in proc.stdout.split("\0") if item]
 
@@ -500,7 +505,7 @@ def apply_patch_to_new_branch(repo_path: Path, patch_diff: str, new_branch: str,
             check=False,
         )
         if apply_proc.returncode != 0:
-            stderr = apply_proc.stderr.decode("utf-8", "replace").strip()
+            stderr = safe_subprocess_message(apply_proc.stderr.decode("utf-8", "replace"))
             raise GitError(f"Failed to apply patch to new branch: {stderr}")
 
         # Stage and commit

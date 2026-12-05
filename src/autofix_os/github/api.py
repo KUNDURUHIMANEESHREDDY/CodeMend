@@ -36,6 +36,7 @@ from typing import Any
 from autofix_os.domain.errors import AutoFixError
 from autofix_os.domain.exit_codes import ExitCode
 from autofix_os.github.runner import CommandResult, CommandRunner
+from autofix_os.security.redaction import safe_subprocess_message
 
 #: A repository slug component. GitHub allows letters, digits, ``.``, ``-``
 #: and ``_``; anything else is refused before it reaches an argument vector.
@@ -186,14 +187,14 @@ class GhApiClient:
         return GitHubResponse(status=status, headers=headers, body=body)
 
     def _cli_failure(self, result: CommandResult, *, method: str, path: str) -> GitHubAPIError:
-        detail = (result.stderr or result.stdout or "").strip()
+        detail = safe_subprocess_message(result.stderr or result.stdout or "", limit=200)
         lowered = detail.lower()
         if "not logged in" in lowered or "authentication" in lowered or "bad credentials" in lowered:
             return GitHubAuthenticationError(
-                f"gh could not authenticate for {method} {path}: {detail[:200]}"
+                f"gh could not authenticate for {method} {path}: {detail}"
             )
         return GitHubAPIError(
-            f"gh failed before reaching the GitHub API for {method} {path}: {detail[:200]}"
+            f"gh failed before reaching the GitHub API for {method} {path}: {detail}"
         )
 
     def _api_failure(

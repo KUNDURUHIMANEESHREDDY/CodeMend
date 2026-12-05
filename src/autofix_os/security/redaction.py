@@ -38,6 +38,29 @@ SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
 )
 
+#: ANSI escape sequences and control characters that could spoof a terminal.
+ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+DANGEROUS_CTRL_RE = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]")
+
+
+def sanitize_terminal_text(text: str) -> str:
+    """Strip ANSI escapes and control characters, keeping tab/newline/CR."""
+    if not text:
+        return text
+    return DANGEROUS_CTRL_RE.sub("", ANSI_ESCAPE_RE.sub("", text))
+
+
+def safe_subprocess_message(text: str, limit: int = 2000) -> str:
+    """One-line, redacted, ANSI-free rendering of subprocess output.
+
+    Git and ``gh`` write the remote URL into their errors, and a CI remote can
+    embed a credential, so output is never interpolated into an exception
+    message verbatim.
+    """
+    cleaned = sanitize_terminal_text(redact_text(text or "")).strip()
+    return re.sub(r"\s+", " ", cleaned)[:limit]
+
+
 #: Backwards-compatible alias for the pre-fix name.
 PATTERNS: tuple[re.Pattern[str], ...] = SECRET_PATTERNS
 

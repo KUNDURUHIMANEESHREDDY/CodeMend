@@ -44,6 +44,7 @@ from autofix_os.github.runner import CommandResult, CommandRunner
 from autofix_os.patching.diff_policy import DiffPolicy, DiffPolicyViolationError
 from autofix_os.persistence.run_records import patch_digest
 from autofix_os.repository.git_adapter import normalize_patch_diff
+from autofix_os.security.redaction import safe_subprocess_message
 from autofix_os.telemetry.logging import sanitize_terminal_string
 
 #: Only a dedicated repair branch may be pushed (spec section 11.2: never the
@@ -109,9 +110,7 @@ def escape_markdown_inline(value: str) -> str:
 
 def safe_message(text: str, limit: int = 2000) -> str:
     """One-line, redacted, ANSI-free rendering of subprocess output for errors."""
-    cleaned = sanitize_pr_text(text).strip()
-    cleaned = re.sub(r"\s+", " ", cleaned)
-    return cleaned[:limit]
+    return safe_subprocess_message(text, limit=limit)
 
 
 def _short(text: str, limit: int) -> str:

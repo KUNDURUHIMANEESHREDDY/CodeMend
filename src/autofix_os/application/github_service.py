@@ -68,6 +68,7 @@ from autofix_os.github.publish import (
 from autofix_os.github.runner import CommandRunner, SubprocessRunner
 from autofix_os.patching.diff_policy import DiffPolicy
 from autofix_os.persistence.run_records import patch_digest
+from autofix_os.security.redaction import safe_subprocess_message
 from autofix_os.telemetry.logging import sanitize_terminal_string
 
 #: Durable idempotency scope for pull-request publication.
@@ -153,7 +154,7 @@ class GitHubService:
         )
         if not result.ok:
             raise AuthenticationError(
-                f"Failed to list GitHub repositories: {result.stderr.strip()}",
+                f"Failed to list GitHub repositories: {safe_subprocess_message(result.stderr)}",
                 ExitCode.AUTH_OR_PROVIDER_FAILURE,
             )
 
@@ -181,7 +182,7 @@ class GitHubService:
             result = runner.run(cmd, timeout=120.0)
             if not result.ok:
                 raise AutoFixError(
-                    f"Failed to clone GitHub repository {owner_repo}: {result.stderr.strip()}",
+                    f"Failed to clone GitHub repository {owner_repo}: {safe_subprocess_message(result.stderr)}",
                     ExitCode.AUTH_OR_PROVIDER_FAILURE,
                 )
 

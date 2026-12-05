@@ -64,6 +64,7 @@ from autofix_os.policy.risk_tiers import (
     requires_approval,
     tier_description,
 )
+from autofix_os.security.redaction import safe_subprocess_message
 from autofix_os.telemetry.logging import sanitize_terminal_string
 
 _DURATION_RE = re.compile(r"^(?P<value>\d+)\s*(?P<unit>[smhd])?$", re.IGNORECASE)
@@ -873,7 +874,7 @@ def _create_local_branch(repo_path: Path, branch: str, base_sha: str) -> bool:
     result = runner.run(argv, cwd=repo_path, timeout=30)
     if not result.ok:
         raise AutoFixError(
-            f"Failed to create local repair branch {branch}: {result.combined_output.strip()}",
+            f"Failed to create local repair branch {branch}: {safe_subprocess_message(result.combined_output)}",
             ExitCode.INTERNAL_ERROR,
         )
     return True

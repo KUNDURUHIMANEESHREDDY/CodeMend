@@ -98,3 +98,17 @@ def test_redact_obj_redacts_nested_evidence() -> None:
     assert "S3cr3tP4ss" not in str(redacted)
     assert "AIzaSyA1234567890abcdefghijklmnopqrstuv" not in str(redacted)
     assert redacted["token_budget"] == 5
+
+
+def test_subprocess_output_is_redacted_and_flattened() -> None:
+    """A failing git/gh message can echo a credential-bearing remote URL."""
+    from autofix_os.security.redaction import safe_subprocess_message
+
+    raw = (
+        "fatal: unable to access 'https://x-access-token:ghp_123456789012345678901234@github.com/o/r/'"
+        "\n\x1b[31mreturned\x1b[0m error"
+    )
+    out = safe_subprocess_message(raw)
+    assert "ghp_123456789012345678901234" not in out
+    assert "\x1b" not in out
+    assert "\n" not in out

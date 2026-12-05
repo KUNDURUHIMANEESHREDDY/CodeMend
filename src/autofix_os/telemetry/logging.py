@@ -4,27 +4,17 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import sys
 from datetime import UTC, datetime
 from typing import Any
 
 from autofix_os.config.redaction import redact_string
-
-# Regex to strip ANSI escape codes and dangerous control characters
-ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
-DANGEROUS_CTRL_RE = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]")
+from autofix_os.security.redaction import sanitize_terminal_text
 
 
 def sanitize_terminal_string(text: str) -> str:
     """Strip ANSI escape sequences and non-printable control chars to prevent terminal spoofing."""
-    if not text:
-        return text
-    # Remove ANSI escape sequences
-    cleaned = ANSI_ESCAPE_RE.sub("", text)
-    # Remove control characters except standard whitespace (tab, newline, carriage return)
-    cleaned = DANGEROUS_CTRL_RE.sub("", cleaned)
-    return cleaned
+    return sanitize_terminal_text(text)
 
 
 class RedactingFormatter(logging.Formatter):
