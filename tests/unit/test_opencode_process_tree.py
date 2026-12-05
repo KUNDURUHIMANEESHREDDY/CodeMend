@@ -9,6 +9,11 @@ import time
 import pytest
 
 from autofix_os.llm import opencode
+from tests.unit.test_process_tree import (
+    _force_kill,
+    _pid_alive,
+    _wait_until_gone,
+)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process-group assertion")
@@ -62,4 +67,4 @@ def test_successful_parent_exit_does_not_leave_descendant_holding_pipe() -> None
         )
     finally:
         if _pid_alive(child_pid):
-            _kill_pid(child_pid)
+            _force_kill(child_pid)

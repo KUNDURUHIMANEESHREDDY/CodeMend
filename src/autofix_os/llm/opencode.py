@@ -31,6 +31,7 @@ when the CLI fails or times out. Operators whose build differs can point
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -103,15 +104,13 @@ def _kill_process_tree(process: Any) -> None:
     """
     pid = getattr(process, "pid", None)
     if not isinstance(pid, int) or pid <= 0:
-        try:
+        with contextlib.suppress(OSError):
             process.kill()
-        except OSError:
-            pass
         return
 
     if os.name == "nt":
         system_root = (
-            os.environ.get("SystemRoot")
+            os.environ.get("SYSTEMROOT")
             or os.environ.get("WINDIR")
             or r"C:\Windows"
         )
@@ -131,21 +130,24 @@ def _kill_process_tree(process: Any) -> None:
         except (OSError, subprocess.SubprocessError):
             pass
     else:
-        try:
-            # The child is launched with start_new_session=True, making pid
-            # the isolated process-group ID. Kill even if the direct child has
-            # already exited: a descendant may still own an inherited pipe.
-            os.killpg(pid, signal.SIGKILL)
-            return
-        except ProcessLookupError:
-            return
-        except OSError:
-            pass
+        # POSIX-only: resolve the symbols portably so this module still type
+        # checks on Windows, where killpg/SIGKILL do not exist.
+        killpg = getattr(os, "killpg", None)
+        sigkill = getattr(signal, "SIGKILL", None)
+        if killpg is not None and sigkill is not None:
+            try:
+                # The child is launched with start_new_session=True, making pid
+                # the isolated process-group ID. Kill even if the direct child
+                # has already exited: a descendant may still own a pipe.
+                killpg(pid, sigkill)
+                return
+            except ProcessLookupError:
+                return
+            except OSError:
+                pass
 
-    try:
+    with contextlib.suppress(OSError):
         process.kill()
-    except OSError:
-        pass
 
 
 def _run_bounded(
@@ -208,12 +210,10 @@ def _run_bounded(
                         captured[name].extend(chunk[:remaining])
                         total_bytes += remaining
                     exceeded.set()
-                    try:
+                    with contextlib.suppress(OSError):
                         # Kill immediately: a child that ignores SIGTERM must
                         # not keep consuming CPU after crossing the hard cap.
                         _kill_process_tree(process)
-                    except OSError:
-                        pass
                 else:
                     captured[name].extend(chunk)
                     total_bytes += len(chunk)
@@ -245,10 +245,8 @@ def _run_bounded(
             for reader in readers:
                 reader.join(timeout=max(0.0, cleanup_deadline - time.monotonic()))
         for stream in (process.stdout, process.stderr):
-            try:
+            with contextlib.suppress(OSError):
                 stream.close()
-            except OSError:
-                pass
 
     return (
         captured["stdout"].decode("utf-8", errors="replace"),
