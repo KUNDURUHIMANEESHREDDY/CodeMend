@@ -66,17 +66,34 @@ unless it was run and tested.
 
 Requires **Python 3.11 or newer** and **Git**.
 
+Normal CLI installation does not install the unsupported legacy web stack:
+
+```bash
+python -m pip install .
+```
+
+> The checked-in hash-locked runtime (`lockfile`) now resolves only the
+> terminal-first dependency set and contains no FastAPI/Uvicorn/Starlette web
+> packages. The locked-install CI gate verifies this and fails closed if the
+> legacy web stack reappears in the runtime lock.
+
+For contributors and the full repository test suite:
+
 ```bash
 python -m pip install -e ".[dev]"
 ```
 
-The `[dev]` extra adds pytest, Ruff and mypy. Runtime-only install:
+The `[dev]` extra includes pytest, Ruff, mypy, and the legacy web dependencies
+required by existing API/dashboard tests. To inspect or maintain the unsupported
+web code without installing the rest of the development tools, install the
+explicit extra:
 
 ```bash
-python -m pip install -e .
+python -m pip install ".[legacy-web]"
 ```
 
-Either installs the `codemend` console script, declared in `pyproject.toml` as:
+Any of these installations provides the `codemend` console script (with the
+legacy `autofix` and `repofix` aliases), declared in `pyproject.toml` as:
 
 ```toml
 [project.scripts]
@@ -677,6 +694,11 @@ HTTP API for the initial release. The web code is not a supported entry point,
 has no security guarantee, and should not receive new work. It has not been
 deleted because its removal (and the dependent legacy tests) is a separate
 decision.
+
+FastAPI and Uvicorn are optional: normal CLI installation does not install them.
+The explicit `legacy-web` extra is provided only for local maintenance or
+inspection; it does not make the legacy API a supported or production-hardened
+service.
 
 ---
 
