@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -27,6 +28,23 @@ def test_container_policy_defaults():
     assert pol.read_only_root is True
     assert any(area.path == "/tmp" for area in pol.tmpfs)
     assert "ALL" in pol.cap_drop
+
+
+def test_a_mount_of_the_home_directory_is_rejected():
+    broker = ContainerSandboxBroker()
+    with pytest.raises(PathSafetyError):
+        broker._validate_mount(str(Path.home()))
+
+
+def test_a_mount_of_a_filesystem_root_is_rejected():
+    broker = ContainerSandboxBroker()
+    with pytest.raises(PathSafetyError):
+        broker._validate_mount(str(Path.home().anchor))
+
+
+def test_a_worktree_below_home_is_allowed(tmp_path):
+    broker = ContainerSandboxBroker()
+    broker._validate_mount(str(tmp_path))
 
 
 def test_build_docker_command_basic(tmp_path):

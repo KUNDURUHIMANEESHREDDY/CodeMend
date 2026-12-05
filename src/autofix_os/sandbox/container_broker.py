@@ -61,6 +61,26 @@ FORBIDDEN_MOUNT_PATTERNS = (
 )
 
 
+def _sensitive_mount_targets() -> tuple[Path, ...]:
+    """Paths a container mount must never contain, even as an ancestor.
+
+    A component-wise denylist rejects ``~/.ssh`` itself but not the home
+    directory or a filesystem root that *contains* it. These are the concrete
+    targets an ancestor check compares against.
+    """
+    home = Path.home()
+    targets = [
+        home,
+        Path("/etc/passwd"),
+        Path("/etc/shadow"),
+        Path("/var/run/docker.sock"),
+        Path("/run/docker.sock"),
+    ]
+    targets.extend(home / part for part in FORBIDDEN_MOUNT_PARTS)
+    targets.append(home / ".config" / "gcloud")
+    return tuple(targets)
+
+
 @dataclass(frozen=True)
 class TmpfsArea:
     """One writable tmpfs area of the container.
@@ -506,6 +526,18 @@ class ContainerSandboxBroker:
             raise PathSafetyError(f"forbidden container mount: {src}")
         if len(parts) >= 2 and parts[-2:] == [".config", "gcloud"]:
             raise PathSafetyError(f"forbidden container mount: {src}")
+        # An ancestor of a sensitive path exposes it just as surely as the
+        # path itself: mounting the home directory or a filesystem root
+        # must not pass merely because its own components look innocuous.
+        for target in _sensitive_mount_targets():
+            try:
+                sensitive = target.expanduser().resolve(strict=False)
+            except OSError:
+                continue
+            if sensitive == resolved or sensitive.is_relative_to(resolved):
+                raise PathSafetyError(
+                    f"forbidden container mount (contains {target}): {src}"
+                )
 
     def build_docker_command(
         self,
