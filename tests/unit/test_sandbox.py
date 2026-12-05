@@ -143,12 +143,12 @@ def test_is_available_false():
 
 def test_run_command_success(tmp_path):
     broker = ContainerSandboxBroker()
-    with patch("subprocess.run") as mock_run:
-        mock_run.return_value = MagicMock(
-            returncode=0,
-            stdout="clean output\n",
-            stderr="",
-        )
+
+    def fake_run(_cmd, **kwargs):
+        kwargs["stdout"].write(b"clean output\n")
+        return MagicMock(returncode=0)
+
+    with patch("subprocess.run", side_effect=fake_run):
         res = broker.run_command(["echo", "hi"], cwd=tmp_path)
         assert res.exit_code == 0
         assert "clean output" in res.stdout
@@ -157,7 +157,12 @@ def test_run_command_success(tmp_path):
 
 def test_run_command_timeout(tmp_path):
     broker = ContainerSandboxBroker()
-    with patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="docker", timeout=5, output="partial")):
+
+    def fake_run(_cmd, **kwargs):
+        kwargs["stdout"].write(b"partial")
+        raise subprocess.TimeoutExpired(cmd="docker", timeout=5, output="partial")
+
+    with patch("subprocess.run", side_effect=fake_run):
         res = broker.run_command(["sleep", "10"], cwd=tmp_path, timeout=5)
         assert res.timed_out is True
         assert res.exit_code == -1
@@ -175,12 +180,12 @@ def test_run_command_docker_not_found(tmp_path):
 def test_run_command_truncates_large_output(tmp_path):
     broker = ContainerSandboxBroker()
     large_stdout = "x" * 2000
-    with patch("subprocess.run") as mock_run:
-        mock_run.return_value = MagicMock(
-            returncode=0,
-            stdout=large_stdout,
-            stderr="",
-        )
+
+    def fake_run(_cmd, **kwargs):
+        kwargs["stdout"].write(large_stdout.encode())
+        return MagicMock(returncode=0)
+
+    with patch("subprocess.run", side_effect=fake_run):
         res = broker.run_command(["cat"], cwd=tmp_path, max_output_bytes=100)
         assert len(res.stdout) <= 120
         assert "[TRUNCATED]" in res.stdout
@@ -188,12 +193,12 @@ def test_run_command_truncates_large_output(tmp_path):
 
 def test_run_command_redacts_tokens_in_output(tmp_path):
     broker = ContainerSandboxBroker()
-    with patch("subprocess.run") as mock_run:
-        mock_run.return_value = MagicMock(
-            returncode=0,
-            stdout="Found key api_key: ghp_123456789012345678901234 in file\n",
-            stderr="",
-        )
+
+    def fake_run(_cmd, **kwargs):
+        kwargs["stdout"].write(b"Found key api_key: ghp_123456789012345678901234 in file\n")
+        return MagicMock(returncode=0)
+
+    with patch("subprocess.run", side_effect=fake_run):
         res = broker.run_command(["scan"], cwd=tmp_path)
         assert "ghp_" not in res.stdout
         assert "[REDACTED]" in res.stdout

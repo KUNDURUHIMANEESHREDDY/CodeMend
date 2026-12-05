@@ -89,12 +89,14 @@ def test_the_container_broker_cuts_at_the_cap_it_is_given(
 
     class _FakeProc:
         returncode = 0
-        stdout = "x" * 5000
-        stderr = ""
 
-    monkeypatch.setattr(
-        broker_module.subprocess, "run", lambda *args, **kwargs: _FakeProc()
-    )
+    def _fake_run(_cmd, **kwargs):  # noqa: ANN001, ANN202
+        # A real child writes into the redirected handles; the broker reads
+        # only a bounded head of those files.
+        kwargs["stdout"].write(b"x" * 5000)
+        return _FakeProc()
+
+    monkeypatch.setattr(broker_module.subprocess, "run", _fake_run)
     broker = broker_module.ContainerSandboxBroker(image="autofix-sandbox:test")
 
     result = broker.run_command(

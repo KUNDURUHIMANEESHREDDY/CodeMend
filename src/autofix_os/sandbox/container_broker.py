@@ -81,6 +81,19 @@ def _sensitive_mount_targets() -> tuple[Path, ...]:
     return tuple(targets)
 
 
+def _read_capped(stream: Any, cap: int) -> tuple[str, bool]:
+    """Up to ``cap + 1`` decoded chars from the start of *stream*.
+
+    The extra char is what tells a caller the output was truncated without
+    ever reading the rest of a potentially unbounded file into memory.
+    """
+    stream.seek(0, os.SEEK_END)
+    size = stream.tell()
+    stream.seek(0)
+    raw = stream.read(min(size, cap + 1))
+    return raw.decode("utf-8", errors="replace"), size > cap
+
+
 @dataclass(frozen=True)
 class TmpfsArea:
     """One writable tmpfs area of the container.
@@ -423,41 +436,43 @@ class ContainerSandboxBroker:
 
         start = time.time()
         timed_out = False
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-                check=False,
-            )
-            stdout = proc.stdout
-            stderr = proc.stderr
-            exit_code = proc.returncode
-        except subprocess.TimeoutExpired as exc:
-            timed_out = True
-            stdout = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
-            stderr = (exc.stderr or "") if isinstance(exc.stderr, str) else ""
-            exit_code = -1
-            self._force_remove(container_name)
-        except FileNotFoundError as exc:
-            stdout = ""
-            stderr = str(exc)
-            exit_code = 127
-        except BaseException:
-            # Cancellation (KeyboardInterrupt) must not leave the container
-            # running either.
-            self._force_remove(container_name)
-            raise
+        missing_executable = ""
+        # Capture into files, not memory: a repository test can print
+        # gigabytes, and only the bounded head is ever read back.
+        with tempfile.TemporaryFile() as out_log, tempfile.TemporaryFile() as err_log:
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    stdout=out_log,
+                    stderr=err_log,
+                    timeout=timeout,
+                    check=False,
+                )
+                exit_code = proc.returncode
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                exit_code = -1
+                self._force_remove(container_name)
+            except FileNotFoundError as exc:
+                missing_executable = str(exc)
+                exit_code = 127
+            except BaseException:
+                # Cancellation (KeyboardInterrupt) must not leave the container
+                # running either.
+                self._force_remove(container_name)
+                raise
+
+            stdout, out_truncated = _read_capped(out_log, max_output_bytes)
+            stderr, err_truncated = _read_capped(err_log, max_output_bytes)
+        if missing_executable:
+            stderr = missing_executable
         duration = time.time() - start
 
         # Sanitize and redact sensitive tokens/credentials from output
         stdout = redact_text(stdout)
         stderr = redact_text(stderr)
 
-        truncated = len(stdout) > max_output_bytes or len(stderr) > max_output_bytes
+        truncated = out_truncated or err_truncated
         if len(stdout) > max_output_bytes:
             stdout = stdout[:max_output_bytes] + "\n[TRUNCATED]"
         if len(stderr) > max_output_bytes:
