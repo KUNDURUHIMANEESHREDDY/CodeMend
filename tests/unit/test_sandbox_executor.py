@@ -307,6 +307,8 @@ HOST_SUBPROCESS_ALLOWLIST = {
     "autofix_os/cli/doctor.py",  # `--version` probes
     "autofix_os/llm/opencode.py",  # local CLI provider, scrubbed env
     "autofix_os/sandbox/prefetch.py",  # the host-side dependency resolution
+    "autofix_os/github/cross_file_review.py",  # read-only git verify of a trusted checkout
+    "autofix_os/github/isolated_behavior.py",  # Docker-only, pinned before/after behavior probe
 }
 
 _EXEC_ATTRS = {

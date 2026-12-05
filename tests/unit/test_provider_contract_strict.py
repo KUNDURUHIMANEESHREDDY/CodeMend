@@ -548,16 +548,18 @@ def test_cli_health_check_never_runs_without_consent(monkeypatch: pytest.MonkeyP
 # ---------------------------------------------------------------------------
 
 
-def _fake_run(stdout: str, returncode: int = 0, stderr: str = "") -> Any:
-    def run(*args: Any, **kwargs: Any) -> SimpleNamespace:
-        return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+def _fake_run(
+    stdout: str, returncode: int = 0, stderr: str = "", exceeded: bool = False
+) -> Any:
+    def run(*args: Any, **kwargs: Any) -> tuple[str, str, int, bool]:
+        return (stdout, stderr, returncode, exceeded)
 
     return run
 
 
 def test_cli_adapter_applies_the_same_contract(monkeypatch: pytest.MonkeyPatch) -> None:
     stdout = json.dumps({**VALID_DIAGNOSIS, "approved": True})
-    monkeypatch.setattr("autofix_os.llm.opencode.subprocess.run", _fake_run(stdout))
+    monkeypatch.setattr("autofix_os.llm.opencode._run_bounded", _fake_run(stdout))
 
     with pytest.raises(ProviderContractError) as excinfo:
         make_opencode().generate_structured("diagnose", DiagnosisReport)
@@ -568,7 +570,9 @@ def test_cli_adapter_rejects_oversized_output_instead_of_truncating(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     stdout = json.dumps(VALID_DIAGNOSIS)
-    monkeypatch.setattr("autofix_os.llm.opencode.subprocess.run", _fake_run(stdout))
+    monkeypatch.setattr(
+        "autofix_os.llm.opencode._run_bounded", _fake_run(stdout, exceeded=True)
+    )
 
     provider = make_opencode(max_output_bytes=32)
     with pytest.raises(ProviderContractError) as excinfo:
@@ -581,15 +585,15 @@ def test_cli_adapter_retries_a_rate_limit_then_succeeds(
 ) -> None:
     responses = iter(
         [
-            SimpleNamespace(returncode=1, stdout="", stderr="429 rate limit"),
-            SimpleNamespace(returncode=0, stdout=json.dumps(VALID_DIAGNOSIS), stderr=""),
+            ("", "429 rate limit", 1, False),
+            (json.dumps(VALID_DIAGNOSIS), "", 0, False),
         ]
     )
 
-    def run(*args: Any, **kwargs: Any) -> SimpleNamespace:
+    def run(*args: Any, **kwargs: Any) -> tuple[str, str, int, bool]:
         return next(responses)
 
-    monkeypatch.setattr("autofix_os.llm.opencode.subprocess.run", run)
+    monkeypatch.setattr("autofix_os.llm.opencode._run_bounded", run)
 
     response = make_opencode().generate_structured(
         "diagnose", DiagnosisReport, budget=BudgetConfig(max_retries=1, retry_backoff_factor=0.0)
@@ -601,7 +605,7 @@ def test_cli_adapter_retries_a_rate_limit_then_succeeds(
 
 def test_cli_adapter_admits_a_valid_completion(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "autofix_os.llm.opencode.subprocess.run", _fake_run(json.dumps(VALID_PLAN))
+        "autofix_os.llm.opencode._run_bounded", _fake_run(json.dumps(VALID_PLAN))
     )
     response = make_opencode().generate_structured("plan", RepairPlan)
 
