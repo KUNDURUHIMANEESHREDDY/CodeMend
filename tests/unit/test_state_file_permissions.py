@@ -38,11 +38,27 @@ def test_app_directories_are_owner_only(tmp_path: Path) -> None:
 
 @posix_only
 def test_the_database_and_artifacts_are_owner_only(tmp_path: Path) -> None:
+    from autofix_os.db.models import AnalysisRun, Repository
+
     engine = create_sqlite_engine(tmp_path / "state.db")
     ensure_schema(engine)
     assert stat.S_IMODE((tmp_path / "state.db").stat().st_mode) == 0o600
 
     registry = ArtifactRegistry(tmp_path / "artifacts")
     with Session(engine) as db:
-        artifact = registry.save_artifact(db, "run-1", "scanner_raw", "tool output")
+        repository = Repository(
+            provider="local",
+            display_name="repo",
+            canonical_location=str(tmp_path / "repo"),
+        )
+        db.add(repository)
+        db.flush()
+        run = AnalysisRun(
+            repository_id=repository.id,
+            base_commit_sha="a" * 40,
+            status="completed",
+        )
+        db.add(run)
+        db.flush()
+        artifact = registry.save_artifact(db, run.id, "scanner_raw", "tool output")
     assert stat.S_IMODE(Path(artifact.path).stat().st_mode) == 0o600
