@@ -27,7 +27,18 @@ OOM the host); Windows no longer resolves bare executable names from the
 repository working directory (`NODEFAULTCURRENTDIRECTORYINEXEPATH` plus a
 fully-qualified `taskkill`); and subprocess output that reaches an exception
 message is redacted, ANSI-stripped and flattened (git/gh errors can echo a
-credential-bearing remote URL).
+credential-bearing remote URL). `search_code` now reads only regular,
+contained files (proven RED -> GREEN with a Windows junction); the wheelhouse
+is sealed read-only after resolution; and the SQLite database, artifacts and
+config are created owner-only on POSIX. The FastAPI session leak that
+exhausted the pool on macOS CI is fixed with a regression test.
+
+Still open, by deliberate decision: the scan path's host fallback (reported,
+not fail-closed) is left as-is until an operator decides whether report-only
+scans on Docker-less hosts should keep working; the JUnit report keeps its
+fixed name (the read side is hardened); image digest pinning at run time,
+`extra_args`/destination validation, proxy/index credential stripping, and
+the Windows name-canonicalization edge cases remain.
 
 ## Fixed (with regression tests)
 
