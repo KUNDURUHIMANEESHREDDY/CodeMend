@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from autofix_os.config.redaction import redact_string
 from autofix_os.db.models import Artifact
+from autofix_os.security.file_modes import secure_dir, secure_file
 from autofix_os.security.redaction import redact_text
 
 #: Hard ceiling on any excerpt handed back to a caller. A report must be able to
@@ -344,6 +345,7 @@ class ArtifactRegistry:
     def __init__(self, artifacts_dir: Path) -> None:
         self.artifacts_dir = artifacts_dir
         self.artifacts_dir.mkdir(parents=True, exist_ok=True)
+        secure_dir(self.artifacts_dir)
 
     def save_artifact(
         self,
@@ -365,6 +367,7 @@ class ArtifactRegistry:
         filename = f"{artifact_type}_{checksum[:12]}.txt"
         file_path = run_dir / filename
         file_path.write_bytes(content_bytes)
+        secure_file(file_path)
 
         deadline = datetime.now(UTC) + timedelta(days=retention_days)
 

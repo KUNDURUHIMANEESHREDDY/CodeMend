@@ -11,6 +11,7 @@ import tomlkit
 from autofix_os.config.paths import AppPaths, get_default_paths
 from autofix_os.config.schema import AutoFixConfig
 from autofix_os.domain.errors import ConfigurationError
+from autofix_os.security.file_modes import secure_file
 
 # A repository-controlled policy may *narrow* the operator's posture, never widen
 # it. Only the (section, key) pairs listed here survive the merge; everything else
@@ -250,4 +251,5 @@ json_format = false
 no_color = false
 """
     target_file.write_text(default_toml, encoding="utf-8")
+    secure_file(target_file)
     return target_file

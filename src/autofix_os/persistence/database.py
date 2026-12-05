@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.schema import Column
 
 from autofix_os.db.models import Base
+from autofix_os.security.file_modes import secure_file
 
 
 def create_sqlite_engine(db_path: Path) -> Engine:
@@ -31,6 +32,10 @@ def create_sqlite_engine(db_path: Path) -> Engine:
         connect_args={"check_same_thread": False},
         pool_pre_ping=True,
     )
+    # The database holds findings, source excerpts and patch data. Create it
+    # first so the mode applies before any content is written.
+    db_path.touch(exist_ok=True)
+    secure_file(db_path)
 
     @event.listens_for(engine, "connect")
     def set_sqlite_pragma(

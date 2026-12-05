@@ -8,6 +8,8 @@ from pathlib import Path
 
 import platformdirs
 
+from autofix_os.security.file_modes import secure_dir
+
 APP_NAME = "AutoFixOS"
 APP_AUTHOR = "AutoFixOS"
 
@@ -26,6 +28,13 @@ class AppPaths:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.artifacts_dir.mkdir(parents=True, exist_ok=True)
         self.worktrees_dir.mkdir(parents=True, exist_ok=True)
+        for directory in (
+            self.config_dir,
+            self.data_dir,
+            self.artifacts_dir,
+            self.worktrees_dir,
+        ):
+            secure_dir(directory)
 
 
 def get_default_paths(custom_data_dir: Path | None = None, custom_config_dir: Path | None = None) -> AppPaths:
