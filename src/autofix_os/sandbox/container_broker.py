@@ -526,7 +526,7 @@ class ContainerSandboxBroker:
         if problem is not None:
             raise SandboxError(problem)
         docker = shutil.which(self.docker_bin) or self.docker_bin
-        args: list[str] = [docker, "run", "--rm", "--init"]
+        args: list[str] = [docker, "run", "--rm", "--init", "--pull", "never"]
         if container_name:
             args += ["--name", container_name]
 

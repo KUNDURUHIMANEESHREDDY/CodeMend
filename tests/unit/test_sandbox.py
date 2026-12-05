@@ -51,6 +51,8 @@ def test_build_docker_command_basic(tmp_path):
     assert "-w" in cmd
     assert "test-image:latest" in cmd
     assert cmd[-3:] == ["python", "-m", "pytest"]
+    # A run must never pull: a missing image is a named failure, not a fetch.
+    assert cmd[cmd.index("--pull") + 1] == "never"
 
 
 def test_build_docker_command_writable_mode(tmp_path):
