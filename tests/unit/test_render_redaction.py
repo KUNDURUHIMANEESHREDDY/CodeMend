@@ -21,8 +21,8 @@ def _rendered(diff_text: str) -> str:
 
 
 def test_a_secret_in_a_diff_is_redacted() -> None:
-    out = _rendered('+api_key = "sk-live-abcdef123456"\n+print("ok")\n')
-    assert "sk-live-abcdef123456" not in out
+    out = _rendered('+api_key = "example-value"\n+print("ok")\n')
+    assert "example-value" not in out
     assert "[REDACTED]" in out
 
 
