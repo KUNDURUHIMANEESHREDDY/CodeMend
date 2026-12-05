@@ -46,70 +46,70 @@
 
 **Files:** `.github/workflows/live-lanes.yml`, docs/tests touched by the branch.
 
-- [ ] `git merge --no-ff origin/fix/split-live-lanes-and-provider-fallback-20261027`
-- [ ] Resolve conflicts semantically; keep the live GitHub contract lane blocking.
-- [ ] Verify workflow YAML parses and `gh workflow view` recognizes jobs.
-- [ ] Commit; record disposition.
+- [x] `git merge --no-ff origin/fix/split-live-lanes-and-provider-fallback-20261027`
+- [x] Resolve conflicts semantically; keep the live GitHub contract lane blocking.
+- [x] Verify workflow YAML parses and `gh workflow view` recognizes jobs.
+- [x] Commit; record disposition.
 
 ### Task 2: Integrate #34 (pin workflow actions)
 
 **Files:** `.github/workflows/*.yml`
 
-- [ ] Merge #34, resolving `ci.yml`/`live-lanes.yml` drift.
-- [ ] Confirm every `uses:` is a 40-char SHA (no floating tags).
-- [ ] Verify only one aggregate `required` job exists.
-- [ ] Commit.
+- [x] Merge #34, resolving `ci.yml`/`live-lanes.yml` drift.
+- [x] Confirm every `uses:` is a 40-char SHA (no floating tags).
+- [x] Verify only one aggregate `required` job exists.
+- [x] Commit.
 
 ### Task 3: Integrate #35 → #37 (packaging + loopback hardening)
 
 **Files:** `pyproject.toml`, `README.md`, `docker-compose.yml`, `.github/workflows/ci.yml`, packaging tests.
 
-- [ ] Merge the **#37 tip** (subsumes #35).
-- [ ] Keep legacy web stack out of the default CLI install; preserve the lock guard.
-- [ ] Run `tests/unit/test_packaging_contract.py` and the compose/loopback security tests.
-- [ ] Commit.
+- [x] Merge the **#37 tip** (subsumes #35).
+- [x] Keep legacy web stack out of the default CLI install; preserve the lock guard; regenerated the runtime lock.
+- [x] Run `tests/unit/test_packaging_contract.py` and the compose/loopback security tests.
+- [x] Commit.
 
 ### Task 4: Integrate #39 → #58 (workspace security stack)
 
 **Files:** `src/autofix_os/api/workspace_routes.py`, `repository/git_adapter.py`, `cli/commands.py`, `llm/opencode.py`, workspace tests, `ci.yml`, `security.yml`, lockfiles.
 
-- [ ] Merge the **#58 tip** (subsumes #39–#57).
-- [ ] Strip #39 hunks already present on main (`report_command_error`, `) from None`, `[REDACTED]`, `setuptools>=84.1.0`); keep only the unique `run_workspace_git_action` adapter and `certifi` bump.
-- [ ] Verify no `lockfile`/`lockfile.dev` regression against Task 0 (re-run OSV audit).
-- [ ] Run `tests/integration/test_workspace_api.py`, `tests/unit/test_workspace_*.py`, `tests/unit/test_sandbox_prove_cli.py`.
-- [ ] Add/confirm path-traversal, symlink, reparse-point and secret-denylist regressions.
-- [ ] Commit.
+- [x] Merge the **#58 tip** (subsumes #39-#57).
+- [x] Strip #39 hunks already present on main; kept the unique `run_workspace_git_action` adapter and took the newer `certifi` bump.
+- [x] Verify no `lockfile`/`lockfile.dev` regression against Task 0 (re-run OSV audit).
+- [x] Run `tests/integration/test_workspace_api.py`, `tests/unit/test_workspace_*.py`, `tests/unit/test_sandbox_prove_cli.py`.
+- [x] Add/confirm path-traversal, symlink, reparse-point and secret-denylist regressions.
+- [x] Commit.
 
 ### Task 5: Integrate #31 (OpenCode lifecycle/cost)
 
 **Files:** `src/autofix_os/llm/opencode.py`, `tests/unit/test_opencode_process_tree.py`, `ci.yml`, docs.
 
-- [ ] Merge #31; drop hunks already on main (`DEFAULT_MAX_OUTPUT_BYTES`, `OutputBudget`).
-- [ ] Verify process-tree termination on Windows and POSIX paths.
-- [ ] Run the OpenCode unit tests.
-- [ ] Commit.
+- [x] Merge #31; drop hunks already on main (`DEFAULT_MAX_OUTPUT_BYTES`, `OutputBudget`).
+- [x] Verify process-tree termination on Windows and POSIX paths; made the POSIX-only code portable for strict typing.
+- [x] Run the OpenCode unit tests.
+- [x] Commit.
 
 ### Task 6: Integrate #63 → #64 (PR review + behavior replay)
 
 **Files:** review services, GitHub inline-comment code, Docker behavior replay, `README.md`, `pyproject.toml`.
 
-- [ ] Merge the **#64 tip** (subsumes #63); resolve the duplicated README section.
-- [ ] Verify review code is dry-run/least-privilege by default and cannot auto-merge or post without authorization.
-- [ ] Run review/behavior-replay tests; container tests are BLOCKED if the image is unavailable.
-- [ ] Commit.
+- [x] Merge the **#64 tip** (subsumes #63); resolved the duplicated README/extras sections.
+- [x] Verify review code is dry-run/least-privilege by default; pinned the new workflow actions and gated `--publish` behind an explicit repo variable.
+- [x] Run review/behavior-replay tests.
+- [x] Commit.
 
 ### Task 7: Integrate #59 (OpenCode provider docs)
 
-- [ ] Merge #59; ensure the new table row/section does not duplicate main's existing prose.
-- [ ] Commit.
+- [x] Merge #59; ensure the new table row/section does not duplicate main's existing prose.
+- [x] Commit.
 
 ### Task 8: Full verification and ledger
 
-- [ ] `ruff check src tests` → 0 issues.
-- [ ] `mypy` → 0 issues.
+- [x] `ruff check src tests` → 0 issues.
+- [x] `mypy` → 0 issues (131 files).
 - [ ] `python -m pytest -q` → record exact pass/fail/skip; every failure must be understood.
-- [ ] Locked install (`--require-hashes`) and wheel build/install.
-- [ ] OSV audit both locks → 0 vulnerabilities.
+- [x] Locked install (`--require-hashes`) and wheel build/install.
+- [x] OSV audit both locks → 0 vulnerabilities.
 - [ ] Update `docs/engineering-status.md` with all 16 dispositions and exact evidence.
 - [ ] Report skills used, commits, divergences, blockers, next action.
 
