@@ -52,6 +52,21 @@ CREDENTIAL_SHAPES: list[tuple[str, str, str]] = [
     ),
     ("mysql_uri_userinfo", "mysql://root:hunter2@127.0.0.1/app", "hunter2"),
     ("redis_uri_userinfo", "redis://default:s3cretpass@cache:6379/0", "s3cretpass"),
+    (
+        "json_quoted_password",
+        '{"password": "hunter2"}',
+        "hunter2",
+    ),
+    (
+        "json_quoted_api_key",
+        '{"api_key": "sk-live-abcdef123456"}',
+        "sk-live-abcdef123456",
+    ),
+    (
+        "quoted_multiword_password",
+        'password = "correct horse battery staple"',
+        "correct horse battery staple",
+    ),
 ]
 
 

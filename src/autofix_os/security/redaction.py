@@ -34,7 +34,7 @@ SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
     re.compile(
         r"(?i)(api[_-]?key|access[_-]?key|token|password|passwd|secret|client[_-]?secret)"
-        r"\s*[:=]\s*[^\s,;]+"
+        r"[\"']?\s*[:=]\s*(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)"
     ),
 )
 
