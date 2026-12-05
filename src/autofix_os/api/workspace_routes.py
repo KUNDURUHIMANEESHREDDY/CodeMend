@@ -23,6 +23,14 @@ from autofix_os.db.models import Repository
 from autofix_os.repository.git_adapter import GitError, run_workspace_git_action
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
+
+# POSIX-only flags are absent on Windows. The capability guard
+# (_supports_dirfd_file_access) fails closed there, so these fall back to 0 and
+# are never used on an unsupported platform. Defining them once keeps the
+# attribute lookups portable for static type checking.
+_O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 IGNORED_DIRS = {
     ".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache",
     ".pytest_cache", ".ssh", ".aws", ".azure", ".gcloud", ".kube", ".docker",
@@ -147,9 +155,9 @@ def _supports_dirfd_file_access() -> bool:
         or not hasattr(os, "O_NONBLOCK")
     ):
         return False
-    dir_fd_functions = getattr(os, "supports_dir_fd", set())
-    follow_symlink_functions = getattr(os, "supports_follow_symlinks", set())
-    fd_functions = getattr(os, "supports_fd", set())
+    dir_fd_functions: set[Any] = getattr(os, "supports_dir_fd", set())
+    follow_symlink_functions: set[Any] = getattr(os, "supports_follow_symlinks", set())
+    fd_functions: set[Any] = getattr(os, "supports_fd", set())
     required_dir_fd = (os.open, os.stat, os.rename, os.unlink)
     return (
         all(function in dir_fd_functions for function in required_dir_fd)
@@ -197,8 +205,8 @@ def _open_parent_directory(root: Path, relative_path: str) -> tuple[int, str, st
         for component in parts[:-1]:
             directory_flags = (
                 os.O_RDONLY
-                | os.O_DIRECTORY
-                | os.O_NOFOLLOW
+                | _O_DIRECTORY
+                | _O_NOFOLLOW
                 | getattr(os, "O_CLOEXEC", 0)
             )
             next_fd = os.open(component, directory_flags, dir_fd=current_fd)
@@ -224,8 +232,8 @@ def _open_regular_file_at(parent_fd: int, name: str) -> tuple[int, os.stat_resul
         )
     flags = (
         os.O_RDONLY
-        | os.O_NOFOLLOW
-        | os.O_NONBLOCK
+        | _O_NOFOLLOW
+        | _O_NONBLOCK
         | getattr(os, "O_NOCTTY", 0)
         | getattr(os, "O_CLOEXEC", 0)
     )
@@ -264,8 +272,8 @@ def _open_directory_path_no_follow(path: Path) -> int:
 
     flags = (
         os.O_RDONLY
-        | os.O_DIRECTORY
-        | os.O_NOFOLLOW
+        | _O_DIRECTORY
+        | _O_NOFOLLOW
         | getattr(os, "O_CLOEXEC", 0)
     )
     parts = path.parts
@@ -289,8 +297,8 @@ def _open_directory_at(parent_fd: int, name: str) -> int | None:
     """Open a child directory without following a symlink or reparse-like link."""
     flags = (
         os.O_RDONLY
-        | os.O_DIRECTORY
-        | os.O_NOFOLLOW
+        | _O_DIRECTORY
+        | _O_NOFOLLOW
         | getattr(os, "O_CLOEXEC", 0)
     )
     try:
