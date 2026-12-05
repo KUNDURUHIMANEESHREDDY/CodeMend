@@ -911,3 +911,74 @@ Delivered and verified in this slice:
 See the known-gaps list in [`CHANGELOG.md`](../CHANGELOG.md) and
 [`supported-matrix.md`](supported-matrix.md) for release-wide limitations that
 predate this phase.
+
+
+## Scheduled live GitHub and LLM-provider checks
+
+The opt-in workflow `.github/workflows/live-lanes.yml` has two independent
+self-hosted Windows jobs. The GitHub-contract job needs GitHub CLI plus the
+repository-scoped token permissions to create and clean up a temporary draft
+PR. The LLM-provider job is read-only and does not depend on the GitHub job.
+
+### Provider configuration
+
+The provider lane reads these repository settings:
+
+- `AUTOFIX_LLM_ENDPOINT` variable; default: `http://localhost:20128/v1`.
+- `AUTOFIX_LLM_MODEL` variable; default: `openrouter/qwen/qwen3.8-27b:free`.
+- `AUTOFIX_LLM_API_KEY` secret.
+
+The local router must be running **on the self-hosted runner's Windows host**
+and must serve an OpenAI-compatible `GET /models` endpoint. The configured
+model ID must exactly match an ID returned by that endpoint. A router running
+in an interactive user's session may not be available to the Actions service;
+verify the listener from the same Windows account/session used by the runner.
+
+Safe preflight checks (do not print the key or dump environment variables):
+
+```powershell
+$uri = [Uri]$env:AUTOFIX_LLM_ENDPOINT
+Get-NetTCPConnection -State Listen -LocalPort $uri.Port -ErrorAction SilentlyContinue
+if ([string]::IsNullOrWhiteSpace($env:AUTOFIX_LLM_API_KEY)) {
+  throw 'AUTOFIX_LLM_API_KEY is not configured in the runner environment'
+}
+$headers = @{ Authorization = 'Bearer ' + $env:AUTOFIX_LLM_API_KEY }
+$models = Invoke-RestMethod -Uri ($env:AUTOFIX_LLM_ENDPOINT.TrimEnd('/') + '/models') -Headers $headers -TimeoutSec 15
+$ids = @($models.data | ForEach-Object { [string]$_.id })
+if ($ids -notcontains $env:AUTOFIX_LLM_MODEL) {
+  throw 'Configured model is not advertised by the endpoint'
+}
+'LLM endpoint and configured model are available.'
+```
+
+Do not write the value of `AUTOFIX_LLM_API_KEY` to a log, command transcript,
+workflow output, issue, or pull-request comment.
+
+### Guarded direct-provider fallback
+
+If the local endpoint is unavailable, the workflow may use the direct
+OpenRouter fallback only when all of these checks pass:
+
+1. The configured endpoint is loopback (for example, `localhost`); the
+   fallback must never forward the configured credential to an arbitrary
+   custom endpoint.
+2. The secret has the expected OpenRouter key prefix.
+3. The configured model is explicitly namespaced `openrouter/`.
+4. The direct OpenRouter models endpoint advertises the configured model.
+
+If any check fails, the provider lane must remain failed. Do not weaken these
+guards to turn a missing or mismatched credential into a passing test.
+
+### Diagnose CI failures correctly
+
+The hosted PR CI/Security matrix and the self-hosted live provider lane are
+separate systems. A failed hosted job with no steps and no job log is **not**
+a test result. Check the run's job step list and annotations; if no runner
+started, resolve the GitHub Actions billing/spending-limit or runner-entitlement
+problem with the repository/account owner or GitHub Support before interpreting
+the result as a source failure.
+
+The live provider lane is accepted only when the real provider tests execute,
+the collected test count meets the workflow's minimum, and no test is skipped.
+A passing GitHub-contract lane does not imply that LLM completion, usage
+metadata, or cost accounting passed.

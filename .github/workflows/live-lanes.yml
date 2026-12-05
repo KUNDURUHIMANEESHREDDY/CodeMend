@@ -8,8 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: live-lanes
@@ -20,16 +19,17 @@ defaults:
     shell: 'powershell -ExecutionPolicy Bypass -File "{0}"'
 
 jobs:
-  live-lanes:
-    name: live lanes (self-hosted)
+  github-contract:
+    name: live GitHub contract (self-hosted)
     runs-on: [self-hosted, windows]
-    timeout-minutes: 30
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
     env:
       GH_CONFIG_DIR: ${{ github.workspace }}/.gh-config
       GH_PROMPT_DISABLED: "1"
       PYTHONIOENCODING: "utf-8"
-      AUTOFIX_LLM_ENDPOINT: ${{ vars.AUTOFIX_LLM_ENDPOINT || 'http://localhost:20128/v1' }}
-      AUTOFIX_LLM_MODEL: ${{ vars.AUTOFIX_LLM_MODEL || 'openrouter/qwen/qwen3.8-27b:free' }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7
@@ -135,6 +135,51 @@ jobs:
           git push origin --delete autofix/live-contract-check 2>$null
           exit 0
 
+      - name: Remove temporary GitHub CLI credentials
+        if: always()
+        run: |
+          $ErrorActionPreference = 'Continue'
+          # GH_CONFIG_DIR is scoped to this job's workspace. Remove the token
+          # file even when setup or the live contract failed part-way through.
+          if (Test-Path -LiteralPath $env:GH_CONFIG_DIR) {
+            Remove-Item -LiteralPath $env:GH_CONFIG_DIR -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+  llm-provider:
+    name: live LLM provider (self-hosted)
+    runs-on: [self-hosted, windows]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      PYTHONIOENCODING: "utf-8"
+      AUTOFIX_LLM_ENDPOINT: ${{ vars.AUTOFIX_LLM_ENDPOINT || 'http://localhost:20128/v1' }}
+      AUTOFIX_LLM_MODEL: ${{ vars.AUTOFIX_LLM_MODEL || 'openrouter/qwen/qwen3.8-27b:free' }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Locate Python
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
+            $python = Get-ChildItem 'C:\Users\*\AppData\Local\Programs\Python\Python3*\python.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $python) { throw 'no python on PATH and none in a per-user install' }
+            Write-Output ('python: ' + $python.FullName)
+            Add-Content -Path $env:GITHUB_PATH -Value $python.DirectoryName
+          }
+
+      - name: Install the project and pinned test tools
+        id: install_project
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m venv .venv
+          & .\.venv\Scripts\python.exe -m pip install --upgrade pip
+          & .\.venv\Scripts\python.exe -m pip install -e '.[dev]'
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:GITHUB_WORKSPACE '.venv\Scripts')
+
       - name: Preflight - LLM router
         id: llm_preflight
         if: ${{ always() && steps.install_project.outcome == 'success' }}
@@ -142,37 +187,51 @@ jobs:
           AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ([string]::IsNullOrWhiteSpace($env:AUTOFIX_LLM_API_KEY)) {
-            throw 'AUTOFIX_LLM_API_KEY secret is not configured'
-          }
+          $preflightResult = 'failure'
           try {
-            $modelsResponse = Invoke-RestMethod -Uri ($env:AUTOFIX_LLM_ENDPOINT + '/models') -Headers @{ Authorization = 'Bearer ' + $env:AUTOFIX_LLM_API_KEY } -Method Get -TimeoutSec 15
+            if ([string]::IsNullOrWhiteSpace($env:AUTOFIX_LLM_API_KEY)) {
+              throw 'AUTOFIX_LLM_API_KEY secret is not configured'
+            }
+            try {
+              $modelsResponse = Invoke-RestMethod -Uri ($env:AUTOFIX_LLM_ENDPOINT + '/models') -Headers @{ Authorization = 'Bearer ' + $env:AUTOFIX_LLM_API_KEY } -Method Get -TimeoutSec 15
+            } catch {
+              throw ('the LLM router models endpoint failed at ' + $env:AUTOFIX_LLM_ENDPOINT + ' : ' + $_.Exception.Message)
+            }
+            $modelIds = @()
+            if ($null -ne $modelsResponse.data) {
+              $modelIds = @($modelsResponse.data | ForEach-Object { [string]$_.id } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            } elseif ($null -ne $modelsResponse.models) {
+              $modelIds = @($modelsResponse.models | ForEach-Object { if ($_ -is [string]) { $_ } else { [string]$_.id } } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            }
+            if ($modelIds.Count -eq 0) {
+              throw 'the LLM router /models response contained no recognizable model IDs'
+            }
+            Write-Output ('LLM router advertised model count: ' + $modelIds.Count)
+            $freeModels = @($modelIds | Where-Object { $_ -match 'free' } | Select-Object -First 12)
+            if ($freeModels.Count -gt 0) {
+              Write-Output ('LLM router advertised free model IDs: ' + ($freeModels -join ', '))
+            } else {
+              Write-Output 'LLM router did not advertise model IDs containing "free"'
+            }
+            if ($modelIds -notcontains $env:AUTOFIX_LLM_MODEL) {
+              throw ('configured AUTOFIX_LLM_MODEL is not advertised by the router: ' + $env:AUTOFIX_LLM_MODEL + '. Select a model ID returned by /models.')
+            }
+            $preflightResult = 'success'
           } catch {
-            throw ('the LLM router models endpoint failed at ' + $env:AUTOFIX_LLM_ENDPOINT + ' : ' + $_.Exception.Message)
+            # A local route failure is diagnostic, not the final provider result:
+            # the guarded fallback decides whether this lane can still succeed.
+            Write-Output ('local LLM router preflight unavailable: ' + $_.Exception.Message)
           }
-          $modelIds = @()
-          if ($null -ne $modelsResponse.data) {
-            $modelIds = @($modelsResponse.data | ForEach-Object { [string]$_.id } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-          } elseif ($null -ne $modelsResponse.models) {
-            $modelIds = @($modelsResponse.models | ForEach-Object { if ($_ -is [string]) { $_ } else { [string]$_.id } } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-          }
-          if ($modelIds.Count -eq 0) {
-            throw 'the LLM router /models response contained no recognizable model IDs'
-          }
-          Write-Output ('LLM router advertised model count: ' + $modelIds.Count)
-          $freeModels = @($modelIds | Where-Object { $_ -match 'free' } | Select-Object -First 12)
-          if ($freeModels.Count -gt 0) {
-            Write-Output ('LLM router advertised free model IDs: ' + ($freeModels -join ', '))
+          Add-Content -Path $env:GITHUB_OUTPUT -Value ('result=' + $preflightResult)
+          if ($preflightResult -eq 'success') {
+            Write-Output 'Local LLM route is ready.'
           } else {
-            Write-Output 'LLM router did not advertise model IDs containing "free"'
-          }
-          if ($modelIds -notcontains $env:AUTOFIX_LLM_MODEL) {
-            throw ('configured AUTOFIX_LLM_MODEL is not advertised by the router: ' + $env:AUTOFIX_LLM_MODEL + '. Select a model ID returned by /models.')
+            Write-Output 'Local LLM route is unavailable; the guarded provider fallback will be evaluated.'
           }
 
       - name: Direct OpenRouter fallback when the local route fails
         id: llm_direct_fallback
-        if: ${{ always() && steps.llm_preflight.outcome == 'failure' }}
+        if: ${{ always() && steps.llm_preflight.outputs.result == 'failure' }}
         env:
           AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
         run: |
@@ -275,7 +334,7 @@ jobs:
           }
 
       - name: Live LLM provider - a real call, a real usage report
-        if: ${{ always() && (steps.llm_preflight.outcome == 'success' || steps.llm_direct_fallback.outcome == 'success') }}
+        if: ${{ always() && (steps.llm_preflight.outputs.result == 'success' || steps.llm_direct_fallback.outcome == 'success') }}
         env:
           AUTOFIX_LIVE_LLM_TESTS: "1"
           AUTOFIX_LLM_API_KEY: ${{ secrets.AUTOFIX_LLM_API_KEY }}
