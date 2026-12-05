@@ -68,6 +68,30 @@ def test_workspace_write_does_not_follow_predictable_temp_symlink(tmp_path: Path
     assert predictable_temp.is_symlink()
 
 
+def test_workspace_requests_return_their_database_connection(tmp_path: Path) -> None:
+    """A request-scoped session must not leak a pooled connection."""
+    from autofix_os.db.session import engine
+
+    repo_dir = tmp_path / "repo-pool"
+    repo_dir.mkdir()
+    _create_git_repo(repo_dir)
+    client = TestClient(app)
+    before = engine.pool.checkedout()
+
+    registered = client.post(
+        "/repositories/local",
+        json={"path": str(repo_dir)},
+        headers={"X-User-Role": "admin"},
+    )
+    assert registered.status_code == 200, registered.text
+    assert client.get(
+        "/workspace/security/challenge-catalog",
+        headers={"X-User-Role": "admin"},
+    ).status_code == 200
+
+    assert engine.pool.checkedout() == before
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits are not portable to Windows")
 def test_workspace_write_preserves_regular_mode_but_drops_special_bits(tmp_path: Path) -> None:
     repo_dir = tmp_path / "repo-mode"

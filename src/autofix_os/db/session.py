@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -11,6 +13,14 @@ engine = create_engine(settings.database_url, future=True)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, future=True)
 
 
-def get_session() -> Session:
-    """Yield a database session (caller is responsible for closing)."""
-    return SessionLocal()
+def get_session() -> Iterator[Session]:
+    """Yield a request-scoped session; FastAPI closes it after the response.
+
+    Returning the session instead of yielding it leaked one pooled connection
+    per request: only a yield-dependency gets its cleanup run by FastAPI.
+    """
+    session = SessionLocal()
+    try:
+        yield session
+    finally:
+        session.close()
