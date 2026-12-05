@@ -24,8 +24,10 @@ from __future__ import annotations
 import ast
 import fnmatch
 import json
+import os
 import re
 import shutil
+import stat
 import tempfile
 import time
 import xml.etree.ElementTree as ET
@@ -106,6 +108,11 @@ _TEST_NAME_RE = re.compile(r"(^test_.*\.py$)|(.*_test\.py$)")
 #: JUnit report the judging pytest run writes inside the worktree. It is
 #: read and deleted immediately, so it never becomes a candidate change.
 _TEST_REPORT = ".autofix-pytest.xml"
+
+#: The report is written where candidate code runs, so the host treats it as
+#: untrusted input: a bounded, regular, non-symlink file without DTD/entities.
+_MAX_TEST_REPORT_BYTES = 16 * 1024 * 1024
+_FORBIDDEN_XML_CONSTRUCTS = (b"<!doctype", b"<!entity")
 
 #: pytest exit codes whose run is still usable for a per-test comparison.
 #: ``2`` means the run was interrupted (a collection error): the tests that
@@ -273,6 +280,39 @@ def _test_id(case: ET.Element, root: Path | None = None) -> str:
     return "::".join(part for part in (file_key, class_part, name) if part)
 
 
+def _read_untrusted_report(path: Path) -> bytes | None:
+    """Read the JUnit report as an untrusted, bounded, regular file.
+
+    Candidate code can replace the report with a symlink to a device or an
+    arbitrarily large file, so the size is checked on the opened descriptor
+    and the final component is not followed. DTD/entity constructs are
+    rejected before an XML parser can expand them.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_TEST_REPORT_BYTES:
+            return None
+        with os.fdopen(descriptor, "rb") as stream:
+            descriptor = -1
+            data = stream.read(_MAX_TEST_REPORT_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+    if len(data) > _MAX_TEST_REPORT_BYTES:
+        return None
+    lowered = data.lower()
+    if any(marker in lowered for marker in _FORBIDDEN_XML_CONSTRUCTS):
+        return None
+    return data
+
+
 def _parse_pytest_report(
     path: Path, root: Path | None = None
 ) -> tuple[frozenset[str], int, frozenset[str], dict[str, str]] | None:
@@ -286,9 +326,12 @@ def _parse_pytest_report(
     ``failed``, ``error`` or ``skipped``), so a test the candidate silenced
     is visible next to the failing set.
     """
+    data = _read_untrusted_report(path)
+    if data is None:
+        return None
     try:
-        report_root = ET.parse(path).getroot()
-    except (OSError, ET.ParseError):
+        report_root = ET.fromstring(data)
+    except ET.ParseError:
         return None
     failing: set[str] = set()
     executed_ids: set[str] = set()
@@ -808,7 +851,12 @@ class VerificationEngine:
         run = self._pytest_run(worktree)
         for relative in self._untracked_paths(worktree) - before:
             path = worktree / relative
-            if path.is_dir():
+            try:
+                # lstat: a symlink is removed as a link, never followed.
+                info = path.lstat()
+            except OSError:
+                continue
+            if stat.S_ISDIR(info.st_mode):
                 shutil.rmtree(path, ignore_errors=True)
             else:
                 path.unlink(missing_ok=True)
@@ -816,19 +864,38 @@ class VerificationEngine:
 
     @staticmethod
     def _untracked_paths(worktree: Path) -> set[str]:
-        """The untracked files in *worktree*, relative to it."""
+        """The untracked files in *worktree*, as safe relative POSIX paths.
+
+        ``-z`` is used so Git never C-quotes a name: a quoted name would be
+        unescaped into a path that can contain ``..`` separators. Each entry
+        is then rejected unless it is a plain relative path that stays inside
+        the worktree.
+        """
         status = run_command(
-            ["git", "status", "--porcelain", "--untracked-files=all"],
+            ["git", "status", "--porcelain", "-z", "--untracked-files=all"],
             cwd=worktree,
             timeout=60,
         )
         if status.exit_code != 0:
             return set()
         paths: set[str] = set()
-        for line in status.stdout.splitlines():
-            if not line.startswith("?? "):
+        for entry in status.stdout.split("\0"):
+            if not entry.startswith("?? "):
                 continue
-            paths.add(_posix(line[3:].strip()))
+            raw = entry[3:]
+            if os.name == "nt":
+                # Windows forbids a backslash in a file name, so this is only
+                # a separator normalization there; on POSIX it is a real char.
+                raw = raw.replace("\\", "/")
+            candidate = Path(raw)
+            if candidate.is_absolute() or any(part == ".." for part in candidate.parts):
+                continue
+            try:
+                resolved = (worktree / candidate).resolve(strict=False)
+                resolved.relative_to(worktree.resolve())
+            except (OSError, ValueError):
+                continue
+            paths.add(candidate.as_posix())
         return paths
 
     def _baseline_run_from_base(
