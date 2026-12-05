@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -357,6 +358,17 @@ class ContainerSandboxBroker:
     # ------------------------------------------------------------------ #
     # core execution
     # ------------------------------------------------------------------ #
+    def _force_remove(self, name: str) -> None:
+        """Best-effort stop/remove of a named container.
+
+        Called after the Docker *client* was killed by a timeout or a
+        cancellation: without this the container (and its mount of the
+        worktree) would keep running. ``run_captured`` already bounds the
+        attempt and never raises for a missing binary or a slow daemon.
+        """
+        docker = shutil.which(self.docker_bin) or self.docker_bin
+        self.run_captured([docker, "rm", "-f", name], timeout=15)
+
     def run_command(
         self,
         command: Sequence[str],
@@ -374,6 +386,9 @@ class ContainerSandboxBroker:
         cwd_path = Path(cwd).resolve()
         effective_policy = policy or self.policy
         effective_image = image or self.image
+        # A name is what makes the container killable after the client is
+        # killed by the timeout: --rm alone only removes it when it exits.
+        container_name = f"autofix-run-{secrets.token_hex(8)}"
 
         cmd = self.build_docker_command(
             command=list(command),
@@ -383,6 +398,7 @@ class ContainerSandboxBroker:
             mounts=mounts or [],
             policy=effective_policy,
             image=effective_image,
+            container_name=container_name,
         )
 
         start = time.time()
@@ -405,10 +421,16 @@ class ContainerSandboxBroker:
             stdout = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
             stderr = (exc.stderr or "") if isinstance(exc.stderr, str) else ""
             exit_code = -1
+            self._force_remove(container_name)
         except FileNotFoundError as exc:
             stdout = ""
             stderr = str(exc)
             exit_code = 127
+        except BaseException:
+            # Cancellation (KeyboardInterrupt) must not leave the container
+            # running either.
+            self._force_remove(container_name)
+            raise
         duration = time.time() - start
 
         # Sanitize and redact sensitive tokens/credentials from output
@@ -494,6 +516,7 @@ class ContainerSandboxBroker:
         mounts: list[tuple[str, str, str]] | None = None,
         policy: ContainerPolicy | None = None,
         image: str | None = None,
+        container_name: str | None = None,
     ) -> list[str]:
         pol = policy or self.policy
         img = image or self.image
@@ -504,6 +527,8 @@ class ContainerSandboxBroker:
             raise SandboxError(problem)
         docker = shutil.which(self.docker_bin) or self.docker_bin
         args: list[str] = [docker, "run", "--rm", "--init"]
+        if container_name:
+            args += ["--name", container_name]
 
         # network isolation
         args += ["--network", pol.network_mode]
