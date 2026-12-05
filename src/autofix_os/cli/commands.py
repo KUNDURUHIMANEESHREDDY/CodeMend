@@ -35,6 +35,7 @@ from autofix_os.sandbox.prove import (
     manifest_image,
     prove_sandbox,
 )
+from autofix_os.security.redaction import redact_text
 from autofix_os.telemetry.logging import sanitize_terminal_string
 from autofix_os.verification.engine import VerificationEngine
 
@@ -471,7 +472,9 @@ def register_application_commands(
             diff_text = query_svc.get_diff(db, run_id, finding_id=finding_id)
 
         if ctx.json_mode:
-            render_json({"run_id": run_id, "diff": diff_text}, ctx.console)
+            render_json(
+                {"run_id": run_id, "diff": redact_text(diff_text)}, ctx.console
+            )
         else:
             render_diff(diff_text, ctx.console, title=f"Patch Diff for Run {run_id[:8]}")
 

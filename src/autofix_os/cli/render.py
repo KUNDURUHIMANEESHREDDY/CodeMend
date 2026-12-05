@@ -13,6 +13,7 @@ from rich.syntax import Syntax
 from rich.table import Table
 
 from autofix_os.cli.doctor import DiagnosticResult
+from autofix_os.security.redaction import redact_text
 from autofix_os.telemetry.logging import sanitize_terminal_string
 
 
@@ -130,7 +131,7 @@ def render_diff(diff_text: str, console: Console, title: str = "Candidate Patch 
     if not diff_text or not diff_text.strip():
         console.print("[dim]No diff content available.[/dim]")
         return
-    sanitized = sanitize_terminal_string(diff_text)
+    sanitized = sanitize_terminal_string(redact_text(diff_text))
     syntax = Syntax(sanitized, "diff", theme="monokai", line_numbers=True)
     console.print(Panel(syntax, title=title, expand=False))
 

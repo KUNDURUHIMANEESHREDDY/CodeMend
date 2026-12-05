@@ -102,6 +102,20 @@ def test_the_judging_policy_is_network_denied_whatever_the_config_says() -> None
     assert container_policy(AutoFixConfig()).network_mode == "none"
 
 
+def test_the_configured_resource_limits_reach_the_container_policy() -> None:
+    """The operator's memory/CPU/PID limits must not be decoration."""
+    config = AutoFixConfig()
+    config.sandbox.memory_limit_mb = 256
+    config.sandbox.cpu_limit = 3
+    config.sandbox.process_limit = 64
+
+    policy = container_policy(config)
+
+    assert policy.memory_limit == "256m"
+    assert policy.cpu_limit == "3"
+    assert policy.pids_limit == 64
+
+
 # ---------------------------------------------------------------------------
 # The engine and the repair service actually use the seam
 # ---------------------------------------------------------------------------

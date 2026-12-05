@@ -315,6 +315,13 @@ def container_policy(config: AutoFixConfig) -> ContainerPolicy:
         network_mode="none",
         read_only_root=bool(config.sandbox.read_only_root),
         cap_drop=list(config.sandbox.drop_capabilities) or ["ALL"],
+        # The operator's declared limits are the ones the container runs
+        # under: a configured cap that never reached Docker would be
+        # decoration. Invalid non-positive values clamp to the strictest
+        # usable setting instead of producing an invalid docker argument.
+        memory_limit=f"{max(1, int(config.sandbox.memory_limit_mb))}m",
+        cpu_limit=str(max(1, int(config.sandbox.cpu_limit))),
+        pids_limit=max(1, int(config.sandbox.process_limit)),
         # The area a prefetched environment is created in: sized by the
         # operator, and the one area that may execute code, because the
         # interpreter and the C extensions of the installed packages live there.
