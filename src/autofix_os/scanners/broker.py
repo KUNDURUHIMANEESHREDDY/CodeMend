@@ -106,9 +106,11 @@ def _terminate_windows_tree(proc: subprocess.Popen[str]) -> None:
     ``taskkill`` walks the parent/child tree. If it is missing or fails, only the
     direct child is killed (the documented fallback).
     """
+    system_root = os.environ.get("SYSTEMROOT") or os.environ.get("WINDIR") or r"C:\Windows"
+    taskkill = str(Path(system_root) / "System32" / "taskkill.exe")
     try:
         completed = subprocess.run(
-            ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+            [taskkill, "/PID", str(proc.pid), "/T", "/F"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=_TASKKILL_TIMEOUT_SECONDS,

@@ -62,7 +62,14 @@ ENV_ALLOWLIST: tuple[str, ...] = (
 
 #: Forced values. ``NO_PROXY=*`` is the pre-existing best-effort network hint;
 #: real network denial remains the container policy's job.
-ENV_FORCED: dict[str, str] = {"NO_PROXY": "*", "NO_COLOR": "1"}
+#: ``NoDefaultCurrentDirectoryInExePath`` stops Windows ``CreateProcess`` from
+#: searching the working directory (often the scanned repository) for a bare
+#: executable name, so a repository-local ``ruff.exe`` cannot be run.
+ENV_FORCED: dict[str, str] = {
+    "NO_PROXY": "*",
+    "NO_COLOR": "1",
+    "NODEFAULTCURRENTDIRECTORYINEXEPATH": "1",
+}
 
 
 def build_child_env(
