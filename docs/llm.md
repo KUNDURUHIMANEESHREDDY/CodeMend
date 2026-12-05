@@ -248,7 +248,11 @@ exhausted and every later call raises before it reaches the vendor. A call
 refused before it was sent costs nothing and is not billed onward.
 
 The provider reports the running total in its audit metadata
-(`total_cost_cents`, `cost_budget_cents`, `estimated_cost_cents`).
+(`total_cost_cents`, `cost_budget_cents`, `estimated_cost_cents`). If cumulative
+float accounting overflows after a provider has already billed a request, the
+ledger trips and audit metadata emits `total_cost_cents: null` with
+`cost_accounting_overflowed: true`. This preserves the overflow signal without
+writing non-standard `Infinity` values into persisted JSON.
 
 ## 9. What does **not** work (residual gaps)
 

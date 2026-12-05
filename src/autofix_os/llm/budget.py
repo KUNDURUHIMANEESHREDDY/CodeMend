@@ -45,6 +45,28 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 CHARS_PER_TOKEN = 4
 
 
+def _is_finite_number(value: object) -> bool:
+    """Return whether a numeric config value is representable as a finite float.
+
+    math.isfinite() can raise OverflowError for arbitrarily large Python ints.
+    Treat those as invalid configuration so callers receive the same controlled
+    ValueError as NaN and infinity rather than leaking an implementation error.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _validate_token_count(value: object, name: str) -> int:
+    """Reject malformed usage instead of silently charging it as zero."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer")
+    return value
+
+
 def estimate_tokens(text: str) -> int:
     """A rough token count for *text* (never zero for non-empty text)."""
     if not text:
@@ -59,12 +81,35 @@ class ModelPrice:
     input_cents_per_million: float = 0.0
     output_cents_per_million: float = 0.0
 
+    def __post_init__(self) -> None:
+        # NaN makes every cost-versus-cap comparison false, silently disabling
+        # the budget gate. Negative rates can understate or cancel spend.
+        for name, value in (
+            ("input_cents_per_million", self.input_cents_per_million),
+            ("output_cents_per_million", self.output_cents_per_million),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not _is_finite_number(value)
+                or value < 0
+            ):
+                raise ValueError(f"{name} must be a finite, non-negative number")
+
     def cost_cents(self, prompt_tokens: int, completion_tokens: int) -> float:
         """The cost of *prompt_tokens* + *completion_tokens*, in cents."""
-        return (
-            max(prompt_tokens, 0) * self.input_cents_per_million
-            + max(completion_tokens, 0) * self.output_cents_per_million
-        ) / 1_000_000.0
+        prompt_tokens = _validate_token_count(prompt_tokens, "prompt_tokens")
+        completion_tokens = _validate_token_count(completion_tokens, "completion_tokens")
+        try:
+            cost = (
+                prompt_tokens * self.input_cents_per_million
+                + completion_tokens * self.output_cents_per_million
+            ) / 1_000_000.0
+        except OverflowError:
+            raise ValueError("calculated model cost must be finite") from None
+        if not math.isfinite(cost):
+            raise ValueError("calculated model cost must be finite")
+        return cost
 
 
 def _price_lookup_names(model: str) -> list[str]:
@@ -116,7 +161,14 @@ class PriceTable:
     @classmethod
     def from_flat_rate(cls, cents_per_token: float) -> PriceTable:
         """A table where every model costs *cents_per_token*."""
-        per_million = cents_per_token * 1_000_000.0
+        if not _is_finite_number(cents_per_token) or cents_per_token < 0:
+            raise ValueError("cents_per_token must be a finite, non-negative number")
+        try:
+            per_million = cents_per_token * 1_000_000.0
+        except OverflowError:
+            raise ValueError("cents_per_token must produce a finite model price") from None
+        if not _is_finite_number(per_million):
+            raise ValueError("cents_per_token must produce a finite model price")
         return cls({}, default=ModelPrice(per_million, per_million))
 
     def price_for(self, model: str) -> ModelPrice:
@@ -148,6 +200,16 @@ class PriceTable:
         return self.price_for(model).cost_cents(prompt_tokens, completion_tokens)
 
 
+def _validate_cap(value: float | None, name: str) -> None:
+    """Reject NaN/infinity before a comparison can silently disable a cap."""
+    if value is not None and (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not _is_finite_number(value)
+    ):
+        raise ValueError(f"{name} must be finite when configured")
+
+
 @dataclass
 class BudgetLedger:
     """Per-workflow cost accounting that enforces the caps.
@@ -163,6 +225,16 @@ class BudgetLedger:
     total_cost_cents: float = 0.0
     tripped: bool = False
     trip_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        _validate_cap(self.max_cost_cents_per_run, "max_cost_cents_per_run")
+        if (
+            isinstance(self.total_cost_cents, bool)
+            or not isinstance(self.total_cost_cents, (int, float))
+            or not _is_finite_number(self.total_cost_cents)
+            or self.total_cost_cents < 0
+        ):
+            raise ValueError("total_cost_cents must be a finite, non-negative number")
 
     def trip(self, reason: str) -> None:
         """Stop every further call in this workflow."""
@@ -187,14 +259,20 @@ class BudgetLedger:
         :class:`BudgetExceededError` **before** the request is sent, and trips
         the ledger: a budget that was broken ends the workflow.
         """
+        _validate_cap(max_cost_cents, "max_cost_cents")
         if self.tripped:
             raise BudgetExceededError(
                 self.trip_reason
                 or "The LLM cost budget is exhausted; no further calls are allowed."
             )
-        estimated = self.price_table.cost_cents(
-            model, estimated_prompt_tokens, max_completion_tokens
-        )
+        try:
+            estimated = self.price_table.cost_cents(
+                model, estimated_prompt_tokens, max_completion_tokens
+            )
+        except ValueError:
+            self._refuse(
+                "Invalid token counts or non-finite estimated cost; refusing to send the request."
+            )
         if max_cost_cents is not None and max_cost_cents >= 0 and estimated > max_cost_cents:
             self._refuse(
                 f"LLM cost budget exceeded before the call: the estimated worst case "
@@ -229,8 +307,23 @@ class BudgetLedger:
         :class:`BudgetExceededError` after the response, and trips the ledger
         so no further call is made.
         """
-        actual = self.price_table.cost_cents(model, prompt_tokens, completion_tokens)
-        self.total_cost_cents += actual
+        _validate_cap(max_cost_cents, "max_cost_cents")
+        try:
+            actual = self.price_table.cost_cents(model, prompt_tokens, completion_tokens)
+        except ValueError:
+            self._refuse(
+                "Invalid provider token usage or non-finite cost; refusing further calls because usage cannot be accounted for safely."
+            )
+        next_total = self.total_cost_cents + actual
+        if not math.isfinite(next_total):
+            # The provider has already billed this usage. Preserve an explicit
+            # unrepresentable sentinel and trip the ledger rather than leaving
+            # a finite-looking, understated total or allowing another call.
+            self.total_cost_cents = math.inf
+            self._refuse(
+                "Cumulative LLM cost overflowed; refusing further calls because usage cannot be accounted for safely."
+            )
+        self.total_cost_cents = next_total
         if max_cost_cents is not None and max_cost_cents >= 0 and actual > max_cost_cents:
             self._refuse(
                 f"LLM cost budget exceeded: the call cost {actual:.4f} cents, above the "

@@ -22,6 +22,7 @@ jobs:
     name: secret scan (gitleaks)
     if: ${{ github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       # gitleaks posts a review comment on the pull request that leaked a
@@ -72,6 +73,7 @@ jobs:
     name: dependency audit (pip-audit + OSV)
     if: ${{ github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -93,6 +95,7 @@ jobs:
     name: SBOM (CycloneDX)
     if: ${{ github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -120,6 +123,7 @@ jobs:
       - dependency-audit
       - sbom
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:

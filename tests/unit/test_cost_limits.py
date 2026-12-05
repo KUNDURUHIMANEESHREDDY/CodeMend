@@ -18,6 +18,7 @@ Nothing here contacts a vendor. The live test at the end is skipped unless
 
 from __future__ import annotations
 
+import json
 import os
 
 import httpx
@@ -71,6 +72,115 @@ def _provider(**kwargs: object) -> _CountingProvider:
     }
     options.update(kwargs)
     return _CountingProvider(**options)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("field", ["input_cents_per_million", "output_cents_per_million"])
+@pytest.mark.parametrize("invalid_rate", [float("nan"), float("inf"), -0.01, 10**1000])
+def test_model_prices_reject_non_finite_or_negative_rates(field: str, invalid_rate: float) -> None:
+    with pytest.raises(ValueError, match="finite, non-negative"):
+        ModelPrice(**{field: invalid_rate})
+
+
+@pytest.mark.parametrize(
+    "invalid_rate",
+    [float("nan"), float("inf"), -0.01, 10**1000, True, "1.0"],
+)
+def test_flat_rate_rejects_invalid_or_overflowing_values(invalid_rate: object) -> None:
+    with pytest.raises(ValueError, match="cents_per_token"):
+        PriceTable.from_flat_rate(invalid_rate)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "invalid_total",
+    [float("nan"), float("inf"), float("-inf"), -0.01, True, "1.0", 10**1000],
+)
+def test_initial_cumulative_cost_must_be_finite_and_non_negative(invalid_total: object) -> None:
+    with pytest.raises(ValueError, match="total_cost_cents"):
+        BudgetLedger(price_table=_price_table(), total_cost_cents=invalid_total)  # type: ignore[arg-type]
+
+
+def test_cumulative_cost_overflow_trips_ledger_without_understating_spend() -> None:
+    price_table = PriceTable(
+        {
+            MODEL: ModelPrice(
+                input_cents_per_million=1e302,
+                output_cents_per_million=0.0,
+            )
+        }
+    )
+    ledger = BudgetLedger(
+        price_table=price_table,
+        total_cost_cents=float.fromhex("0x1.fffffffffffffp+1023"),
+    )
+
+    with pytest.raises(BudgetExceededError, match="Cumulative LLM cost overflowed"):
+        ledger.settle(
+            model=MODEL,
+            prompt_tokens=1_000_000,
+            completion_tokens=0,
+            max_cost_cents=None,
+        )
+
+    assert ledger.tripped is True
+    assert ledger.total_cost_cents == float("inf")
+
+
+@pytest.mark.parametrize("invalid_cap", [float("nan"), float("inf"), float("-inf"), 10**1000])
+def test_budget_caps_reject_non_finite_values(invalid_cap: float) -> None:
+    with pytest.raises(ValueError, match="must be finite"):
+        BudgetLedger(price_table=_price_table(), max_cost_cents_per_run=invalid_cap)
+
+    ledger = BudgetLedger(price_table=_price_table())
+    with pytest.raises(ValueError, match="must be finite"):
+        ledger.preflight(
+            model=MODEL,
+            estimated_prompt_tokens=1,
+            max_completion_tokens=1,
+            max_cost_cents=invalid_cap,
+        )
+    with pytest.raises(ValueError, match="must be finite"):
+        ledger.settle(
+            model=MODEL,
+            prompt_tokens=1,
+            completion_tokens=1,
+            max_cost_cents=invalid_cap,
+        )
+
+
+@pytest.mark.parametrize(
+    ("prompt_tokens", "completion_tokens"),
+    [(-1, 0), (0, -1), (True, 0), (0, False), (1.5, 0), (0, "3"), (10**1000, 0)],
+)
+def test_model_price_rejects_invalid_token_counts(
+    prompt_tokens: object, completion_tokens: object
+) -> None:
+    with pytest.raises(ValueError, match="non-negative integer|must be finite"):
+        FLAT_PRICE.cost_cents(prompt_tokens, completion_tokens)  # type: ignore[arg-type]
+
+
+def test_invalid_preflight_token_counts_trip_the_budget_ledger() -> None:
+    ledger = BudgetLedger(price_table=_price_table())
+    with pytest.raises(BudgetExceededError, match="Invalid token counts"):
+        ledger.preflight(
+            model=MODEL,
+            estimated_prompt_tokens=-1,
+            max_completion_tokens=1,
+            max_cost_cents=10.0,
+        )
+    assert ledger.tripped is True
+
+
+def test_invalid_provider_usage_trips_the_budget_ledger() -> None:
+    ledger = BudgetLedger(price_table=_price_table())
+    with pytest.raises(BudgetExceededError, match="Invalid provider token usage"):
+        ledger.settle(
+            model=MODEL,
+            prompt_tokens=-1,
+            completion_tokens=1,
+            max_cost_cents=10.0,
+        )
+    assert ledger.tripped is True
+    assert ledger.total_cost_cents == 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -186,6 +296,42 @@ def test_the_http_provider_refuses_a_call_before_it_is_sent() -> None:
         provider.generate_structured("diagnose this", _Payload, budget=budget)
 
     assert calls == [], "no request may be sent when the worst case is over the cap"
+
+
+def test_http_provider_audit_metadata_stays_strict_json_after_cost_overflow() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": '{"ok": true}'}}],
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 0, "total_tokens": 1000},
+            },
+        )
+
+    price_table = PriceTable({
+        MODEL: ModelPrice(input_cents_per_million=1e305, output_cents_per_million=0.0)
+    })
+    provider = OpenAICompatibleProvider(
+        provider_name="openai",
+        model=MODEL,
+        base_url="http://provider.invalid/v1",
+        api_key="sk-not-a-real-key",
+        data_sharing_consent=True,
+        transport=httpx.MockTransport(handler),
+        price_table=price_table,
+    )
+    # Simulate a workflow whose prior billed total is at the largest finite
+    # float; the next valid provider charge overflows cumulative accounting.
+    provider._ledger.total_cost_cents = float.fromhex("0x1.fffffffffffffp+1023")
+    budget = BudgetConfig(max_tokens=4096, timeout_seconds=10, max_cost_cents=-1.0)
+
+    with pytest.raises(BudgetExceededError, match="Cumulative LLM cost overflowed"):
+        provider.generate_structured("diagnose this", _Payload, budget=budget)
+
+    audit = provider.audit_metadata()
+    assert audit["total_cost_cents"] is None
+    assert audit["cost_accounting_overflowed"] is True
+    json.dumps(audit, allow_nan=False)
 
 
 def test_the_http_provider_charges_the_usage_the_vendor_reported() -> None:

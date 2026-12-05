@@ -33,8 +33,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import signal
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, TypeVar
@@ -49,7 +52,9 @@ from autofix_os.domain.errors import (
 )
 from autofix_os.llm.budget import BudgetLedger, PriceTable, estimate_tokens
 from autofix_os.llm.contract import (
+    ContractViolationReason,
     OutputBudget,
+    ProviderContractError,
     ProviderHealth,
     check_output_budget,
     validate_provider_output,
@@ -72,6 +77,9 @@ T = TypeVar("T", bound=BaseModel)
 #: Default number of bytes of child output that are read.
 DEFAULT_MAX_OUTPUT_BYTES = 1_000_000
 
+#: Version probes are health checks and must not capture unbounded CLI output.
+DEFAULT_MAX_VERSION_OUTPUT_BYTES = 4096
+
 #: Environment variable that overrides the executable path.
 BIN_ENV_VAR = "REPOFIX_OPENCODE_BIN"
 
@@ -84,6 +92,170 @@ _CHILD_ENV = build_child_env
 #: neutral scratch directory instead of whatever repository the caller happens
 #: to be standing in.
 SAFE_CWD = Path(tempfile.gettempdir())
+
+
+def _kill_process_tree(process: Any) -> None:
+    """Kill a CLI and its descendants without invoking a shell.
+
+    On POSIX the process starts a new session, so its process group is isolated.
+    On Windows, taskkill /T is used with a fully qualified system path. If tree
+    termination is unavailable, fall back to killing the direct child.
+    """
+    pid = getattr(process, "pid", None)
+    if not isinstance(pid, int) or pid <= 0:
+        try:
+            process.kill()
+        except OSError:
+            pass
+        return
+
+    if os.name == "nt":
+        system_root = (
+            os.environ.get("SystemRoot")
+            or os.environ.get("WINDIR")
+            or r"C:\Windows"
+        )
+        taskkill = Path(system_root) / "System32" / "taskkill.exe"
+        try:
+            result = subprocess.run(
+                [str(taskkill), "/PID", str(pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                shell=False,
+                timeout=2,
+                check=False,
+            )
+            if result.returncode == 0:
+                return
+        except (OSError, subprocess.SubprocessError):
+            pass
+    else:
+        try:
+            # The child is launched with start_new_session=True, making pid
+            # the isolated process-group ID. Kill even if the direct child has
+            # already exited: a descendant may still own an inherited pipe.
+            os.killpg(pid, signal.SIGKILL)
+            return
+        except ProcessLookupError:
+            return
+        except OSError:
+            pass
+
+    try:
+        process.kill()
+    except OSError:
+        pass
+
+
+def _run_bounded(
+    argv: list[str],
+    *,
+    timeout: float,
+    max_output_bytes: int,
+    env: dict[str, str],
+    cwd: str,
+) -> tuple[str, str, int, bool]:
+    """Run a child while draining stdout/stderr under one combined byte cap.
+
+    Reader threads keep both pipes moving to avoid deadlocks. Once the combined
+    cap is crossed, the process tree is terminated and subsequent bytes are drained
+    but not retained, so a noisy CLI cannot grow memory without bound.
+    """
+    popen_options: dict[str, Any] = {}
+    if os.name == "nt":
+        # A separate Windows process group lets taskkill /T terminate CLI
+        # descendants when the output cap or timeout is reached.
+        popen_options["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        # Give the child its own process group so grandchildren cannot keep
+        # inherited stdout/stderr pipes open after the direct child is killed.
+        popen_options["start_new_session"] = True
+
+    process = subprocess.Popen(
+        argv,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        shell=False,
+        env=env,
+        cwd=cwd,
+        bufsize=0,
+        **popen_options,
+    )
+    assert process.stdout is not None
+    assert process.stderr is not None
+
+    captured = {"stdout": bytearray(), "stderr": bytearray()}
+    total_bytes = 0
+    lock = threading.Lock()
+    exceeded = threading.Event()
+
+    def drain(name: str, stream: Any) -> None:
+        nonlocal total_bytes
+        while True:
+            try:
+                chunk = stream.read(8192)
+            except (OSError, ValueError):
+                return
+            if not chunk:
+                return
+            with lock:
+                if exceeded.is_set():
+                    continue
+                remaining = max_output_bytes - total_bytes
+                if len(chunk) > remaining:
+                    if remaining > 0:
+                        captured[name].extend(chunk[:remaining])
+                        total_bytes += remaining
+                    exceeded.set()
+                    try:
+                        # Kill immediately: a child that ignores SIGTERM must
+                        # not keep consuming CPU after crossing the hard cap.
+                        _kill_process_tree(process)
+                    except OSError:
+                        pass
+                else:
+                    captured[name].extend(chunk)
+                    total_bytes += len(chunk)
+
+    readers = [
+        threading.Thread(target=drain, args=("stdout", process.stdout), daemon=True),
+        threading.Thread(target=drain, args=("stderr", process.stderr), daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+
+    try:
+        returncode = process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(process)
+        process.wait()
+        raise
+    finally:
+        # A CLI can exit while a descendant still owns an inherited pipe. Do
+        # not leave that process or its reader threads behind after a nominally
+        # successful exit: allow a short drain window, then terminate the
+        # isolated process tree and join readers within a second bounded window.
+        drain_deadline = time.monotonic() + 1.0
+        for reader in readers:
+            reader.join(timeout=max(0.0, drain_deadline - time.monotonic()))
+        if any(reader.is_alive() for reader in readers):
+            _kill_process_tree(process)
+            cleanup_deadline = time.monotonic() + 1.0
+            for reader in readers:
+                reader.join(timeout=max(0.0, cleanup_deadline - time.monotonic()))
+        for stream in (process.stdout, process.stderr):
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    return (
+        captured["stdout"].decode("utf-8", errors="replace"),
+        captured["stderr"].decode("utf-8", errors="replace"),
+        returncode,
+        exceeded.is_set(),
+    )
 
 
 class OpenCodeCLIProvider:
@@ -107,7 +279,9 @@ class OpenCodeCLIProvider:
         self.executable = executable or os.environ.get(BIN_ENV_VAR, "opencode")
         self.timeout_seconds = float(timeout_seconds)
         self.data_sharing_consent = data_sharing_consent
-        self.max_output_bytes = int(max_output_bytes)
+        if type(max_output_bytes) is not int or max_output_bytes < 1:
+            raise ValueError("max_output_bytes must be a positive integer")
+        self.max_output_bytes = max_output_bytes
         self.extra_args = tuple(extra_args)
         self.call_history: list[dict[str, Any]] = []
         # The CLI does not report token usage, so its cost is an estimate of
@@ -118,27 +292,44 @@ class OpenCodeCLIProvider:
             max_cost_cents_per_run=cost_budget_cents,
         )
 
+    @property
+    def total_cost_cents(self) -> float:
+        """The cost charged to this provider instance so far, in cents."""
+        return self._ledger.total_cost_cents
+
     # -- health ------------------------------------------------------------
     def version(self) -> str | None:
-        """Return the installed CLI version, or ``None`` when it is absent."""
+        """Return the installed CLI version, or None when it is absent.
+
+        Health probes use the same streaming byte cap as completions. Even an
+        operator-configured executable is untrusted and must not be able to
+        allocate unbounded memory by flooding its version output.
+        """
         try:
-            result = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            stdout, stderr, returncode, exceeded = _run_bounded(
                 [self.executable, "--version"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
                 timeout=15,
-                shell=False,
-                check=False,
+                max_output_bytes=DEFAULT_MAX_VERSION_OUTPUT_BYTES,
                 env=_CHILD_ENV(),
                 cwd=str(SAFE_CWD),
             )
         except (OSError, subprocess.SubprocessError):
             return None
-        if result.returncode != 0:
+        if returncode != 0 or exceeded:
             return None
-        return (result.stdout or result.stderr or "").strip().splitlines()[0][:200] or None
+        # Prefer non-empty stdout, then fall back to stderr. A successful CLI
+        # may still emit only whitespace (or no output); health checks must
+        # report that as unavailable rather than raising IndexError.
+        output = stdout.strip() or stderr.strip()
+        lines = output.splitlines()
+        if not lines:
+            return None
+        # CLI version text is untrusted terminal output. Strip ANSI control
+        # sequences and remaining control characters before exposing it in
+        # health diagnostics or logs.
+        line = re.sub(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])", "", lines[0])
+        line = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", line).strip()
+        return line[:200] or None
 
     def health_check(self) -> ProviderHealth:
         """Probe the installed CLI (``--version``) and report readiness.
@@ -203,15 +394,10 @@ class OpenCodeCLIProvider:
 
             argv = self._argv(prompt_path)
             try:
-                completed = subprocess.run(  # noqa: S603 - fixed argv, no shell
+                stdout, stderr, returncode, output_exceeded = _run_bounded(
                     argv,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
                     timeout=timeout,
-                    shell=False,
-                    check=False,
+                    max_output_bytes=self.max_output_bytes,
                     env=_CHILD_ENV(),
                     cwd=str(SAFE_CWD),
                 )
@@ -232,14 +418,21 @@ class OpenCodeCLIProvider:
         except OSError as exc:
             raise ProviderUnavailableError(f"Failed to start the opencode CLI: {exc}") from exc
 
-        stdout = completed.stdout or ""
-        stderr = completed.stderr or ""
-        if completed.returncode != 0:
+        if output_exceeded:
+            raise ProviderContractError(
+                ContractViolationReason.OUTPUT_TOO_LARGE,
+                field_path="opencode output",
+                detail=(
+                    "combined stdout/stderr exceeded the configured "
+                    f"{self.max_output_bytes}-byte cap; the process was terminated"
+                ),
+            )
+        if returncode != 0:
             lowered = stderr.lower()
             if "rate limit" in lowered or "429" in lowered:
                 raise RateLimitError("The opencode CLI reported a rate limit.")
             raise ProviderUnavailableError(
-                f"The opencode CLI exited with code {completed.returncode}: "
+                f"The opencode CLI exited with code {returncode}: "
                 f"{redact_string(stderr.strip())[:400]}"
             )
         # Reject oversized/truncated output rather than validating a fragment.
@@ -412,7 +605,9 @@ class OpenCodeCLIProvider:
             retries_attempted=attempts,
             fallback_used=False,
         )
-        self.call_history.append({"prompt": prompt, "parsed": parsed, "usage": usage})
+        # Keep retained history consistent with the redacted prompt sent to the CLI.
+        # Prompts can contain repository secrets even when subprocess input is sanitized.
+        self.call_history.append({"prompt": redact_string(prompt), "parsed": parsed, "usage": usage})
         return LLMResponse(parsed=parsed, raw_content=raw, usage=usage, metadata=metadata)
 
 
