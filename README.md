@@ -683,3 +683,150 @@ decision.
 ## License
 
 MIT. See [`LICENSE`](LICENSE).
+
+
+## Pull-request review (experimental)
+
+AutoFix OS includes an **advisory, changed-line PR reviewer**, separate from
+its repair/publishing pipeline. This is an early CodeRabbit-style integration,
+not a full AI code reviewer or independent proof that a change is safe.
+
+From a trusted installation with GitHub CLI authentication:
+
+~~~powershell
+repofix github review OWNER/REPO 123
+repofix github review OWNER/REPO 123 --publish
+~~~
+
+The first command is **read-only by default**. The second explicitly publishes
+inline, non-blocking comments through the GitHub API. The root --json option
+yields machine-readable coverage and results.
+
+The built-in checks currently flag new Python eval() / shell=True and
+JavaScript/TypeScript eval() usage for human inspection. For suspicious Python
+lines, the reviewer fetches the full file at the exact PR-head SHA and
+parses it without execution. Quoted examples do not count as Python calls;
+missing or unparseable files are marked incomplete. JavaScript detection
+remains a narrow direct-call heuristic. All rules analyze
+**added diff lines only**, and each comment is anchored to a verified RIGHT
+line of the exact reviewed commit. Warnings are heuristic and may be false
+positives. The reviewer does not execute PR code, fetch executable artifacts,
+modify branches, push code, approve, request changes, or merge pull requests.
+
+Comment bodies include a stable, hash-based finding marker. Existing markers
+are read before writing so unchanged findings are not repeatedly posted across
+runs. Concurrent third-party writers or spoofed review markers cannot be
+fully prevented, and GitHub may reject a comment if a patch becomes
+unavailable. Before every POST, the PR head is fetched again and must match
+the previously observed SHA. A changed SHA **fails closed**.
+
+Changed files without a usable GitHub patch are reported as **incomplete**;
+this is never treated as a clean result. Reviews cap the number of files,
+comments, and findings. Both code context and possible missed issues remain
+out of scope until a richer repository-aware reviewer is added.
+
+### Automatic GitHub Actions reviews
+
+The .github/workflows/pr-review.yml workflow listens for PR events targeting
+main using pull_request_target. This is intentional: the workflow checks out
+the **trusted main branch only** and reads contributed changes through GitHub
+REST as untrusted data. It **never checks out or executes contributor code**.
+The workflow's token can write PR comments but not repository contents.
+All comments are advisory; the workflow is not a required security pass.
+
+**Current operational limitation:** GitHub Actions runner provisioning has
+been failing before executing any steps (see issue #17). Until that is fixed,
+automatic execution is unverified even though the offline contract suite passes.
+
+For manually run reviews, gh auth login supplies credentials through
+the GitHub CLI's own store. In Actions, the trusted review command forwards
+the ephemeral GH_TOKEN only to its dedicated gh subprocess; other
+AutoFix OS subprocesses retain their existing minimal environment.
+
+
+### Optional KALDRAX dependency intelligence and model review
+
+PR review supports an optional local dependency graph powered by the
+KALDRAX RepositoryIntelligenceAnalyzer. KALDRAX is NOT downloaded or used by
+the GitHub Actions workflow. Install it from a trusted local source into
+the same Python environment if you wish to enable this feature.
+
+Provide a clean local Git checkout pinned to the PR base SHA:
+
+~~~powershell
+git worktree add --detach C:\review-base <EXACT_PR_BASE_SHA>
+repofix github review OWNER/REPO 123 --context-root C:\review-base
+repofix github review OWNER/REPO 123 --context-root C:\review-base --model-review
+~~~
+
+The first review uses KALDRAX's import graph to report impacted components,
+caller context, and relevant tests, without invoking a model. The final
+command requires an explicitly configured real provider and
+llm.data_sharing_consent=true. None/mock providers are refused.
+Provider token, timeout, cost, and sanitization restrictions still apply.
+Source snippets are bounded and filtered using the existing sharing policy;
+no provider request occurs unless the user opts in.
+
+The context checkout must match the exact PR base SHA and have no tracked
+or untracked changes. This workflow does not check out or execute contributor
+PR code, automatically install dependencies, or run arbitrary build scripts.
+Unverifiable context fails closed. KALDRAX itself is optional, not bundled.
+
+For model-backed analysis, the model selects two source locations: an added PR line and an affected file caller site. AutoFix OS independently retrieves the quoted source and verifies one of two narrowly supported Python AST contract patterns. Wrong or unsupported proposals fail closed; static contract evidence is not proof of runtime execution.
+
+**Model findings are always preview-only**, even with --publish. They do
+not create GitHub comments, block checks, approve, or merge PRs. The automatic
+PR-event workflow continues to run the original bounded deterministic checks.
+See docs/llm.md to configure providers, budgets, and consent.
+
+Current limitations: one local Qwen synthetic acceptance passed the AST verifier, while LFM3 failed its response contract. No broad real-world model accuracy or hosted CI success is claimed. Cross-file review remains opt-in and needs a trusted checkout and KALDRAX. See docs/pr_review_benchmarks_20261126.md and runner-allocation issue #17.
+
+
+### Genuine historical PR regression benchmark (experimental)
+
+The independent issue-family benchmark in
+[docs/pr_review_historical_v1.md](docs/pr_review_historical_v1.md) uses
+five actual merged public PRs with pinned base/head SHAs, documented
+issue evidence and three issue-specific mitigations. The benchmark
+runs read-only and only allows closed/merged PR inspection via an
+explicit historical mode; the ordinary reviewer still requires an
+open PR. No historical repository code is executed and no review
+comments are published. Current result: two known regressions
+outside reviewer coverage, three controls unscored, and no local
+model calls reached. The benchmark reports missing coverage rather
+than making unsupported precision or recall claims.
+
+
+### Manual cross-repository behavior replay (experimental)
+
+An optional, **off-by-default** Docker replay runner can apply the *same
+preapproved, digest-checked Python probe* to clean, pinned before/after Git
+snapshots. The before snapshot must pass, and the changed snapshot must
+return the exact expected regression code before behavior is called observed.
+No model-driven scripts or contributed PR code run on the Windows host.
+KALDRAX's separate draft cross-repository analyzer can identify external
+caller candidates; it does not prove receiver types or execution effects.
+The combined historical Click #2796 / Typer research produced a genuine,
+narrow Click behavior reproduction (baseline exit 0, changed exit 20), with
+zero GitHub comments. See
+[docs/isolated_behavior_replay.md](docs/isolated_behavior_replay.md) for
+evidence, limitations, Docker isolation caveats and manual reproduction.
+Automatic invocation and model-generated publishing remain disabled.
+
+
+### Staged read-only code review evidence orchestration (experimental)
+
+The cross-repository benchmark now runs through an explicit five-stage
+coordinator: exact-SHA clean Git checkout admission, PEP 440/508 declared
+dependency-version comparison, KALDRAX downstream AST call discovery,
+optional SHA256-approved before/after Docker probe, and an evidence ledger
+with missing requirements. Code is inspected as data. By default no
+Docker, hosted model or GitHub write occurs. A dependency range that
+permits a version **does not prove application compatibility**.
+
+The existing Click PR #2796 / Typer historical example now demonstrates
+the distinct version-range, downstream call and provider behavior evidence,
+while explicitly leaving Typer runtime failure unverified. For the manual
+invocation, supported metadata, result schema, and safety boundaries, see
+[docs/read_only_review_orchestration.md](docs/read_only_review_orchestration.md).
+Automatic model-generated comments and unknown-PR execution remain disabled.

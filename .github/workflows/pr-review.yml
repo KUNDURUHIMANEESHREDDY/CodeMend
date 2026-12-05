@@ -1,0 +1,43 @@
+name: RepoFix PR Review (advisory)
+
+# Runs the trusted main-branch reviewer. Untrusted pull-request code is data
+# retrieved through the GitHub API; it is NEVER checked out or executed.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: repofix-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  changed-line-review:
+    if: ${{ github.event_name == 'pull_request_target' && !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      # Always checkout trusted main, NEVER a contributor's PR head.
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install trusted main-branch reviewer
+        run: python -m pip install .
+      - name: Post deduplicated advisory comments
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_REPOSITORY: ${{ github.repository }}
+          REVIEW_PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          python -m autofix_os.cli.main github review             "$REVIEW_REPOSITORY" "$REVIEW_PR_NUMBER" --publish
+
+# No code from a pull request is executed, checked out, or merged.
+# These are heuristic warnings, not verified security findings.

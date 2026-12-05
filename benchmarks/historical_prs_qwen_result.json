@@ -1,0 +1,143 @@
+{
+  "method": "Pinned public merged PRs with curated issue-family labels; exact-base clean Git checkout and optional local Ollama review. No PR code execution or GitHub writes.",
+  "model": "qwen2.5:3b-instruct",
+  "results": [
+    {
+      "changed_file_count": 10,
+      "comments_posted": 0,
+      "elapsed_seconds": 4.72,
+      "evidence_urls": [
+        "https://github.com/fastapi/typer/discussions/1215",
+        "https://github.com/pallets/click/pull/2796"
+      ],
+      "id": "click-2796-metavar-introduced",
+      "issue_family": "click-typer-make-metavar-context",
+      "label": "introduced",
+      "metadata_verified": true,
+      "model_inference_invoked": false,
+      "model_status": "insufficient_cross_file_evidence",
+      "outcome": "unsupported_or_abstained",
+      "pr": 2796,
+      "repo": "pallets/click",
+      "target_paths": [
+        "src/click/core.py",
+        "src/click/types.py"
+      ],
+      "targeted_candidates": 0,
+      "verified_candidates": 0
+    },
+    {
+      "changed_file_count": 1,
+      "comments_posted": 0,
+      "elapsed_seconds": 4.62,
+      "evidence_urls": [
+        "https://github.com/psf/requests/issues/6730",
+        "https://github.com/psf/requests/pull/6767",
+        "https://github.com/psf/requests/pull/6667"
+      ],
+      "id": "requests-6667-cache-introduced",
+      "issue_family": "requests-global-sslcontext-caching",
+      "label": "introduced",
+      "metadata_verified": true,
+      "model_inference_invoked": false,
+      "model_status": "insufficient_cross_file_evidence",
+      "outcome": "unsupported_or_abstained",
+      "pr": 6667,
+      "repo": "psf/requests",
+      "target_paths": [
+        "src/requests/adapters.py"
+      ],
+      "targeted_candidates": 0,
+      "verified_candidates": 0
+    },
+    {
+      "changed_file_count": 1,
+      "comments_posted": 0,
+      "elapsed_seconds": 4.8,
+      "evidence_urls": [
+        "https://github.com/fastapi/typer/pull/1225",
+        "https://github.com/fastapi/typer/discussions/1215"
+      ],
+      "id": "typer-1225-metavar-pin",
+      "issue_family": "click-typer-make-metavar-context",
+      "label": "mitigated",
+      "metadata_verified": true,
+      "model_inference_invoked": false,
+      "model_status": "insufficient_cross_file_evidence",
+      "outcome": "unsupported_or_abstained",
+      "pr": 1225,
+      "repo": "fastapi/typer",
+      "target_paths": [
+        "pyproject.toml"
+      ],
+      "targeted_candidates": 0,
+      "verified_candidates": 0
+    },
+    {
+      "changed_file_count": 32,
+      "comments_posted": 0,
+      "elapsed_seconds": 4.56,
+      "evidence_urls": [
+        "https://github.com/fastapi/typer/pull/1222",
+        "https://github.com/fastapi/typer/blob/master/docs/release-notes.md"
+      ],
+      "id": "typer-1222-metavar-compatibility",
+      "issue_family": "click-typer-make-metavar-context",
+      "label": "mitigated",
+      "metadata_verified": true,
+      "model_inference_invoked": false,
+      "model_status": "context_budget_exceeded",
+      "outcome": "unsupported_or_abstained",
+      "pr": 1222,
+      "repo": "fastapi/typer",
+      "target_paths": [
+        "pyproject.toml",
+        "tests/test_tutorial/test_options/test_callback/test_tutorial001.py"
+      ],
+      "targeted_candidates": 0,
+      "verified_candidates": 0
+    },
+    {
+      "changed_file_count": 1,
+      "comments_posted": 0,
+      "elapsed_seconds": 4.7,
+      "evidence_urls": [
+        "https://github.com/psf/requests/pull/6767",
+        "https://github.com/psf/requests/issues/6730"
+      ],
+      "id": "requests-6767-cache-revert",
+      "issue_family": "requests-global-sslcontext-caching",
+      "label": "mitigated",
+      "metadata_verified": true,
+      "model_inference_invoked": false,
+      "model_status": "insufficient_cross_file_evidence",
+      "outcome": "unsupported_or_abstained",
+      "pr": 6767,
+      "repo": "psf/requests",
+      "target_paths": [
+        "src/requests/adapters.py"
+      ],
+      "targeted_candidates": 0,
+      "verified_candidates": 0
+    }
+  ],
+  "schema_version": 1,
+  "summary": {
+    "cases": 5,
+    "general_precision": null,
+    "general_recall": null,
+    "historical_positive_missed_or_abstained": 2,
+    "issue_family_true_positives_adjudicated": 0,
+    "issue_specific_labels": {
+      "introduced": 2,
+      "mitigated": 3
+    },
+    "mitigation_controls_not_evaluable": 3,
+    "model_inference_invocations": 0,
+    "outcomes": {
+      "unsupported_or_abstained": 5
+    },
+    "review_runs_with_result": 0,
+    "unadjudicated_claims_never_scored_as_true_positives": true
+  }
+}
