@@ -18,8 +18,13 @@ def test_pr_review_workflow_checks_out_trusted_main_only() -> None:
     assert "pull-requests: write" in workflow
     assert "contents: read" in workflow
     assert "github.event.pull_request.head.sha" not in workflow
-    assert "actions/checkout@v7" in workflow
+    assert "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" in workflow
     assert "github review" in workflow
+    # Posting is opt-in: the --publish branch is gated on an explicit variable,
+    # so the default action is preview-only and cannot comment without consent.
+    assert "CODEMEND_ENABLE_PR_COMMENTS" in workflow
+    assert "ENABLE_PR_COMMENTS" in workflow
+    assert '= "true"' in workflow
     assert "--publish" in workflow
     assert "cancel-in-progress: false" in workflow
 
