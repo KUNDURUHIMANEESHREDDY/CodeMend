@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +40,14 @@ def search_code(worktree: Path, query: str, path: str | None = None) -> list[dic
     for p in search_root.rglob("*"):
         if any(ign in p.parts for ign in ignored_dirs):
             continue
-        if not p.is_file():
+        try:
+            # A repository can commit a symlink (or a FIFO) that points out of
+            # the worktree or blocks forever; only regular, contained files
+            # are read.
+            if not stat.S_ISREG(p.lstat().st_mode):
+                continue
+            p.resolve(strict=True).relative_to(worktree.resolve())
+        except (OSError, ValueError):
             continue
 
         try:
