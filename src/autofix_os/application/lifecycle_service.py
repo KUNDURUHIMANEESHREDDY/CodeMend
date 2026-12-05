@@ -10,6 +10,7 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from autofix_os.application.query_service import QueryService
+from autofix_os.artifacts.registry import confined_artifact_path
 from autofix_os.audit.audit import record_event
 from autofix_os.db.models import Artifact, RepairAttempt, RepairTask
 from autofix_os.orchestration.state_machine import can_transition, transition
@@ -96,8 +97,8 @@ class LifecycleService:
         now = datetime.now(UTC)
         expired = db.query(Artifact).filter(Artifact.retention_deadline < now).all()
         for art in expired:
-            art_path = Path(art.path)
-            if art_path.exists():
+            art_path = confined_artifact_path(self.artifacts_dir, art)
+            if art_path is not None and art_path.exists():
                 bytes_freed += art.size_bytes
                 artifacts_removed.append(str(art_path))
                 if not dry_run:

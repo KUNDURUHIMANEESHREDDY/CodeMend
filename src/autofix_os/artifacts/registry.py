@@ -69,6 +69,22 @@ def _read_artifact_bytes(artifact: Artifact) -> bytes | None:
         return None
 
 
+def confined_artifact_path(artifacts_dir: Path, artifact: Artifact) -> Path | None:
+    """The artifact's file, only when it resolves inside the registry root.
+
+    ``Artifact.path`` is database state, and a database can be restored from a
+    bundle that the operator did not produce. A path outside the registry root
+    is never read, copied or deleted: it is reported as unconfined instead.
+    """
+    try:
+        root = artifacts_dir.resolve()
+        path = Path(artifact.path).resolve(strict=False)
+        path.relative_to(root)
+    except (OSError, ValueError):
+        return None
+    return path
+
+
 def _positive_int(value: Any) -> int | None:
     try:
         number = int(value)
@@ -373,7 +389,23 @@ class ArtifactRegistry:
         report whose evidence cannot be re-read is not backed by stored evidence.
         """
         expected = artifact.checksum_sha256
-        path = Path(artifact.path)
+        path = confined_artifact_path(self.artifacts_dir, artifact)
+        if path is None:
+            return {
+                "verified": False,
+                "reason": "artifact_path_outside_registry",
+                "error": None,
+                "path": str(artifact.path),
+                "file_exists": False,
+                "checksum_expected": expected,
+                "checksum_actual": None,
+                "size_bytes": artifact.size_bytes,
+                "artifact_type": artifact.artifact_type,
+                "redaction_state": artifact.redaction_state,
+                "locator": None,
+                "excerpt": None,
+                "truncated": False,
+            }
         try:
             data = path.read_bytes()
         except OSError as exc:
@@ -449,9 +481,15 @@ class ArtifactRegistry:
         report["artifact_id"] = artifact.id
         report["locator"] = locator
 
-        data = _read_artifact_bytes(artifact)
+        data = (
+            None
+            if (confined := confined_artifact_path(self.artifacts_dir, artifact)) is None
+            else _read_artifact_bytes(artifact)
+        )
         if data is None:
             # verify_artifact already explains the failure; nothing to excerpt.
+            if confined is None:
+                report["reason"] = "artifact_path_outside_registry"
             return report
 
         text = data.decode("utf-8", errors="replace")
@@ -503,8 +541,8 @@ class ArtifactRegistry:
 
         with tarfile.open(output_archive, "w:gz") as tar:
             for art in artifacts:
-                art_path = Path(art.path)
-                if art_path.exists():
+                art_path = confined_artifact_path(self.artifacts_dir, art)
+                if art_path is not None and art_path.exists():
                     arcname = f"artifacts/{art.artifact_type}/{art_path.name}"
                     tar.add(str(art_path), arcname=arcname)
                     manifest["manifest"].append(
