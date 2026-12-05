@@ -180,14 +180,18 @@ Request: `POST {base_url}/chat/completions` with
 
 - `Authorization: Bearer <api_key>` (only when a key is configured);
 - `model`, `messages` (system + user), `temperature: 0`, `max_tokens`, `stream: false`;
-- `response_format: {"type": "json_object"}` (client-side `json_mode` can disable it
-  by constructing the provider directly).
+- `response_format: {"type": "json_object"}` by default (client-side `json_mode`
+  can disable it by constructing the provider directly). With
+  `llm.structured_output = "json_schema"` and a supplied schema, strict
+  provider-enforced output is requested instead:
+  `response_format: {"type": "json_schema", "json_schema": {"name":
+  "codemend_output", "strict": true, "schema": ...}}`.
 
-The Pydantic JSON schema is embedded in the system message. It is **not**
-enforced by the remote provider, and OpenAI "strict" structured outputs
-(`response_format: {"type": "json_schema", ...}`) are not used. The adapter
-validates the returned object client-side with the existing
-`DiagnosisReport` / `RepairPlan` schemas through `validate_model_output`.
+The Pydantic JSON schema is embedded in the system message and validated
+client-side with the existing `DiagnosisReport` / `RepairPlan` schemas through
+`validate_model_output`. `json_object` mode is not enforced by the remote
+provider; `json_schema` mode is, when the server implements it. The default is
+`json_object` because many OpenAI-compatible servers reject `json_schema`.
 
 Response handling:
 
@@ -285,9 +289,11 @@ writing non-standard `Infinity` values into persisted JSON.
 ## 9. What does **not** work (residual gaps)
 
 - **Anthropic is not implemented.** No fake shim exists; it fails loudly.
-- **No provider-enforced JSON schema / strict structured outputs.** JSON mode is
-  requested and the object is validated locally. Servers that reject
-  `response_format` return HTTP 400 and surface as `ProviderFailureError`.
+- **Provider-enforced JSON schema is opt-in, not the default.** JSON mode is
+  requested and the object is validated locally. `llm.structured_output =
+  "json_schema"` asks a supporting server to enforce the schema strictly, but
+  servers that reject `response_format` return HTTP 400 and surface as
+  `ProviderFailureError`.
 - **No caller-facing streaming or tool/function calling.**
 - **The cost cap only binds for a priced model.** A model that is not in
   `llm.prices` and has no `llm.default_price` is treated as free, so its cost

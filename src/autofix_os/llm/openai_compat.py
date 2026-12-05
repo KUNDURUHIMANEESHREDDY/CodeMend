@@ -140,7 +140,12 @@ class OpenAICompatibleProvider:
         max_retries: Bounded retry count for 429/5xx/timeouts. Defaults to 0 so
             behaviour is deterministic; capped at 5.
         retry_backoff_seconds: Base for exponential backoff between retries.
-        json_mode: Send ``response_format: {"type": "json_object"}``.
+        json_mode: Send a JSON ``response_format``. With ``json_schema`` and a
+            schema, strict provider-enforced ``json_schema`` is requested;
+            otherwise ``json_object``.
+        json_schema: Request strict provider-enforced schema output when a
+            schema is supplied. Off by default: many OpenAI-compatible servers
+            do not implement ``json_schema``.
         endpoint_path: Appended to ``base_url`` (default ``/chat/completions``).
     """
 
@@ -165,6 +170,7 @@ class OpenAICompatibleProvider:
         max_retries: int = 0,
         retry_backoff_seconds: float = 0.5,
         json_mode: bool = True,
+        json_schema: bool = False,
         endpoint_path: str = "/chat/completions",
         price_table: PriceTable | None = None,
         cost_budget_cents: float | None = None,
@@ -209,6 +215,7 @@ class OpenAICompatibleProvider:
         self._max_retries = min(int(max_retries), 5)
         self._retry_backoff_seconds = max(float(retry_backoff_seconds), 0.0)
         self._json_mode = bool(json_mode)
+        self._json_schema = bool(json_schema)
         path = "/" + endpoint_path.strip("/") if endpoint_path.strip("/") else "/chat/completions"
         self._endpoint_path = path
 
@@ -372,7 +379,17 @@ class OpenAICompatibleProvider:
             "stream": False,
         }
         if self._json_mode:
-            payload["response_format"] = {"type": "json_object"}
+            if schema is not None and self._json_schema:
+                payload["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "codemend_output",
+                        "strict": True,
+                        "schema": schema,
+                    },
+                }
+            else:
+                payload["response_format"] = {"type": "json_object"}
         return payload
 
     def _effective_max_tokens(self, requested: int) -> int:
@@ -814,4 +831,5 @@ def build_llm_provider(
         transport=transport,
         price_table=PriceTable.from_config(llm_config),
         cost_budget_cents=llm_config.cost_ceiling_cents,
+        json_schema=llm_config.structured_output == "json_schema",
     )

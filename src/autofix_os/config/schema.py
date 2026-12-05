@@ -170,6 +170,11 @@ class LLMConfig(_StrictModel):
     #: The price applied to a model that has no entry in ``prices``. Zero
     #: means "unpriced": the token caps still apply, the cost cap cannot.
     default_price: ModelPriceConfig = Field(default_factory=ModelPriceConfig)
+    #: JSON response mode. ``json_object`` is what almost every
+    #: OpenAI-compatible server implements; ``json_schema`` additionally asks
+    #: the provider to enforce the Pydantic schema strictly. It is opt-in
+    #: because a server that does not support it rejects the request.
+    structured_output: Literal["json_object", "json_schema"] = "json_object"
 
 
 class SandboxConfig(_StrictModel):

@@ -519,8 +519,9 @@ code and tests.
    behaviour (auth, rate limits, output) remain unproven.
 3. **LLM providers are not live-vendor validated.** The transport itself is
    exercised over real HTTP against a loopback OpenAI-compatible server, but no
-   vendor account was used. Anthropic is unsupported; JSON mode is not a
-   provider-enforced schema; cost ceilings are not enforced; token accounting
+   vendor account was used. Anthropic is unsupported; JSON mode defaults to
+   `json_object` (strict `json_schema` enforcement is opt-in); cost ceilings are
+   enforced only for models with a configured price; token accounting
    relies on server-reported usage. Redaction is pattern-based.
 4. **Local state is not encrypted.** The SQLite database and artifacts can
    contain source excerpts and patch diffs.
