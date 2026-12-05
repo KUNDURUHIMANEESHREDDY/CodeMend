@@ -195,7 +195,7 @@ def test_run_command_redacts_tokens_in_output(tmp_path):
     broker = ContainerSandboxBroker()
 
     def fake_run(_cmd, **kwargs):
-        kwargs["stdout"].write(b"Found key api_key: ghp_123456789012345678901234 in file\n")
+        kwargs["stdout"].write(b"Found key api_key: ghp_000000000000000000000000 in file\n")
         return MagicMock(returncode=0)
 
     with patch("subprocess.run", side_effect=fake_run):

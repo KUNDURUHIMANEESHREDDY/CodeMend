@@ -19,6 +19,7 @@ EXPECTED_FINGERPRINTS = frozenset(
         "b392012ab93b432b8b96736a740447222bde2a0b:tests/unit/test_sandbox.py:generic-api-key:174",
         "089c2d7ebdd233e700ec7d15f2194d51d5b3a56e:tests/unit/test_redaction_patterns.py:generic-api-key:62",
         "87ed0534085eb6c13f478d29adb0e6fd1141bfc7:tests/unit/test_render_redaction.py:generic-api-key:24",
+        "cdc1a267215ca299b8c7aac6ede884419e1e22af:tests/unit/test_sandbox.py:generic-api-key:198",
     }
 )
 
