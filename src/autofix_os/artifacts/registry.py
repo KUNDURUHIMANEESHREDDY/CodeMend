@@ -69,6 +69,17 @@ def _read_artifact_bytes(artifact: Artifact) -> bytes | None:
         return None
 
 
+def confine_to_root(root: Path, candidate: str | Path) -> Path | None:
+    """*candidate* resolved, or ``None`` when it escapes *root*."""
+    try:
+        base = Path(root).resolve()
+        path = Path(candidate).resolve(strict=False)
+        path.relative_to(base)
+    except (OSError, ValueError):
+        return None
+    return path
+
+
 def confined_artifact_path(artifacts_dir: Path, artifact: Artifact) -> Path | None:
     """The artifact's file, only when it resolves inside the registry root.
 
@@ -76,13 +87,7 @@ def confined_artifact_path(artifacts_dir: Path, artifact: Artifact) -> Path | No
     bundle that the operator did not produce. A path outside the registry root
     is never read, copied or deleted: it is reported as unconfined instead.
     """
-    try:
-        root = artifacts_dir.resolve()
-        path = Path(artifact.path).resolve(strict=False)
-        path.relative_to(root)
-    except (OSError, ValueError):
-        return None
-    return path
+    return confine_to_root(artifacts_dir, artifact.path)
 
 
 def _positive_int(value: Any) -> int | None:

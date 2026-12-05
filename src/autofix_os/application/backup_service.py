@@ -40,6 +40,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
+from autofix_os.artifacts.registry import confine_to_root
 from autofix_os.domain.exit_codes import ExitCode
 
 MANIFEST_FILENAME = "manifest.json"
@@ -456,7 +457,12 @@ class BackupService:
             warnings: list[str] = []
             records: list[ArtifactRecord] = []
             for source_path, declared_checksum, _declared_size in _artifact_rows(snapshot):
-                source = Path(source_path)
+                source = confine_to_root(self.artifacts_dir, source_path)
+                if source is None:
+                    warnings.append(
+                        f"artifact path outside the artifacts directory, not backed up: {source_path}"
+                    )
+                    continue
                 if not source.is_file():
                     warnings.append(f"artifact file missing, not backed up: {source_path}")
                     continue
