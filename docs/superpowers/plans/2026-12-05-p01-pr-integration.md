@@ -107,10 +107,10 @@
 
 - [x] `ruff check src tests` → 0 issues.
 - [x] `mypy` → 0 issues (131 files).
-- [ ] `python -m pytest -q` → record exact pass/fail/skip; every failure must be understood.
+- [x] `python -m pytest -q` → 1114 passed, 39 skipped, 0 failed; every skip has a stated environmental/opt-in reason.
 - [x] Locked install (`--require-hashes`) and wheel build/install.
 - [x] OSV audit both locks → 0 vulnerabilities.
-- [ ] Update `docs/engineering-status.md` with all 16 dispositions and exact evidence.
+- [x] Update `docs/engineering-status.md` with all 16 dispositions and exact evidence.
 - [ ] Report skills used, commits, divergences, blockers, next action.
 
 ## Rollback
