@@ -26,7 +26,7 @@ from autofix_os.db.models import (
     Finding as FindingORM,
 )
 from autofix_os.db.models import RepairTask, Repository, VerificationCheck
-from autofix_os.db.session import get_session
+from autofix_os.db.session import new_session
 from autofix_os.orchestration import repair_executor as repair_executor_module
 from autofix_os.orchestration.repair_executor import execute_repair
 from autofix_os.scanners.adapter import ScannerResult, ScannerStatus
@@ -257,7 +257,7 @@ def test_scanner_is_built_through_the_registry(repo: Path, monkeypatch: pytest.M
     config = _config()
     config.scanners.tool_paths = {"secrets-regex": "/opt/bin/secrets-regex"}
 
-    db = get_session()
+    db = new_session()
     try:
         task_id = _seed_task(db, repo)
         result = execute_repair(db, task_id, PATCH, config=config)
@@ -286,7 +286,7 @@ def test_rescan_that_did_not_complete_is_not_recorded_as_passed(
         ContractedAdapter(_StubPlugIn(_result(status, reason="scanner did not run"))),
     )
 
-    db = get_session()
+    db = new_session()
     try:
         task_id = _seed_task(db, repo)
         result = execute_repair(db, task_id, PATCH, config=_config())
@@ -307,7 +307,7 @@ def test_contract_violation_is_an_explicit_failure(
     """A plug-in that breaks the contract fails the check, it does not pass it."""
     _install(monkeypatch, ContractedAdapter(_ContractViolatingPlugIn()))
 
-    db = get_session()
+    db = new_session()
     try:
         task_id = _seed_task(db, repo)
         result = execute_repair(db, task_id, PATCH, config=_config())
@@ -331,7 +331,7 @@ def test_completed_scan_with_findings_fails(repo: Path, monkeypatch: pytest.Monk
         ),
     )
 
-    db = get_session()
+    db = new_session()
     try:
         task_id = _seed_task(db, repo)
         result = execute_repair(db, task_id, PATCH, config=_config())
@@ -348,7 +348,7 @@ def test_adapter_exception_does_not_crash_the_repair(
     """An adapter that raises becomes a failed check, never an escaping crash."""
     _install(monkeypatch, _ExplodingAdapter())
 
-    db = get_session()
+    db = new_session()
     try:
         task_id = _seed_task(db, repo)
         result = execute_repair(db, task_id, PATCH, config=_config())
@@ -368,7 +368,7 @@ def test_real_registry_scan_passes_on_a_clean_worktree(
     """The registry-built scanner still works: a clean worktree still passes."""
     monkeypatch.setattr(repair_executor_module, "default_scanners", list)
 
-    db = get_session()
+    db = new_session()
     try:
         task_id = _seed_task(db, repo)
         result = execute_repair(db, task_id, PATCH, config=_config())
@@ -385,7 +385,7 @@ def test_real_registry_scan_fails_on_a_worktree_with_a_secret(
     """The registry-built scanner still detects secrets: that still fails."""
     monkeypatch.setattr(repair_executor_module, "default_scanners", list)
 
-    db = get_session()
+    db = new_session()
     try:
         task_id = _seed_task(db, repo_with_secret)
         result = execute_repair(db, task_id, PATCH, config=_config())

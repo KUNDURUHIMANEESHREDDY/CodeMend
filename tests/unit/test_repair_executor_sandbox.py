@@ -21,7 +21,7 @@ from autofix_os.db.models import (
     Finding as FindingORM,
 )
 from autofix_os.db.models import RepairTask, Repository
-from autofix_os.db.session import get_session
+from autofix_os.db.session import new_session
 from autofix_os.domain.errors import SandboxError
 from autofix_os.orchestration import repair_executor as repair_executor_module
 from autofix_os.orchestration.repair_executor import execute_repair
@@ -127,7 +127,7 @@ def test_repository_tests_go_through_the_executor(
     monkeypatch.setattr(repair_executor_module, "build_executor", lambda config: recording)
     _container_runtime_is_ready(monkeypatch)
 
-    db = get_session()
+    db = new_session()
     try:
         task_id = _seed_task(db, repo)
         config = AutoFixConfig()
@@ -180,7 +180,7 @@ def test_executor_is_built_from_the_resolved_runtime(
     monkeypatch.setattr(repair_executor_module, "build_executor", _fake_build)
     monkeypatch.setenv("AUTOFIX_SANDBOX_RUNTIME", "process")
 
-    db = get_session()
+    db = new_session()
     try:
         task_id = _seed_task(db, repo)
         result = execute_repair(db, task_id, PATCH)
@@ -204,7 +204,7 @@ def test_unusable_container_runtime_refuses_before_any_side_effect(
         repair_executor_module, "build_executor", lambda config: _host_must_not_be_used()
     )
 
-    db = get_session()
+    db = new_session()
     try:
         task_id = _seed_task(db, repo)
         with pytest.raises(SandboxError, match="not usable"):

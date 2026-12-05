@@ -24,7 +24,7 @@ from autofix_os.db.models import (
     Finding as FindingORM,
 )
 from autofix_os.db.models import PatchArtifact, RepairAttempt, RepairTask, Repository
-from autofix_os.db.session import get_session
+from autofix_os.db.session import new_session
 from autofix_os.domain.errors import ConfigurationError
 from autofix_os.domain.exit_codes import ExitCode
 from autofix_os.llm.llm import (
@@ -162,7 +162,7 @@ def test_no_model_without_a_deterministic_fixer_is_a_named_non_repair(
 
     monkeypatch.setattr(FakeLLMProvider, "__init__", _explode)
 
-    db = get_session()
+    db = new_session()
     try:
         task_id = _seed_task(db, repo, file_path="NOTES.md")
         result = execute_repair(db, task_id, patch_diff=None, config=_no_model_config())
@@ -198,7 +198,7 @@ def test_no_model_without_a_deterministic_fixer_is_a_named_non_repair(
 
 def test_no_model_still_produces_a_deterministic_patch(repo: Path) -> None:
     """The deterministic fixer path is the only patch source left, and it works."""
-    db = get_session()
+    db = new_session()
     try:
         task_id = _seed_task(db, repo, file_path="mod.py")
         result = execute_repair(db, task_id, patch_diff=None, config=_no_model_config())
@@ -210,7 +210,7 @@ def test_no_model_still_produces_a_deterministic_patch(repo: Path) -> None:
     assert "mod.py" in result["changed_files"]
 
     attempt = None
-    db = get_session()
+    db = new_session()
     try:
         attempt = (
             db.query(RepairAttempt).filter(RepairAttempt.repair_task_id == task_id).first()

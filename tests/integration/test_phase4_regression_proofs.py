@@ -30,7 +30,7 @@ from autofix_os.db.models import (
     Repository,
     VerificationCheck,
 )
-from autofix_os.db.session import get_session
+from autofix_os.db.session import new_session
 from autofix_os.llm.llm import FakeLLMProvider
 from autofix_os.main import app
 from autofix_os.orchestration.repair_executor import execute_repair
@@ -147,7 +147,7 @@ def test_controlled_known_bug_fixed_and_verified(test_client: TestClient, fixtur
     assert "auth.py" in result["changed_files"]
 
     # 6. Verify database records and status updates
-    db = get_session()
+    db = new_session()
     try:
         # Finding updated to resolved-verified
         finding_row = db.query(FindingORM).filter(FindingORM.id == fid).first()
@@ -244,7 +244,7 @@ def test_deliberately_bad_patch_rejected_test_regression(test_client: TestClient
     assert res["verification"] == "rejected"
 
     # Verify task in DB is rejected and finding remains unresolved
-    db = get_session()
+    db = new_session()
     try:
         task_row = db.query(RepairTask).filter(RepairTask.id == task_id).first()
         assert task_row.status == "rejected"
@@ -289,7 +289,7 @@ def test_deliberately_bad_patch_rejected_unfixed_vulnerability(test_client: Test
     assert res["status"] == "rejected"
     assert res["verification"] == "rejected"
 
-    db = get_session()
+    db = new_session()
     try:
         aid = res["attempt_id"]
         checks = db.query(VerificationCheck).filter(VerificationCheck.repair_attempt_id == aid).all()
@@ -415,7 +415,7 @@ def test_required_skipped_check_prevents_verified_in_executor(fixture_repo: Path
     When a required check is skipped, the repair executor transitions to 'unresolved',
     never 'verified', and the finding remains unresolved.
     """
-    db = get_session()
+    db = new_session()
     try:
         # Create test DB records
         repo_row = Repository(
@@ -489,7 +489,7 @@ def test_non_required_inconclusive_check_yields_partially_verified(fixture_repo:
     When all required checks pass but a non-required check is inconclusive,
     the verification report yields 'partially_verified' and the task does NOT become 'verified'.
     """
-    db = get_session()
+    db = new_session()
     try:
         repo_row = Repository(
             provider="local",
@@ -680,7 +680,7 @@ def test_diagnosis_false_positive_routes_to_human_review(fixture_repo: Path):
 
     the task transitions to needs_human_review and no patch is applied.
     """
-    db = get_session()
+    db = new_session()
     try:
         repo_row = Repository(
             provider="local",
