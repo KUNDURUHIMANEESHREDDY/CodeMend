@@ -59,8 +59,8 @@ CREDENTIAL_SHAPES: list[tuple[str, str, str]] = [
     ),
     (
         "json_quoted_api_key",
-        '{"api_key": "sk-live-abcdef123456"}',
-        "sk-live-abcdef123456",
+        '{"api_key": "example-value"}',
+        "example-value",
     ),
     (
         "quoted_multiword_password",
