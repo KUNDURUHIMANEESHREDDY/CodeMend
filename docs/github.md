@@ -148,7 +148,8 @@ Behaviour contract:
 - **Check run.** Publishing also creates a `codemend/review` check run (`conclusion: neutral`, never `failure`). If the review is posted but the check run cannot be created, the command fails loudly and reports the partial state.
 - **Opt-in in CI.** `.github/workflows/pr-review.yml` stays preview-only unless the repository variable `CODEMEND_ENABLE_PR_COMMENTS=true` is set. The workflow runs on `pull_request_target` from the trusted `main` checkout only.
 - **Coverage is disclosed.** Files without a reviewable patch (binary, too large, oversized source) are reported as `incomplete_files`; a run with gaps never reads as a clean pass.
-- **Formats.** `--format text` (default), `json` (machine-readable report) or `sarif` (SARIF 2.1.0 for code-scanning surfaces). `--json` forces JSON.
+- **Formats.** `--format text` (default), `json` (machine-readable report) or `sarif` (SARIF 2.1.0 for code-scanning surfaces). `--json` forces JSON. `--max-findings N` caps reported findings (default 12).
+- **Local mode.** `codemend review --local [--path REPO] [--staged | --base REF] [--max-findings N]` runs the same heuristics against the working tree, the staged index, or `BASE...HEAD` — no network, nothing posted. Untracked files are not reviewed (`git diff HEAD` only covers tracked changes); use `--staged` for a pre-commit review. New untracked files therefore never appear; stage them first.
 - **Not a security audit.** Heuristic findings (`eval`, `shell=True`) are potential issues requiring human confirmation; Python findings are cross-checked against the AST of the pinned head file, and mismatched patch/source aborts the review.
 
 ## Testing

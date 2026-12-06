@@ -585,6 +585,12 @@ above still work and now honour the same global options.
 `report --format markdown` produces a Markdown report alongside `text`,
 `json` and `sarif`.
 
+`codemend review` also works without GitHub: `--local [--path REPO]` reviews the
+working tree (untracked files excluded; use `--staged` for the index) or
+`--base REF` for `REF...HEAD`, with no network access and never any writes;
+`--max-findings N` caps the reported findings (default 12) and applies to
+GitHub mode too.
+
 ## Modes and profiles
 
 `--mode` accepts `audit` (read-only), `assist` (candidate patches, no

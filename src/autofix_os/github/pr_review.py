@@ -179,8 +179,9 @@ def build_walkthrough(
     Deterministic and model-free: file table, finding tally and an explicit
     coverage disclosure. Contains no source excerpts.
     """
+    title = f"{repository}#{number}" if number else repository
     lines = [
-        f"## CodeMend advisory review — `{repository}#{number}` @ `{head_sha[:12]}`",
+        f"## CodeMend advisory review - `{title}` @ `{head_sha[:12]}`",
         "",
     ]
     if file_stats:
@@ -201,20 +202,20 @@ def build_walkthrough(
             dels = int(entry.get("deletions") or 0)
             lines.append(f"| `{name}` | {adds} | {dels} |")
         if len(file_stats) > _WALKTHROUGH_FILE_ROWS:
-            lines.append(f"| …and {len(file_stats) - _WALKTHROUGH_FILE_ROWS} more | | |")
+            lines.append(f"| ...and {len(file_stats) - _WALKTHROUGH_FILE_ROWS} more | | |")
         lines.append("")
     if findings:
         tally: dict[str, int] = {}
         for finding in findings:
             tally[finding.rule_id] = tally.get(finding.rule_id, 0) + 1
-        summary = ", ".join(f"{count}× `{rule}`" for rule, count in sorted(tally.items()))
+        summary = ", ".join(f"{count}x `{rule}`" for rule, count in sorted(tally.items()))
         lines.append(f"**Potential findings (changed lines only):** {summary}.")
     else:
         lines.append("**Potential findings (changed lines only):** none matched by the heuristics.")
     if incomplete_files:
         lines.append(
             f"**Coverage:** {len(incomplete_files)} file(s) could not be reviewed "
-            "(no patch or unsupported content) — this is not a clean bill of health."
+            "(no patch or unsupported content) - this is not a clean bill of health."
         )
     lines += [
         "",
@@ -358,7 +359,12 @@ def inspect_patch(
 
 
 def review_pull_request(
-    client: ReviewAPI, repository: str, number: int, *, publish: bool = False
+    client: ReviewAPI,
+    repository: str,
+    number: int,
+    *,
+    publish: bool = False,
+    max_findings: int | None = None,
 ) -> ReviewReport:
     """Review GitHub PR metadata and diff, optionally publish bounded inline comments.
 
@@ -419,7 +425,8 @@ def review_pull_request(
             report.incomplete_files.append(path)
 
     report.findings = list({finding.fingerprint: finding for finding in report.findings}.values())
-    report.findings = report.findings[:_LIMIT_FINDINGS]
+    limit = max_findings if max_findings is not None else _LIMIT_FINDINGS
+    report.findings = report.findings[: max(0, limit)]
     comments = _items(client, f"{base_path}/comments", cap=_LIMIT_COMMENTS)
     seen = {
         marker

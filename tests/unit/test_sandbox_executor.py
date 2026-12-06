@@ -322,6 +322,7 @@ HOST_SUBPROCESS_ALLOWLIST = {
     "autofix_os/llm/opencode.py",  # local CLI provider, scrubbed env
     "autofix_os/sandbox/prefetch.py",  # the host-side dependency resolution
     "autofix_os/github/cross_file_review.py",  # read-only git verify of a trusted checkout
+    "autofix_os/review_local.py",  # read-only `git diff`/`git show` of the operator's own repo; no PR code is executed
     "autofix_os/github/isolated_behavior.py",  # Docker-only, pinned before/after behavior probe
 }
 
