@@ -233,7 +233,7 @@ def _python_rule_ids(text: str) -> set[str]:
     Lines that cannot be parsed alone are conservatively skipped. This
     avoids flagging quoted test fixtures and rule-description strings.
     """
-    stripped = text.strip()
+    stripped = text.strip().lstrip("\ufeff")
     if not stripped:
         return set()
     try:
@@ -268,6 +268,10 @@ def _python_rule_ids(text: str) -> set[str]:
 
 def _python_file_rule_lines(source: str) -> set[tuple[int, str]]:
     """Extract real call nodes from the exact PR-head Python file, without running it."""
+    # A leading UTF-8 BOM is legal in Python source, but compile() rejects it.
+    # Strip only the BOM character; it rides line 1, so line numbers are unchanged.
+    if source.startswith("\ufeff"):
+        source = source[1:]
     tree = ast.parse(source)
     matches: set[tuple[int, str]] = set()
     for node in ast.walk(tree):

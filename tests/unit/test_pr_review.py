@@ -287,6 +287,13 @@ def test_exact_head_python_ast_excludes_multiline_quoted_test_fixture() -> None:
     assert inspect_patch("fixture.py", patch, file_source=source) == []
 
 
+def test_utf8_bom_source_is_parsed_and_flags_calls() -> None:
+    source = '\ufeff"""fixture module"""\nresult = eval(user_input)\n'
+    patch = "@@ -0,0 +1,2 @@\n+\ufeff\"\"\"fixture module\"\"\"\n+result = eval(user_input)\n"
+    findings = inspect_patch("bom.py", patch, file_source=source)
+    assert [(f.rule_id, f.line) for f in findings] == [("python-eval", 2)]
+
+
 def test_exact_head_python_source_and_patch_lines_must_match() -> None:
     patch = "@@ -0,0 +1 @@\n+eval(untrusted)\n"
     with pytest.raises(ValueError, match="does not match"):
