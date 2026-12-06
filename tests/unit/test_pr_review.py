@@ -48,6 +48,7 @@ class FakeAPI:
         self.head = SHA
         self.change_head_after: int | None = None
         self.pr_gets = 0
+        self.check_runs: list[dict[str, Any]] = []
 
     def request(
         self, method: str, path: str, *, body: dict[str, Any] | None = None
@@ -77,9 +78,16 @@ class FakeAPI:
                 "content": base64.b64encode(source.encode("utf-8")).decode("ascii"),
             })
         if method == "POST" and path == PR_PATH + "/comments":
+            raise AssertionError("inline comments must be batched into one review")
+        if method == "POST" and path == PR_PATH + "/reviews":
             assert body is not None
-            self.comments.append({"body": body["body"]})
-            return Response({"id": len(self.comments)}, status=201)
+            for comment in body["comments"]:
+                self.comments.append({"body": comment["body"]})
+            return Response({"id": 4242}, status=201)
+        if method == "POST" and path == "repos/example/demo/check-runs":
+            assert body is not None
+            self.check_runs.append(body)
+            return Response({"id": 99}, status=201)
         raise AssertionError(f"unexpected {method} {path}")
 
 
@@ -122,16 +130,45 @@ def test_preview_only_makes_no_writes() -> None:
     assert report.as_dict()["status"] == "limited_review"
 
 
-def test_publish_posts_only_verified_added_line_positions() -> None:
+def test_publish_posts_one_batched_review_and_neutral_check_run() -> None:
     api = FakeAPI()
     report = review_pull_request(api, REPOSITORY, 12, publish=True)
     assert report.posted == 2
-    posts = [body for method, _, body in api.calls if method == "POST"]
-    assert [(p["path"], p["line"], p["side"], p["commit_id"]) for p in posts] == [
-        ("app.py", 4, "RIGHT", SHA),
-        ("app.py", 5, "RIGHT", SHA),
+    assert report.review_posted is True
+    assert report.check_run_posted is True
+    posts = [(method, path, body) for method, path, body in api.calls if method == "POST"]
+    # Exactly one batched review and one check run — never per-comment POSTs.
+    assert [path for _, path, _ in posts] == [
+        PR_PATH + "/reviews",
+        "repos/example/demo/check-runs",
     ]
-    assert all("<!-- repofix-review:v1:" in p["body"] for p in posts)
+    review_body = posts[0][2]
+    assert review_body["event"] == "COMMENT"
+    assert review_body["commit_id"] == SHA
+    assert "<!-- repofix-review:v1:walkthrough -->" in review_body["body"]
+    assert [c["path"] for c in review_body["comments"]] == ["app.py", "app.py"]
+    assert [(c["path"], c["line"], c["side"]) for c in review_body["comments"]] == [
+        ("app.py", 4, "RIGHT"),
+        ("app.py", 5, "RIGHT"),
+    ]
+    assert all("<!-- repofix-review:v1:" in c["body"] for c in review_body["comments"])
+    check_body = posts[1][2]
+    assert check_body["name"] == "codemend/review"
+    assert check_body["conclusion"] == "neutral"
+    assert check_body["head_sha"] == SHA
+
+
+def test_walkthrough_lists_changed_files_and_discloses_coverage() -> None:
+    api = FakeAPI(files=[
+        {"filename": "app.py", "status": "modified", "patch": PATCH,
+         "additions": 4, "deletions": 1, "changes": 5},
+        {"filename": "image.png", "status": "modified"},
+    ])
+    report = review_pull_request(api, REPOSITORY, 12)
+    assert "`app.py`" in report.walkthrough
+    assert "1 file(s) could not be reviewed" in report.walkthrough
+    assert "advisory" in report.walkthrough.lower()
+    assert report.as_dict()["walkthrough"] == report.walkthrough
 
 
 def test_duplicate_comments_are_skipped_on_repeated_run() -> None:
@@ -139,7 +176,9 @@ def test_duplicate_comments_are_skipped_on_repeated_run() -> None:
     review_pull_request(api, REPOSITORY, 12, publish=True)
     second = review_pull_request(api, REPOSITORY, 12, publish=True)
     assert second.posted == 0
+    assert second.review_posted is False
     assert second.previously_posted == 2
+    # First run: one batched review + one check run. Re-run posts nothing at all.
     assert len([x for x in api.calls if x[0] == "POST"]) == 2
 
 
@@ -252,3 +291,39 @@ def test_exact_head_python_source_and_patch_lines_must_match() -> None:
     patch = "@@ -0,0 +1 @@\n+eval(untrusted)\n"
     with pytest.raises(ValueError, match="does not match"):
         inspect_patch("app.py", patch, file_source="eval(safe_constant)\n")
+
+
+def test_check_run_failure_after_review_is_reported_loudly() -> None:
+    class CheckFailingAPI(FakeAPI):
+        def request(self, method, path, *, body=None):
+            if method == "POST" and path == "repos/example/demo/check-runs":
+                from autofix_os.github.api import GitHubAPIError as _Err
+
+                raise _Err("GitHub refused the check run (HTTP 403)")
+            return super().request(method, path, body=body)
+
+    api = CheckFailingAPI()
+    with pytest.raises(GitHubAPIError, match="review was posted"):
+        review_pull_request(api, REPOSITORY, 12, publish=True)
+    # The batched review was still posted before the check-run failure.
+    assert any(path == PR_PATH + "/reviews" for method, path, _ in api.calls)
+
+
+def test_sarif_rendering_of_report() -> None:
+    from autofix_os.github.review_sarif import review_report_to_sarif
+
+    api = FakeAPI()
+    report = review_pull_request(api, REPOSITORY, 12)
+    sarif = review_report_to_sarif(report)
+    assert sarif["version"] == "2.1.0"
+    run = sarif["runs"][0]
+    assert run["tool"]["driver"]["name"] == "CodeMend advisory review"
+    assert {rule["id"] for rule in run["tool"]["driver"]["rules"]} >= {
+        "python-eval",
+        "python-shell",
+        "javascript-eval",
+    }
+    assert len(run["results"]) == len(report.findings)
+    assert run["results"][0]["ruleId"] in {"python-eval", "python-shell", "javascript-eval"}
+    assert run["results"][0]["locations"][0]["physicalLocation"]["region"]["startLine"] == 4
+    assert run["properties"]["headSha"] == SHA

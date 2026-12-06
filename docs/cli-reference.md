@@ -579,6 +579,7 @@ above still work and now honour the same global options.
 | `codemend github audit OWNER/REPO` | Audit a remote repository | No |
 | `codemend github fix OWNER/REPO` | Prepare a repair branch locally; never pushes | Local workspace only |
 | `codemend github pr RUN_ID` | Preview a pull request; creates it only with `--create` | Remote write only when permitted |
+| `codemend review OWNER/REPO PR` (alias `codemend github review OWNER/REPO PR`) | Preview an advisory changed-line review; with `--publish`, post one batched COMMENT review (walkthrough + inline comments) and a neutral `codemend/review` check run. `--format text\|json\|sarif` | Remote write only with `--publish` |
 
 `report`, `diff` and `verify` accept the alias `latest` for the run id, and
 `report --format markdown` produces a Markdown report alongside `text`,

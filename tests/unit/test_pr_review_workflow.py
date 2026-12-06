@@ -16,6 +16,7 @@ def test_pr_review_workflow_checks_out_trusted_main_only() -> None:
     assert "ref: main" in workflow
     assert "persist-credentials: false" in workflow
     assert "pull-requests: write" in workflow
+    assert "checks: write" in workflow
     assert "contents: read" in workflow
     assert "github.event.pull_request.head.sha" not in workflow
     assert "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" in workflow

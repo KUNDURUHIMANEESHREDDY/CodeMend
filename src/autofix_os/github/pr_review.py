@@ -26,6 +26,8 @@ _LIMIT_COMMENTS = 1000
 _LIMIT_FINDINGS = 12
 _MAX_PATCH_BYTES = 128 * 1024
 _MAX_SOURCE_BYTES = 256 * 1024
+_WALKTHROUGH_FILE_ROWS = 20
+_CHECK_RUN_NAME = "codemend/review"
 
 _RULES: tuple[tuple[str, re.Pattern[str], str, str], ...] = (
     (
@@ -85,6 +87,10 @@ class ReviewReport:
     previously_posted: int = 0
     posted: int = 0
     publish_requested: bool = False
+    file_stats: list[dict[str, Any]] = field(default_factory=list)
+    walkthrough: str = ""
+    review_posted: bool = False
+    check_run_posted: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -98,9 +104,13 @@ class ReviewReport:
                 for x in self.findings
             ],
             "incomplete_files": self.incomplete_files,
+            "files_reviewed": len(self.file_stats),
+            "walkthrough": self.walkthrough,
             "previously_posted": self.previously_posted,
             "posted": self.posted,
             "publish_requested": self.publish_requested,
+            "review_posted": self.review_posted,
+            "check_run_posted": self.check_run_posted,
         }
 
 
@@ -154,6 +164,66 @@ def _finding(rule: tuple[str, re.Pattern[str], str, str], path: str, line: int, 
         f"{rule_id}\0{path}\0{canonical}".encode("utf-8", "replace")
     ).hexdigest()[:32]
     return ReviewFinding(rule_id, path, line, title, explanation, digest)
+
+
+def build_walkthrough(
+    repository: str,
+    number: int,
+    head_sha: str,
+    file_stats: list[dict[str, Any]],
+    findings: list[ReviewFinding],
+    incomplete_files: list[str],
+) -> str:
+    """Render the markdown body for the single batched review.
+
+    Deterministic and model-free: file table, finding tally and an explicit
+    coverage disclosure. Contains no source excerpts.
+    """
+    lines = [
+        f"## CodeMend advisory review — `{repository}#{number}` @ `{head_sha[:12]}`",
+        "",
+    ]
+    if file_stats:
+        total_adds = sum(int(f.get("additions") or 0) for f in file_stats)
+        total_dels = sum(int(f.get("deletions") or 0) for f in file_stats)
+        lines += [
+            f"**{len(file_stats)} file(s) changed** (+{total_adds}/-{total_dels}).",
+            "",
+            "| File | + | - |",
+            "| --- | ---: | ---: |",
+        ]
+        ranked = sorted(
+            file_stats, key=lambda f: int(f.get("changes") or 0), reverse=True
+        )[:_WALKTHROUGH_FILE_ROWS]
+        for entry in ranked:
+            name = str(entry.get("filename", "?")).replace("|", "\\|")
+            adds = int(entry.get("additions") or 0)
+            dels = int(entry.get("deletions") or 0)
+            lines.append(f"| `{name}` | {adds} | {dels} |")
+        if len(file_stats) > _WALKTHROUGH_FILE_ROWS:
+            lines.append(f"| …and {len(file_stats) - _WALKTHROUGH_FILE_ROWS} more | | |")
+        lines.append("")
+    if findings:
+        tally: dict[str, int] = {}
+        for finding in findings:
+            tally[finding.rule_id] = tally.get(finding.rule_id, 0) + 1
+        summary = ", ".join(f"{count}× `{rule}`" for rule, count in sorted(tally.items()))
+        lines.append(f"**Potential findings (changed lines only):** {summary}.")
+    else:
+        lines.append("**Potential findings (changed lines only):** none matched by the heuristics.")
+    if incomplete_files:
+        lines.append(
+            f"**Coverage:** {len(incomplete_files)} file(s) could not be reviewed "
+            "(no patch or unsupported content) — this is not a clean bill of health."
+        )
+    lines += [
+        "",
+        "This is a heuristic changed-line review. No code was executed and no model",
+        "verified the findings. Confirm in context before acting; human review is required.",
+        "",
+        "<!-- repofix-review:v1:walkthrough -->",
+    ]
+    return "\n".join(lines)
 
 
 def _python_rule_ids(text: str) -> set[str]:
@@ -312,6 +382,16 @@ def review_pull_request(
         path = file.get("filename")
         patch = file.get("patch")
         status = file.get("status")
+        if isinstance(path, str):
+            report.file_stats.append(
+                {
+                    "filename": path,
+                    "status": status if isinstance(status, str) else "modified",
+                    "additions": file.get("additions") if isinstance(file.get("additions"), int) else 0,
+                    "deletions": file.get("deletions") if isinstance(file.get("deletions"), int) else 0,
+                    "changes": file.get("changes") if isinstance(file.get("changes"), int) else 0,
+                }
+            )
         if status == "removed":
             continue
         if not isinstance(path, str):
@@ -348,35 +428,62 @@ def review_pull_request(
         for marker in _MARKER.findall(comment["body"])
     }
     report.previously_posted = sum(f.fingerprint in seen for f in report.findings)
+    report.walkthrough = build_walkthrough(
+        repository, number, sha, report.file_stats, report.findings, report.incomplete_files
+    )
 
     if not publish:
         return report
-    # Always validate before any write, even if no findings. Revalidate immediately
-    # before each POST to avoid attaching a stale line to a newer commit.
-    for finding in report.findings:
-        if finding.fingerprint in seen:
-            continue
-        live = client.request("GET", base_path).body
-        live_head = live.get("head")
-        if (
-            live.get("state") != "open"
-            or not isinstance(live_head, dict)
-            or live_head.get("sha") != sha
-        ):
-            raise GitHubAPIError("PR head changed during review; refusing stale inline comments")
-        result = client.request(
-            "POST",
-            f"{base_path}/comments",
-            body={
-                "body": finding.comment_body,
-                "commit_id": sha,
-                "path": finding.path,
-                "line": finding.line,
-                "side": "RIGHT",
-            },
-        )
-        if result.status not in (200, 201):
-            raise GitHubAPIError("GitHub did not confirm inline comment creation")
-        seen.add(finding.fingerprint)
-        report.posted += 1
+    new_findings = [f for f in report.findings if f.fingerprint not in seen]
+    if not new_findings:
+        # Nothing new to say: stay silent rather than post an empty review.
+        return report
+    # One revalidation, then one batched write: the review is atomic, so a
+    # head that moved mid-run can never split old and new comments.
+    live = client.request("GET", base_path).body
+    live_head = live.get("head")
+    if (
+        live.get("state") != "open"
+        or not isinstance(live_head, dict)
+        or live_head.get("sha") != sha
+    ):
+        raise GitHubAPIError("PR head changed during review; refusing to post")
+    review_body = {
+        "body": report.walkthrough,
+        "event": "COMMENT",
+        "commit_id": sha,
+        "comments": [
+            {"path": f.path, "line": f.line, "side": "RIGHT", "body": f.comment_body}
+            for f in new_findings
+        ],
+    }
+    result = client.request("POST", f"{base_path}/reviews", body=review_body)
+    if result.status not in (200, 201):
+        raise GitHubAPIError("GitHub did not confirm the review was created")
+    report.posted = len(new_findings)
+    report.review_posted = True
+    check_body = {
+        "name": _CHECK_RUN_NAME,
+        "head_sha": sha,
+        "status": "completed",
+        "conclusion": "neutral",
+        "output": {
+            "title": "CodeMend advisory review",
+            "summary": (
+                f"{len(report.findings)} potential finding(s) across "
+                f"{len({f.path for f in report.findings})} file(s); "
+                f"{len(report.incomplete_files)} file(s) could not be reviewed. "
+                "Advisory only; no code was executed."
+            ),
+        },
+    }
+    try:
+        check = client.request("POST", f"repos/{repository}/check-runs", body=check_body)
+        if check.status not in (200, 201):
+            raise GitHubAPIError(f"GitHub did not confirm the check run (HTTP {check.status})")
+    except GitHubAPIError as exc:
+        raise GitHubAPIError(
+            f"the advisory review was posted but the check run failed: {exc}"
+        ) from exc
+    report.check_run_posted = True
     return report

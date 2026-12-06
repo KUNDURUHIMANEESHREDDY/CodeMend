@@ -138,6 +138,19 @@ allowed_repositories = []      # empty = any repository; otherwise an allowlist 
 `status` is `published` for a newly created pull request and `existing` when
 the same head/base was already published or already open.
 
+## Advisory PR review (`codemend review`)
+
+`codemend review OWNER/REPO PR_NUMBER` (alias: `codemend github review ...`) posts an advisory, changed-line review of an open pull request. It never checks out, builds, installs or executes PR code; GitHub patches and pinned-SHA file contents are parsed read-only.
+
+Behaviour contract:
+
+- **Preview by default.** Without `--publish` nothing is written to GitHub. With `--publish`, exactly **one** batched `COMMENT` review is posted: the body is a walkthrough (changed-file table, heuristic finding tally, coverage disclosure, advisory disclaimer) and the inline comments anchor to exact right-side lines with markers `<!-- repofix-review:v1:... -->` so re-runs skip findings already posted.
+- **Check run.** Publishing also creates a `codemend/review` check run (`conclusion: neutral`, never `failure`). If the review is posted but the check run cannot be created, the command fails loudly and reports the partial state.
+- **Opt-in in CI.** `.github/workflows/pr-review.yml` stays preview-only unless the repository variable `CODEMEND_ENABLE_PR_COMMENTS=true` is set. The workflow runs on `pull_request_target` from the trusted `main` checkout only.
+- **Coverage is disclosed.** Files without a reviewable patch (binary, too large, oversized source) are reported as `incomplete_files`; a run with gaps never reads as a clean pass.
+- **Formats.** `--format text` (default), `json` (machine-readable report) or `sarif` (SARIF 2.1.0 for code-scanning surfaces). `--json` forces JSON.
+- **Not a security audit.** Heuristic findings (`eval`, `shell=True`) are potential issues requiring human confirmation; Python findings are cross-checked against the AST of the pinned head file, and mismatched patch/source aborts the review.
+
 ## Testing
 
 `tests/unit/test_github_publish.py`,
