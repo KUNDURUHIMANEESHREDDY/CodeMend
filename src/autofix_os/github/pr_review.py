@@ -91,6 +91,7 @@ class ReviewReport:
     walkthrough: str = ""
     review_posted: bool = False
     check_run_posted: bool = False
+    check_run_error: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -111,6 +112,7 @@ class ReviewReport:
             "publish_requested": self.publish_requested,
             "review_posted": self.review_posted,
             "check_run_posted": self.check_run_posted,
+            "check_run_error": self.check_run_error,
         }
 
 
@@ -493,8 +495,10 @@ def review_pull_request(
         if check.status not in (200, 201):
             raise GitHubAPIError(f"GitHub did not confirm the check run (HTTP {check.status})")
     except GitHubAPIError as exc:
-        raise GitHubAPIError(
-            f"the advisory review was posted but the check run failed: {exc}"
-        ) from exc
-    report.check_run_posted = True
+        # The review is already public at this point; a refused check run must not
+        # fail the command. Personal OAuth tokens cannot create check runs at all
+        # (HTTP 403: only GitHub App credentials may) — record the miss instead.
+        report.check_run_error = str(exc)
+    else:
+        report.check_run_posted = True
     return report

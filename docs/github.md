@@ -145,7 +145,7 @@ the same head/base was already published or already open.
 Behaviour contract:
 
 - **Preview by default.** Without `--publish` nothing is written to GitHub. With `--publish`, exactly **one** batched `COMMENT` review is posted: the body is a walkthrough (changed-file table, heuristic finding tally, coverage disclosure, advisory disclaimer) and the inline comments anchor to exact right-side lines with markers `<!-- repofix-review:v1:... -->` so re-runs skip findings already posted.
-- **Check run.** Publishing also creates a `codemend/review` check run (`conclusion: neutral`, never `failure`). If the review is posted but the check run cannot be created, the command fails loudly and reports the partial state.
+- **Check run.** Publishing also tries to create a `codemend/review` check run (`conclusion: neutral`, never `failure`). GitHub only allows App credentials to create check runs, so `gh` personal tokens get a clean "not created" note on an otherwise successful publish; the Actions workflow (`GITHUB_TOKEN` + `checks: write`) can create it. A refused check run never blocks or partially fails the already-posted review — the outcome is reported as `check_run_posted`/`check_run_error`.
 - **Opt-in in CI.** `.github/workflows/pr-review.yml` stays preview-only unless the repository variable `CODEMEND_ENABLE_PR_COMMENTS=true` is set. The workflow runs on `pull_request_target` from the trusted `main` checkout only.
 - **Coverage is disclosed.** Files without a reviewable patch (binary, too large, oversized source) are reported as `incomplete_files`; a run with gaps never reads as a clean pass.
 - **Formats.** `--format text` (default), `json` (machine-readable report) or `sarif` (SARIF 2.1.0 for code-scanning surfaces). `--json` forces JSON. `--max-findings N` caps reported findings (default 12).
@@ -180,13 +180,16 @@ No test requires network access, credentials, or a real GitHub repository.
 
 ## Known gaps / residual risk
 
-* A real end-to-end run against github.com was **not** exercised here. The
-  remote path is validated against a local bare remote with a **real push**
-  (the branch and its commit really are on that remote), but the GitHub
-  API/PR behaviour and the real `gh` CLI behaviour (its authentication, its
-  rate limits, its pull-request output) are still unproven: the `gh` boundary
-  is simulated. Auth/rate-limit mapping is unit- and integration-tested
-  against simulated `gh`/`git` failures.
+* A real end-to-end run against github.com has only been exercised for the
+  **advisory PR review** path (2026-12-06: preview and `--publish` against
+  KUNDURUHIMANEESHREDDY/CodeMend PR #67 — one batched COMMENT review posted,
+  two inline comments at the correct lines, re-run was idempotent, no check
+  run possible from a personal token, exactly as documented). The
+  **publication** path is still validated only against a local bare remote:
+  the full `github publish` flow against github.com (API/PR creation) remains
+  unproven, and the `gh` boundary is simulated in tests. Auth/rate-limit
+  mapping is unit- and integration-tested against simulated `gh`/`git`
+  failures.
 * Git push authentication relies on the machine's credential configuration
   (installed by `gh auth login`). AutoFix deliberately does not manage tokens.
 * `docs/cli-reference.md` now documents the real command; the pre-change text

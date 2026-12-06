@@ -74,6 +74,12 @@ def _render(ctx: Any, result: Any, extra: Any, output_format: str, *, local: boo
                 "Model candidates are evidence-anchored suggestions only; "
                 "they are never auto-posted or automatically considered defects."
             )
+    if result.check_run_error:
+        ctx.console.print(
+            f"Note: the check run was not created ({result.check_run_error}). "
+            "Only GitHub App credentials (e.g. Actions GITHUB_TOKEN with checks: write) "
+            "may create check runs; the review itself was posted."
+        )
     if not local and not result.publish_requested:
         ctx.console.print(
             "Preview only. Nothing was posted. "

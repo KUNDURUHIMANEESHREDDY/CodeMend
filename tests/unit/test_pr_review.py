@@ -300,20 +300,26 @@ def test_exact_head_python_source_and_patch_lines_must_match() -> None:
         inspect_patch("app.py", patch, file_source="eval(safe_constant)\n")
 
 
-def test_check_run_failure_after_review_is_reported_loudly() -> None:
+def test_check_run_failure_after_review_is_recorded_not_raised() -> None:
     class CheckFailingAPI(FakeAPI):
         def request(self, method, path, *, body=None):
             if method == "POST" and path == "repos/example/demo/check-runs":
                 from autofix_os.github.api import GitHubAPIError as _Err
 
-                raise _Err("GitHub refused the check run (HTTP 403)")
+                raise _Err("You must authenticate via a GitHub App.")
             return super().request(method, path, body=body)
 
     api = CheckFailingAPI()
-    with pytest.raises(GitHubAPIError, match="review was posted"):
-        review_pull_request(api, REPOSITORY, 12, publish=True)
-    # The batched review was still posted before the check-run failure.
+    report = review_pull_request(api, REPOSITORY, 12, publish=True)
+    # The review was posted; the check run could not be (e.g. personal OAuth
+    # tokens cannot create check runs) and is reported, not hidden or raised.
+    assert report.review_posted is True
+    assert report.check_run_posted is False
+    assert report.check_run_error is not None
+    assert "GitHub App" in report.check_run_error
     assert any(path == PR_PATH + "/reviews" for method, path, _ in api.calls)
+    assert report.as_dict()["check_run_error"]
+
 
 
 def test_sarif_rendering_of_report() -> None:
