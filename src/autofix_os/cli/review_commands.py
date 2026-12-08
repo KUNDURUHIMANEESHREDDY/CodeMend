@@ -57,6 +57,10 @@ def _render(ctx: Any, result: Any, extra: Any, output_format: str, *, local: boo
             f"Partial coverage: {len(result.incomplete_files)} file(s) lacked a "
             "reviewable patch; this is not a clean bill of health."
         )
+    if result.omitted_findings:
+        ctx.console.print(
+            f"Finding cap: {result.omitted_findings} additional distinct finding(s) omitted."
+        )
     if extra is not None:
         ctx.console.print(
             "KALDRAX dependency context: "

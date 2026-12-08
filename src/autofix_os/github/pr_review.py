@@ -29,7 +29,7 @@ _MAX_SOURCE_BYTES = 256 * 1024
 _WALKTHROUGH_FILE_ROWS = 20
 _CHECK_RUN_NAME = "codemend/review"
 
-_RULES: tuple[tuple[str, re.Pattern[str], str, str], ...] = (
+_RULES: tuple[tuple[str, re.Pattern[str] | None, str, str], ...] = (
     (
         "python-eval",
         re.compile(r"\beval\s*\("),
@@ -43,6 +43,27 @@ _RULES: tuple[tuple[str, re.Pattern[str], str, str], ...] = (
         "Review shell command execution",
         "This added Python line enables shell execution. Check how command arguments "
         "are constructed and whether any untrusted input reaches the shell.",
+    ),
+    (
+        "python-mutable-default",
+        None,
+        "Review shared mutable default argument",
+        "A mutable literal default is created once at function definition. "
+        "Check whether successive calls may unintentionally share state.",
+    ),
+    (
+        "python-bare-except",
+        None,
+        "Review overly broad exception handler",
+        "A bare except catches BaseException, including interruption and exit signals. "
+        "Check whether a narrower exception type would preserve cancellation and error handling.",
+    ),
+    (
+        "python-duplicate-dict-key",
+        None,
+        "Review duplicate literal dictionary key",
+        "This literal key repeats an earlier key in the same dictionary. "
+        "The later value replaces the earlier value; confirm that this is intentional.",
     ),
     (
         "javascript-eval",
@@ -72,7 +93,7 @@ class ReviewFinding:
         return (
             f"**RepoFix review · potential issue** — {self.title}\n\n"
             f"{self.explanation}\n\n"
-            "Only the changed line was examined. Confirm the surrounding code before acting.\n\n"
+            "This static finding is anchored to a changed line. Confirm the surrounding code before acting.\n\n"
             f"<!-- repofix-review:v1:{self.fingerprint} -->"
         )
 
@@ -92,19 +113,21 @@ class ReviewReport:
     review_posted: bool = False
     check_run_posted: bool = False
     check_run_error: str | None = None
+    omitted_findings: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "repository": self.repository,
             "pr_number": self.number,
             "head_sha": self.head_sha,
-            "status": "partial_review" if self.incomplete_files else "limited_review",
+            "status": "partial_review" if self.incomplete_files or self.omitted_findings else "limited_review",
             "scope": "changed-line heuristic checks; no code execution or AI verification",
             "potential_findings": [
                 {"rule": x.rule_id, "path": x.path, "line": x.line, "title": x.title}
                 for x in self.findings
             ],
             "incomplete_files": self.incomplete_files,
+            "omitted_findings": self.omitted_findings,
             "files_reviewed": len(self.file_stats),
             "walkthrough": self.walkthrough,
             "previously_posted": self.previously_posted,
@@ -159,7 +182,7 @@ def _added_lines(patch: str) -> list[tuple[int, str]]:
     return lines
 
 
-def _finding(rule: tuple[str, re.Pattern[str], str, str], path: str, line: int, text: str) -> ReviewFinding:
+def _finding(rule: tuple[str, re.Pattern[str] | None, str, str], path: str, line: int, text: str) -> ReviewFinding:
     rule_id, _, title, explanation = rule
     canonical = " ".join(text.strip().split())
     digest = hashlib.sha256(
@@ -175,6 +198,7 @@ def build_walkthrough(
     file_stats: list[dict[str, Any]],
     findings: list[ReviewFinding],
     incomplete_files: list[str],
+    omitted_findings: int = 0,
 ) -> str:
     """Render the markdown body for the single batched review.
 
@@ -219,6 +243,8 @@ def build_walkthrough(
             f"**Coverage:** {len(incomplete_files)} file(s) could not be reviewed "
             "(no patch or unsupported content) - this is not a clean bill of health."
         )
+    if omitted_findings:
+        lines.append(f"**Finding cap:** {omitted_findings} additional distinct finding(s) omitted.")
     lines += [
         "",
         "This is a heuristic changed-line review. No code was executed and no model",
@@ -277,6 +303,20 @@ def _python_file_rule_lines(source: str) -> set[tuple[int, str]]:
     tree = ast.parse(source)
     matches: set[tuple[int, str]] = set()
     for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for default in (*node.args.defaults, *node.args.kw_defaults):
+                if isinstance(default, (ast.List, ast.Dict, ast.Set)):
+                    matches.add((default.lineno, "python-mutable-default"))
+        elif isinstance(node, ast.ExceptHandler) and node.type is None:
+            matches.add((node.lineno, "python-bare-except"))
+        elif isinstance(node, ast.Dict):
+            seen_keys: set[tuple[type, str | int]] = set()
+            for key in node.keys:
+                if isinstance(key, ast.Constant) and isinstance(key.value, (str, int)) and not isinstance(key.value, bool):
+                    identity = (type(key.value), key.value)
+                    if identity in seen_keys:
+                        matches.add((key.lineno, "python-duplicate-dict-key"))
+                    seen_keys.add(identity)
         if not isinstance(node, ast.Call):
             continue
         if isinstance(node.func, ast.Name) and node.func.id == "eval":
@@ -415,12 +455,9 @@ def review_pull_request(
             report.incomplete_files.append(path)
             continue
         source: str | None = None
-        if path.endswith(".py") and (
-            re.search(r"\beval\s*\(", patch)
-            or re.search(r"\bshell\s*=\s*True\b", patch)
-        ):
-            # A changed line could be a docstring or quoted fixture. Inspect
-            # the full file AST at the pinned commit before suggesting a fix.
+        if path.rsplit(".", 1)[-1].lower() == "py" and _added_lines(patch):
+            # Parse the exact pinned source for syntax-aware rules and context.
+            # Never treat a missing source as a clean Python review.
             source = _pr_head_source(client, repository, path, sha)
             if source is None:
                 report.incomplete_files.append(path)
@@ -432,6 +469,7 @@ def review_pull_request(
 
     report.findings = list({finding.fingerprint: finding for finding in report.findings}.values())
     limit = max_findings if max_findings is not None else _LIMIT_FINDINGS
+    report.omitted_findings = max(0, len(report.findings) - max(0, limit))
     report.findings = report.findings[: max(0, limit)]
     comments = _items(client, f"{base_path}/comments", cap=_LIMIT_COMMENTS)
     seen = {
@@ -442,7 +480,8 @@ def review_pull_request(
     }
     report.previously_posted = sum(f.fingerprint in seen for f in report.findings)
     report.walkthrough = build_walkthrough(
-        repository, number, sha, report.file_stats, report.findings, report.incomplete_files
+        repository, number, sha, report.file_stats, report.findings, report.incomplete_files,
+        report.omitted_findings,
     )
 
     if not publish:
@@ -486,6 +525,7 @@ def review_pull_request(
                 f"{len(report.findings)} potential finding(s) across "
                 f"{len({f.path for f in report.findings})} file(s); "
                 f"{len(report.incomplete_files)} file(s) could not be reviewed. "
+                f"{report.omitted_findings} finding(s) omitted by the cap. "
                 "Advisory only; no code was executed."
             ),
         },

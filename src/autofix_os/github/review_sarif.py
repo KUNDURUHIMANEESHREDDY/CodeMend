@@ -21,6 +21,18 @@ _RULES: dict[str, tuple[str, str]] = {
         "Shell command execution",
         "This added Python line enables shell execution; check how arguments are built.",
     ),
+    "python-mutable-default": (
+        "Shared mutable default argument",
+        "A mutable literal default may unintentionally share state across calls.",
+    ),
+    "python-bare-except": (
+        "Overly broad exception handler",
+        "A bare except also catches interruption and exit signals.",
+    ),
+    "python-duplicate-dict-key": (
+        "Duplicate literal dictionary key",
+        "A repeated literal key replaces the earlier value.",
+    ),
     "javascript-eval": (
         "Dynamic JavaScript evaluation",
         "This added JavaScript/TypeScript line invokes eval(); confirm the input is trusted.",
@@ -36,7 +48,7 @@ def review_report_to_sarif(report: ReviewReport) -> dict[str, Any]:
             "shortDescription": {"text": help_title},
             "fullDescription": {"text": help_text},
             "defaultConfiguration": {"level": "warning"},
-            "properties": {"precision": "low", "tags": ["security", "heuristic"]},
+            "properties": {"precision": "low", "tags": ["heuristic"]},
         }
         for rule_id, (help_title, help_text) in _RULES.items()
     ]
@@ -75,6 +87,7 @@ def review_report_to_sarif(report: ReviewReport) -> dict[str, Any]:
                     "prNumber": report.number,
                     "headSha": report.head_sha,
                     "incompleteFiles": report.incomplete_files,
+                    "omittedFindings": report.omitted_findings,
                 },
             }
         ],

@@ -111,7 +111,7 @@ def _file_source(repo: Path, rel_path: str, mode: str) -> str | None:
     Mirrors the PR reviewer's exact-SHA source check so quoted fixtures and
     docstrings are not flagged as real calls.
     """
-    if not rel_path.endswith(".py"):
+    if not rel_path.lower().endswith(".py"):
         return None
     if mode == "staged":
         try:
@@ -172,9 +172,12 @@ def review_local_diff(
             }
         )
         source = _file_source(repo, path_str, mode)
+        if path_str.lower().endswith(".py") and source is None:
+            report.incomplete_files.append(path_str)
+            continue
         try:
             report.findings.extend(inspect_patch(path_str, patch, file_source=source))
-        except ValueError:
+        except (SyntaxError, ValueError):
             report.incomplete_files.append(path_str)
 
     seen: set[str] = set()
@@ -183,8 +186,10 @@ def review_local_diff(
         if finding.fingerprint not in seen:
             seen.add(finding.fingerprint)
             unique.append(finding)
-    report.findings = unique[:max_findings]
+    report.omitted_findings = max(0, len(unique) - max(0, max_findings))
+    report.findings = unique[:max(0, max_findings)]
     report.walkthrough = build_walkthrough(
-        report.repository, 0, head_sha, report.file_stats, report.findings, report.incomplete_files
+        report.repository, 0, head_sha, report.file_stats, report.findings, report.incomplete_files,
+        report.omitted_findings,
     )
     return report

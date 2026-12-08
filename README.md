@@ -725,10 +725,14 @@ The first command is **read-only by default**. The second explicitly publishes
 inline, non-blocking comments through the GitHub API. The root --json option
 yields machine-readable coverage and results.
 
-The built-in checks currently flag new Python eval() / shell=True and
-JavaScript/TypeScript eval() usage for human inspection. For suspicious Python
-lines, the reviewer fetches the full file at the exact PR-head SHA and
-parses it without execution. Quoted examples do not count as Python calls;
+The built-in checks flag new Python eval() / shell=True, mutable literal
+function defaults, bare exception handlers, duplicate literal dictionary
+keys (strings and integers, excluding bool), and direct JavaScript/TypeScript
+eval() usage for human inspection. For Python files with added lines, the
+reviewer fetches the full file at the exact PR-head SHA and parses it without
+execution; missing or unparseable sources are incomplete, not clean.
+The newer checks are AST-only and only emit findings on added source lines.
+A finding cap is disclosed in the walkthrough, JSON, terminal output and SARIF. Quoted examples do not count as Python calls;
 missing or unparseable files are marked incomplete. JavaScript detection
 remains a narrow direct-call heuristic. All rules analyze
 **added diff lines only**, and each comment is anchored to a verified RIGHT
