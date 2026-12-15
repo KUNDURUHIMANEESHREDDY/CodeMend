@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Stale review finding resolution.** On a new PR head, inline comments
+  whose finding no longer appears in the fresh deterministic review are edited
+  to add a `**Resolved**` note while keeping the fingerprint marker. Findings
+  in files without a reviewable patch, or hidden only by `severity_floor` /
+  `max_comments`, are never resolved.
 - **Broader deterministic review rules.** Python AST rules now cover `eval`,
   `exec`, shell execution (`subprocess` with `shell=True`, `os.system`,
   `os.popen`, `asyncio.create_subprocess_shell`), `pickle`/`dill`/`marshal`

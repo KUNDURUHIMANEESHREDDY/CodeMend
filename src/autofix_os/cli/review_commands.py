@@ -48,7 +48,8 @@ def _render(ctx: Any, result: Any, extra: Any, output_format: str, *, local: boo
         ctx.console.print(
             f"PR {result.repository}#{result.number} @ {result.head_sha[:12]}: "
             f"{len(result.findings)} potential finding(s); "
-            f"{result.previously_posted} previously posted, {result.posted} newly posted."
+            f"{result.previously_posted} previously posted, {result.posted} newly posted, "
+            f"{result.resolved} resolved."
         )
     for finding in result.findings:
         ctx.console.print(f"  {finding.path}:{finding.line}: {finding.title}")

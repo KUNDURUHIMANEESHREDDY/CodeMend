@@ -82,8 +82,18 @@ class FakeAPI:
         if method == "POST" and path == PR_PATH + "/reviews":
             assert body is not None
             for comment in body["comments"]:
-                self.comments.append({"body": comment["body"]})
+                self.comments.append({
+                    "id": len(self.comments) + 1,
+                    "path": comment["path"],
+                    "body": comment["body"],
+                })
             return Response({"id": 4242}, status=201)
+        if method == "PATCH" and path.startswith("repos/example/demo/pulls/comments/"):
+            assert body is not None
+            cid = int(path.rsplit("/", 1)[1])
+            comment = next(c for c in self.comments if c.get("id") == cid)
+            comment["body"] = body["body"]
+            return Response({"id": cid})
         if method == "POST" and path == "repos/example/demo/check-runs":
             assert body is not None
             self.check_runs.append(body)
@@ -205,6 +215,49 @@ def test_duplicate_comments_are_skipped_on_repeated_run() -> None:
     assert second.previously_posted == 2
     # First run: one batched review + one check run. Re-run posts nothing at all.
     assert len([x for x in api.calls if x[0] == "POST"]) == 2
+
+
+def test_new_head_resolves_findings_that_no_longer_apply() -> None:
+    api = FakeAPI()
+    review_pull_request(api, REPOSITORY, 12, publish=True)
+    # A new commit fixes both findings, so the old inline comments are stale.
+    api.head = "b" * 40
+    api.files = [{
+        "filename": "app.py",
+        "status": "modified",
+        "patch": "@@ -3,2 +3,2 @@\n context\n-safe()\n+pass\n",
+    }]
+    second = review_pull_request(api, REPOSITORY, 12, publish=True)
+    assert second.posted == 0
+    assert second.review_posted is False
+    assert second.resolved == 2
+    patches = [(method, path, body) for method, path, body in api.calls if method == "PATCH"]
+    assert len(patches) == 2
+    for _, path, body in patches:
+        assert path.startswith("repos/example/demo/pulls/comments/")
+        assert "Resolved" in body["body"]
+        assert "<!-- repofix-review:v1:" in body["body"]
+    assert all("Resolved" in c["body"] for c in api.comments)
+    assert all("<!-- repofix-review:v1:" in c["body"] for c in api.comments)
+
+
+def test_incomplete_file_never_resolves_existing_findings() -> None:
+    api = FakeAPI()
+    review_pull_request(api, REPOSITORY, 12, publish=True)
+    api.head = "b" * 40
+    api.files = [{"filename": "app.py", "status": "modified"}]
+    second = review_pull_request(api, REPOSITORY, 12, publish=True)
+    assert second.resolved == 0
+    assert not any(method == "PATCH" for method, _, _ in api.calls)
+
+
+def test_severity_floor_does_not_resolve_filtered_findings() -> None:
+    api = FakeAPI()
+    review_pull_request(api, REPOSITORY, 12, publish=True)
+    second = review_pull_request(api, REPOSITORY, 12, publish=True, severity_floor="high")
+    assert second.findings == []
+    assert second.resolved == 0
+    assert not any(method == "PATCH" for method, _, _ in api.calls)
 
 
 def test_stale_head_refuses_to_publish_any_comments() -> None:

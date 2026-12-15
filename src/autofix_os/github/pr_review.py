@@ -171,6 +171,7 @@ class ReviewReport:
     incomplete_files: list[str] = field(default_factory=list)
     previously_posted: int = 0
     posted: int = 0
+    resolved: int = 0
     publish_requested: bool = False
     file_stats: list[dict[str, Any]] = field(default_factory=list)
     walkthrough: str = ""
@@ -200,6 +201,7 @@ class ReviewReport:
             "walkthrough": self.walkthrough,
             "previously_posted": self.previously_posted,
             "posted": self.posted,
+            "resolved": self.resolved,
             "publish_requested": self.publish_requested,
             "review_posted": self.review_posted,
             "check_run_posted": self.check_run_posted,
@@ -719,16 +721,27 @@ def review_pull_request(
     if block_on not in _BLOCK_RANK:
         raise ValueError("block_on must be one of: " + ", ".join(_BLOCK_RANK))
     report.findings = list({finding.fingerprint: finding for finding in report.findings}.values())
+    all_fingerprints = {finding.fingerprint for finding in report.findings}
     report.findings = apply_severity_floor(report.findings, severity_floor)
     limit = max_findings if max_findings is not None else _LIMIT_FINDINGS
     report.findings = report.findings[: max(0, limit)]
     comments = _items(client, f"{base_path}/comments", cap=_LIMIT_COMMENTS)
-    seen = {
-        marker
-        for comment in comments
-        if isinstance(comment.get("body"), str)
-        for marker in _MARKER.findall(comment["body"])
-    }
+    seen: set[str] = set()
+    marker_comments: dict[str, list[tuple[int, str]]] = {}
+    for comment in comments:
+        body = comment.get("body")
+        if not isinstance(body, str):
+            continue
+        comment_id = comment.get("id")
+        comment_path = comment.get("path")
+        for marker in _MARKER.findall(body):
+            seen.add(marker)
+            if (
+                isinstance(comment_id, int)
+                and isinstance(comment_path, str)
+                and "**Resolved**" not in body
+            ):
+                marker_comments.setdefault(marker, []).append((comment_id, comment_path))
     report.previously_posted = sum(f.fingerprint in seen for f in report.findings)
     report.walkthrough = render_review_body(
         repository,
@@ -743,7 +756,15 @@ def review_pull_request(
     if not publish:
         return report
     new_findings = [f for f in report.findings if f.fingerprint not in seen]
-    if not new_findings:
+    incomplete = set(report.incomplete_files)
+    stale_comments = [
+        comment_id
+        for marker, refs in marker_comments.items()
+        if marker not in all_fingerprints
+        for comment_id, comment_path in refs
+        if comment_path not in incomplete
+    ]
+    if not new_findings and not stale_comments:
         # Nothing new to say: stay silent rather than post an empty review.
         return report
     # One revalidation, then one batched write: the review is atomic, so a
@@ -756,20 +777,38 @@ def review_pull_request(
         or live_head.get("sha") != sha
     ):
         raise GitHubAPIError("PR head changed during review; refusing to post")
-    review_body = {
-        "body": report.walkthrough,
-        "event": "COMMENT",
-        "commit_id": sha,
-        "comments": [
-            {"path": f.path, "line": f.line, "side": "RIGHT", "body": f.comment_body}
-            for f in new_findings
-        ],
-    }
-    result = client.request("POST", f"{base_path}/reviews", body=review_body)
-    if result.status not in (200, 201):
-        raise GitHubAPIError("GitHub did not confirm the review was created")
-    report.posted = len(new_findings)
-    report.review_posted = True
+    if new_findings:
+        review_body = {
+            "body": report.walkthrough,
+            "event": "COMMENT",
+            "commit_id": sha,
+            "comments": [
+                {"path": f.path, "line": f.line, "side": "RIGHT", "body": f.comment_body}
+                for f in new_findings
+            ],
+        }
+        result = client.request("POST", f"{base_path}/reviews", body=review_body)
+        if result.status not in (200, 201):
+            raise GitHubAPIError("GitHub did not confirm the review was created")
+        report.posted = len(new_findings)
+        report.review_posted = True
+    for comment_id in stale_comments:
+        original = next(
+            comment["body"]
+            for comment in comments
+            if comment.get("id") == comment_id and isinstance(comment.get("body"), str)
+        )
+        resolved = (
+            f"**Resolved** — this finding no longer applies at `{sha[:12]}`.\n\n{original}"
+        )
+        response = client.request(
+            "PATCH",
+            f"repos/{repository}/pulls/comments/{comment_id}",
+            body={"body": resolved},
+        )
+        if getattr(response, "status", 200) not in (200, 201):
+            raise GitHubAPIError("GitHub did not confirm the stale comment resolution")
+        report.resolved += 1
     blocking = block_on != "never" and any(
         _SEVERITY_RANK.get(f.severity, 1) >= _SEVERITY_RANK[block_on] for f in report.findings
     )
