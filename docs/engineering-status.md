@@ -1,15 +1,16 @@
 # CodeMend engineering status
 
-## 2026-12-15 — consolidation and review packaging
+## 2026-12-15 — consolidation, review packaging, release pipeline
 
 - `origin/main` history was squashed to `b9d5492`; all sub-projects were tracked inside one repo.
-- Local branch `chore/archive-duplicate-projects` (commit `6231b64`) removes the duplicate sub-projects from the tree. They are archived at `C:\Users\himan\Downloads\CodeMend-archive-20261215\` with a manifest; nothing there was deleted.
+- Branch `chore/archive-duplicate-projects` (commits `6231b64`, `9e3d07c`, `15c6b3c`, `e7a9a62`, pushed to `origin`) removes the duplicate sub-projects from the tree. They are archived at `C:\Users\himan\Downloads\CodeMend-archive-20261215\` with a manifest; nothing there was deleted.
 - Canonical codebase is the top-level `src/autofix_os` package and `tests/`.
 - Added `[review]` configuration section (`enabled`, `max_comments`, `severity_floor`, `block_on`, `walkthrough`, operator-only `auto_submit`), wired into `codemend review` (local and GitHub paths). Repository `.autofix.toml` can only narrow `enabled`, `max_comments`, `severity_floor`, `block_on`.
 - Added composite action `.github/actions/codemend-review/action.yml`; `.github/workflows/pr-review.yml` now uses it (trusted `main` checkout only, publication still gated on `CODEMEND_ENABLE_PR_COMMENTS`).
-- Local gates on `c7d9efb`: `ruff check src tests` clean, `mypy` strict 0 issues in 134 files, `pytest -q tests/unit` 1067 passed / 17 skipped (POSIX/symlink skips), workflow action pins clean.
-- Remote CI observed on `origin/main` (`b9d5492`, before archive commit): CI run `49581878630` success; Security run `49581878612` failed at the secret-scan job (`SECRET_SCAN_RESULT=failure`), likely from tracked duplicate sub-projects. Not yet re-checked after removing them because this branch is not pushed.
-- Open: nothing pushed yet; remote CI has not run on this branch. Pending Phase 2 items: GitHub App (optional), docs for self-host, release/packaging, benchmark corpus.
+- Release packaging: added `scripts/verify_distribution.py` (artifact contract + clean-venv install/uninstall smoke, stdlib-only), `.github/workflows/release.yml` (tag-gated build, SBOM, build provenance, PyPI OIDC trusted publishing behind the `pypi` environment), `docs/release.md`, and contract tests.
+- Local gates on `e7a9a62` + packaging changes: `ruff check src tests` clean, `mypy` strict 0 issues in 134 files, `pytest -q tests/unit` 1067 passed / 17 skipped (POSIX/symlink skips), workflow action pins clean; local `python -m build` + `scripts/verify_distribution.py --smoke-install` passed.
+- Remote CI/Security on `e7a9a62`: CI run `49593638620` success (all 6 OS/Python gates, locked install, required); Security run `49593646221` success (gitleaks full-history with 28 added duplicate-history exact fingerprints in `.gitleaksignore`, dependency audit, SBOM, release gate).
+- Open: packaging changes uncommitted/unpushed at time of writing; branch not yet merged to `main` (no PR opened). Pending Phase 2 items: GitHub App (optional), docs for self-host, benchmark corpus.
 
 ---
 

@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Review packaging: `[review]` config and a composite GitHub Action.**
+  `.autofix.toml` may now set `[review]` (`enabled`, `max_comments`,
+  `severity_floor`, `block_on`, `walkthrough`, operator-only `auto_submit`),
+  narrowed only by repository policy. `codemend review` honours the section in
+  both local and GitHub modes; findings carry severity and `block_on` can make
+  the `codemend/review` check fail. `.github/actions/codemend-review/action.yml`
+  wraps the trusted-main review job, and `.github/workflows/pr-review.yml`
+  dogfoods it with publication still gated on
+  `CODEMEND_ENABLE_PR_COMMENTS == 'true'`.
+- **Release pipeline with verified sdist/wheel and trusted publishing.**
+  `.github/workflows/release.yml` builds on `v*` tags, checks the tag against
+  `pyproject.toml`, runs `scripts/verify_distribution.py --smoke-install`
+  (artifact contract plus clean-venv install/uninstall), attaches SBOM and
+  build provenance, and publishes to PyPI only through the protected `pypi`
+  environment using OIDC. Documented in `docs/release.md`.
 - **The container path is provable, and the proof is a command.** `autofix
   sandbox build` builds the sandbox image and `autofix sandbox prove --repo
   PATH` runs a repository's own suite inside the container through the same

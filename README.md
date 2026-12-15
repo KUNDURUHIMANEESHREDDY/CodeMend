@@ -72,6 +72,12 @@ Normal CLI installation does not install the unsupported legacy web stack:
 python -m pip install .
 ```
 
+Release artifacts (sdist and wheel) are built and verified by
+`.github/workflows/release.yml` and published to PyPI through OIDC trusted
+publishing after the protected `pypi` environment approves. See
+[`docs/release.md`](docs/release.md) for the release flow, verification commands
+and rollback procedure.
+
 > The checked-in hash-locked runtime (`lockfile`) now resolves only the
 > terminal-first dependency set and contains no FastAPI/Uvicorn/Starlette web
 > packages. The locked-install CI gate verifies this and fails closed if the
@@ -669,6 +675,7 @@ More operational detail: [`docs/operations.md`](docs/operations.md).
 | [`docs/threat-model.md`](docs/threat-model.md) | Assets, trust boundaries, threats, per-threat control status |
 | [`docs/backup-restore.md`](docs/backup-restore.md) | State locations, backup, restore, retention |
 | [`docs/github.md`](docs/github.md) | Publication gates, idempotency, PR contents, residual risk |
+| [`docs/release.md`](docs/release.md) | Packaging verification, trusted-publishing release flow, rollback |
 | [`docs/llm.md`](docs/llm.md) | Provider contract, consent, redaction, error mapping, gaps |
 | [`SECURITY.md`](SECURITY.md) | How to report a vulnerability and what is in scope |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Dev setup, gate commands, PR expectations |
