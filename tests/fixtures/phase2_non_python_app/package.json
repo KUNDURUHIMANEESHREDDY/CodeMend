@@ -1,0 +1,9 @@
+{
+  "name": "phase2-non-python-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Phase 2 fixture: a small JavaScript project with no Python sources and no pip manifest.",
+  "scripts": {
+    "start": "node src/index.js"
+  }
+}

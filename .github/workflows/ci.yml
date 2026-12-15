@@ -1,0 +1,250 @@
+name: CI
+
+# Phase 0 acceptance gate (spec section 15) executed on every supported OS.
+#
+# Locally these are the exact commands a developer runs:
+#   python -m ruff check src tests
+#   python -m mypy
+#   python -m pytest -q
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: gate (${{ matrix.os }} / py${{ matrix.python-version }})
+    # The live contract PR is a disposable fixture; its contract is tested by Live lanes.
+    if: ${{ github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Enforce immutable workflow action refs
+        run: python scripts/check_workflow_action_pins.py
+
+      - name: Install package with dev extras
+        run: |
+          python -m pip install --upgrade pip "setuptools>=84.1.0"
+          python -m pip install -e ".[dev,scanners]"
+          # The Phase 2 matrix scanners (bandit, pip-audit, detect-secrets) come
+          # from the "scanners" extra so the real-tool acceptance gate can run.
+
+      - name: Align host scanner and test tools with the manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import subprocess
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          tools = tomllib.loads(
+              Path("scanner-versions.toml").read_text(encoding="utf-8")
+          ).get("tools", {})
+          if not tools:
+              raise SystemExit("scanner-versions.toml has no [tools] entries")
+          requirements = [f"{name}=={version}" for name, version in sorted(tools.items())]
+          subprocess.run(
+              [sys.executable, "-m", "pip", "install", *requirements],
+              check=True,
+          )
+          PY
+          python - <<'PY'
+          import tomllib
+          from importlib.metadata import version
+          from pathlib import Path
+
+          tools = tomllib.loads(
+              Path("scanner-versions.toml").read_text(encoding="utf-8")
+          ).get("tools", {})
+          mismatches = []
+          for name, expected in sorted(tools.items()):
+              actual = version(name)
+              print(f"{name}: {actual} (manifest {expected})")
+              if actual != expected:
+                  mismatches.append(f"{name}: installed {actual}, expected {expected}")
+          if mismatches:
+              raise SystemExit("scanner version parity failed: " + "; ".join(mismatches))
+          PY
+
+      - name: Lint (ruff)
+        run: python -m ruff check src tests
+
+      - name: Type check (mypy strict)
+        run: python -m mypy
+
+      - name: Tests (unit + integration)
+        run: python -m pytest -q
+
+      - name: Phase 2 acceptance gate (real scanners)
+        shell: bash
+        env:
+          # The gate needs the network: pip-audit resolves the fixture's
+          # packages and reads an advisory database. Without this the module
+          # SKIPPED, every test was skipped, and the step passed without
+          # proving anything.
+          AUTOFIX_NETWORK_TESTS: "1"
+          # A required gate must fail rather than skip. The guard module turns
+          # a silently skipped gate into a failure that names the missing
+          # precondition.
+          AUTOFIX_PHASE2_REQUIRED: "1"
+        run: |
+          set -euo pipefail
+          # Real tools, real fixtures, no mocks: proves fixture bugs are detected,
+          # that timeout/failure/unsupported are distinct from clean, and that the
+          # report is backed by stored evidence with a matching checksum.
+          python -m pytest \
+            tests/integration/test_phase2_real_scanners.py \
+            tests/integration/test_phase2_gate_required.py \
+            -q | tee phase2-gate.txt
+          # The gate must have RUN, not skipped: a skipped gate is a green run
+          # that proved nothing.
+          grep -qE "[0-9]+ passed" phase2-gate.txt
+          if grep -qE "[0-9]+ skipped" phase2-gate.txt; then
+            echo "the Phase 2 acceptance gate skipped; it must run in CI" >&2
+            exit 1
+          fi
+          python -m autofix_os.scanners.smoke tests/fixtures/phase2_python_app | tee phase2-smoke.txt
+          grep -q "^failed: none$" phase2-smoke.txt
+
+      - name: CLI smoke - version, help, config, policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m autofix_os.cli.main version
+          python -m autofix_os.cli.main --help > /dev/null
+          python -m autofix_os.cli.main config show --paths
+          python -m autofix_os.cli.main policy show > /dev/null
+          echo "CLI smoke OK"
+
+      - name: CLI JSON smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m autofix_os.cli.main --json version | python -c "import json,sys; d=json.load(sys.stdin); assert d['version'], d; print('json OK', d['version'])"
+
+      - name: doctor (informational - Docker is absent on macOS/Windows runners)
+        shell: bash
+        run: |
+          # doctor exits non-zero when a required prerequisite is missing.
+          # Without Docker that is expected on some runners, so this step
+          # asserts the command RUNS and reports its check sections rather
+          # than asserting exit code 0.
+          set +e
+          python -m autofix_os.cli.main doctor | tee doctor-output.txt
+          code=${PIPESTATUS[0]}
+          set -e
+          echo "doctor exit code: ${code}"
+          test -s doctor-output.txt
+          # Scanner versions are a reproducibility boundary, not an informational
+          # warning: the host and sandbox must match the committed manifest.
+          if grep -q "Scanner tool version:" doctor-output.txt; then
+            echo "::error::host scanner versions differ from scanner-versions.toml"
+            exit 1
+          fi
+
+  locked-install:
+    name: locked install (ubuntu / py3.11)
+    if: ${{ github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.11"
+
+      - name: Enforce immutable workflow action refs
+        run: python scripts/check_workflow_action_pins.py
+
+      - name: Validate local service Compose configuration
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+
+      - name: Reject stale legacy web dependencies in the runtime lock
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          locked = {
+              line.strip().split("==", 1)[0].lower().replace("_", "-")
+              for line in Path("lockfile").read_text(encoding="utf-8").splitlines()
+              if line.strip() and not line.lstrip().startswith("#") and "==" in line
+          }
+          forbidden = {"fastapi", "uvicorn", "starlette", "httptools", "watchfiles", "websockets"}
+          found = sorted(forbidden & locked)
+          if found:
+              raise SystemExit(
+                  "runtime lockfile still contains legacy web packages: "
+                  + ", ".join(found)
+                  + "; regenerate lockfile from pyproject.toml"
+              )
+          print("runtime lock contains no legacy web packages")
+          PY
+
+      - name: Install exactly the locked runtime set (hash verified)
+        run: |
+          python -m venv .locked-venv
+          . .locked-venv/bin/activate
+          python -m pip install --upgrade pip setuptools
+          python -m pip install --require-hashes -r lockfile
+
+      - name: Install the project itself without re-resolving
+        run: |
+          . .locked-venv/bin/activate
+          python -m pip install --no-deps -e .
+
+      - name: Entry point works from the locked environment
+        run: |
+          . .locked-venv/bin/activate
+          autofix version
+          autofix --help > /dev/null
+          echo "locked install OK"
+
+  required:
+    name: required
+    # Stable release check: every platform/Python matrix lane and the locked
+    # runtime installation must pass. Run after failures so the check itself
+    # reports a failure instead of being silently skipped.
+    if: ${{ always() && (github.event_name != 'pull_request' || github.head_ref != 'autofix/live-contract-check') }}
+    needs: [gate, locked-install]
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - name: Fail closed unless all CI evidence jobs passed
+        shell: bash
+        env:
+          MATRIX_RESULT: ${{ needs.gate.result }}
+          LOCKED_INSTALL_RESULT: ${{ needs.locked-install.result }}
+        run: |
+          set -euo pipefail
+          echo "platform/python matrix: $MATRIX_RESULT"
+          echo "locked install: $LOCKED_INSTALL_RESULT"
+          test "$MATRIX_RESULT" = "success"
+          test "$LOCKED_INSTALL_RESULT" = "success"
+          echo "All required CI evidence jobs passed."
