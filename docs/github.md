@@ -149,9 +149,9 @@ Behaviour contract:
 - **Opt-in in CI.** `.github/workflows/pr-review.yml` stays preview-only unless the repository variable `CODEMEND_ENABLE_PR_COMMENTS=true` is set. The workflow runs on `pull_request_target` from the trusted `main` checkout only, invoking the composite action `.github/actions/codemend-review/action.yml` (inputs: `repository`, `pr-number`, `publish`, `max-findings`, `format`, `github-token`; output: `report`). The action never checks out or executes PR code.
 - **Coverage is disclosed.** Files without a reviewable patch (binary, too large, oversized source) are reported as `incomplete_files`; a run with gaps never reads as a clean pass.
 - **Formats.** `--format text` (default), `json` (machine-readable report) or `sarif` (SARIF 2.1.0 for code-scanning surfaces). `--json` forces JSON. `--max-findings N` caps reported findings (default from `[review].max_comments`, initially 12).
-- **Configuration (`[review]`).** Both local and GitHub modes read `[review]` from the operator config and from the repository's trusted `.autofix.toml`: `enabled` (default `true`), `max_comments` (12), `severity_floor` (`low`), `block_on` (`never`), `walkthrough` (`true`), and operator-only `auto_submit` (`false`, publish without `--publish`). A repository policy may only narrow these: disable review, lower `max_comments`, raise `severity_floor`, or make `block_on` stricter; it can never set `auto_submit` or hide the walkthrough. Findings carry a severity (`low`/`medium`/`high`/`critical`; current heuristics are `medium`).
+- **Configuration (`[review]`).** Both local and GitHub modes read `[review]` from the operator config and from the repository's trusted `.autofix.toml`: `enabled` (default `true`), `max_comments` (12), `severity_floor` (`low`), `block_on` (`never`), `walkthrough` (`true`), and operator-only `auto_submit` (`false`, publish without `--publish`). A repository policy may only narrow these: disable review, lower `max_comments`, raise `severity_floor`, or make `block_on` stricter; it can never set `auto_submit` or hide the walkthrough. Findings carry a severity (`low`/`medium`/`high`/`critical`): `low` for mutable defaults and HTML sinks, `medium` for code execution, shell, TLS and temp-file heuristics, and `high` for pickle/dill/marshal and unsafe YAML loaders.
 - **Local mode.** `codemend review --local [--path REPO] [--staged | --base REF] [--max-findings N]` runs the same heuristics against the working tree, the staged index, or `BASE...HEAD` — no network, nothing posted. Untracked files are not reviewed (`git diff HEAD` only covers tracked changes); use `--staged` for a pre-commit review. New untracked files therefore never appear; stage them first.
-- **Not a security audit.** Heuristic findings (`eval`, `shell=True`) are potential issues requiring human confirmation; Python findings are cross-checked against the AST of the pinned head file, and mismatched patch/source aborts the review.
+- **Not a security audit.** Deterministic findings are potential issues requiring human confirmation. Python rules cover `eval`, `exec`, shell execution (`subprocess` with `shell=True`, `os.system`, `os.popen`, `asyncio.create_subprocess_shell`), `pickle`/`dill`/`marshal` deserialization, `yaml.load` without a safe loader, disabled TLS verification, `tempfile.mktemp`, and mutable defaults; they are cross-checked against the AST of the pinned head file, and mismatched patch/source aborts the review. JavaScript/TypeScript rules are narrow direct-sink heuristics: direct `eval`, `new Function`, shell-capable `child_process` calls, disabled TLS verification, and `innerHTML`/`outerHTML`/`document.write` sinks. Optional KALDRAX context and `--model-review` findings remain preview-only and are never auto-posted.
 
 ## Testing
 
@@ -181,16 +181,21 @@ No test requires network access, credentials, or a real GitHub repository.
 
 ## Known gaps / residual risk
 
-* A real end-to-end run against github.com has only been exercised for the
-  **advisory PR review** path (2026-12-06: preview and `--publish` against
-  KUNDURUHIMANEESHREDDY/CodeMend PR #67 — one batched COMMENT review posted,
-  two inline comments at the correct lines, re-run was idempotent, no check
-  run possible from a personal token, exactly as documented). The
-  **publication** path is still validated only against a local bare remote:
-  the full `github publish` flow against github.com (API/PR creation) remains
-  unproven, and the `gh` boundary is simulated in tests. Auth/rate-limit
-  mapping is unit- and integration-tested against simulated `gh`/`git`
-  failures.
+* A real end-to-end run against github.com has been exercised for the
+  **advisory PR review** path. On 2026-12-06, preview and `--publish` against
+  KUNDURUHIMANEESHREDDY/CodeMend PR #67 posted one batched COMMENT review with
+  two inline comments at the correct lines; the re-run was idempotent and a
+  personal token could not create a check run (documented fallback). On
+  2026-12-15, the automatic workflow ran on smoke PR #68 (run `49602633359`):
+  the `codemend/review` check run was created with conclusion `neutral`, one
+  batched walkthrough review and its inline `python-eval` finding were posted
+  by `github-actions[bot]`, and the PR was closed without merging. The
+  repository Actions policy allows `pull_request_target` only for
+  `.github/workflows/pr-review.yml`. The **publication** path is still
+  validated only against a local bare remote: the full `github publish` flow
+  against github.com (API/PR creation) remains unproven, and the `gh` boundary
+  is simulated in tests. Auth/rate-limit mapping is unit- and integration-tested
+  against simulated `gh`/`git` failures.
 * Git push authentication relies on the machine's credential configuration
   (installed by `gh auth login`). AutoFix deliberately does not manage tokens.
 * `docs/cli-reference.md` now documents the real command; the pre-change text

@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Broader deterministic review rules.** Python AST rules now cover `eval`,
+  `exec`, shell execution (`subprocess` with `shell=True`, `os.system`,
+  `os.popen`, `asyncio.create_subprocess_shell`), `pickle`/`dill`/`marshal`
+  deserialization, unsafe `yaml.load` loaders, disabled TLS verification,
+  `tempfile.mktemp`, and mutable default arguments. JavaScript/TypeScript
+  rules cover direct `eval`, `new Function`, shell-capable `child_process`
+  calls, disabled TLS verification, and `innerHTML`/`outerHTML`/`document.write`
+  sinks. Findings carry low/medium/high severities (SARIF derives rule metadata
+  from the same registry), and the trusted-main PR workflow was verified live
+  on smoke PR #68 with the `codemend/review` check run and inline comment.
 - **Review packaging: `[review]` config and a composite GitHub Action.**
   `.autofix.toml` may now set `[review]` (`enabled`, `max_comments`,
   `severity_floor`, `block_on`, `walkthrough`, operator-only `auto_submit`),

@@ -365,3 +365,131 @@ def test_sarif_rendering_of_report() -> None:
     assert run["results"][0]["ruleId"] in {"python-eval", "python-shell", "javascript-eval"}
     assert run["results"][0]["locations"][0]["physicalLocation"]["region"]["startLine"] == 4
     assert run["properties"]["headSha"] == SHA
+
+
+def test_python_ast_flags_broader_security_and_bug_patterns() -> None:
+    patch = (
+        "@@ -0,0 +1,10 @@\n"
+        "+exec(code)\n"
+        "+data = pickle.loads(payload)\n"
+        "+settings = yaml.load(blob)\n"
+        "+session.get(url, verify=False)\n"
+        "+name = tempfile.mktemp()\n"
+        "+def handler(items=[]):\n"
+        "+    os.system(cmd)\n"
+        "+import yaml\n"
+        "+safe = yaml.load(blob, Loader=yaml.SafeLoader)\n"
+        "+relaxed = yaml.unsafe_load(blob)\n"
+    )
+    matches = inspect_patch("app.py", patch)
+    assert [(m.rule_id, m.line) for m in matches] == [
+        ("python-exec", 1),
+        ("python-pickle", 2),
+        ("python-yaml-load", 3),
+        ("python-tls-verify", 4),
+        ("python-temp-mktemp", 5),
+        ("python-mutable-default", 6),
+        ("python-shell", 7),
+        ("python-yaml-load", 10),
+    ]
+
+
+def test_python_alias_resolution_uses_exact_head_ast() -> None:
+    source = (
+        "import subprocess as sp\n"
+        "from pickle import loads as unpickle\n"
+        "\n"
+        "def handler(cmd, payload):\n"
+        "    data = unpickle(payload)\n"
+        "    return sp.run(cmd, shell=True)\n"
+    )
+    patch = (
+        "@@ -1,6 +1,6 @@\n"
+        " import subprocess as sp\n"
+        " from pickle import loads as unpickle\n"
+        " \n"
+        " def handler(cmd, payload):\n"
+        "+    data = unpickle(payload)\n"
+        "+    return sp.run(cmd, shell=True)\n"
+    )
+    findings = inspect_patch("app.py", patch, file_source=source)
+    assert [(f.rule_id, f.line) for f in findings] == [
+        ("python-pickle", 5),
+        ("python-shell", 6),
+    ]
+
+
+def test_python_rule_severities_are_distinct_and_filterable() -> None:
+    patch = (
+        "@@ -0,0 +1,4 @@\n"
+        "+data = pickle.loads(payload)\n"
+        "+exec(code)\n"
+        "+def handler(items=[]):\n"
+        "+    return items\n"
+    )
+    findings = inspect_patch("app.py", patch)
+    assert {f.rule_id: f.severity for f in findings} == {
+        "python-pickle": "high",
+        "python-exec": "medium",
+        "python-mutable-default": "low",
+    }
+    from autofix_os.github.pr_review import apply_severity_floor
+
+    assert [f.rule_id for f in apply_severity_floor(findings, "medium")] == [
+        "python-pickle",
+        "python-exec",
+    ]
+
+
+def test_quoted_new_python_rule_text_is_not_flagged() -> None:
+    patch = (
+        "@@ -0,0 +1,5 @@\n"
+        '+note = "exec(code) pickle.loads(x) yaml.load(x)"\n'
+        '+text = "os.system(cmd) verify=False"\n'
+        "+print('tempfile.mktemp() is unsafe')\n"
+        "+def safe_handler(items=None):\n"
+        "+    return items\n"
+    )
+    assert inspect_patch("app.py", patch) == []
+
+
+def test_js_broader_direct_heuristics_flag_only_added_code() -> None:
+    patch = (
+        "@@ -0,0 +1,9 @@\n"
+        "+const make = new Function('return ' + code);\n"
+        "+execSync(userCommand);\n"
+        "+child_process.exec(cmd);\n"
+        "+const opts = { rejectUnauthorized: false };\n"
+        "+process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';\n"
+        "+element.innerHTML = userHtml;\n"
+        "+document.write(data);\n"
+        "+// new Function('ignored')\n"
+        "+const note = '.innerHTML = value';\n"
+    )
+    matches = inspect_patch("web/app.ts", patch)
+    assert [(m.rule_id, m.line) for m in matches] == [
+        ("javascript-new-function", 1),
+        ("javascript-child-process", 2),
+        ("javascript-child-process", 3),
+        ("javascript-tls-verify", 4),
+        ("javascript-tls-verify", 5),
+        ("javascript-innerhtml", 6),
+        ("javascript-innerhtml", 7),
+    ]
+
+
+def test_review_fetches_source_for_python_pickle_rule() -> None:
+    api = FakeAPI(files=[{
+        "filename": "app.py",
+        "status": "modified",
+        "patch": (
+            "@@ -0,0 +1,2 @@\n"
+            "+import pickle\n"
+            "+data = pickle.loads(payload)\n"
+        ),
+    }])
+    report = review_pull_request(api, REPOSITORY, 12)
+    assert [(f.rule_id, f.line) for f in report.findings] == [
+        ("python-pickle", 2),
+    ]
+    assert any("/contents/app.py" in path for _, path, _ in api.calls)

@@ -715,33 +715,47 @@ service.
 MIT. See [`LICENSE`](LICENSE).
 
 
-## Pull-request review (experimental)
+## Advisory pull-request review
 
-AutoFix OS includes an **advisory, changed-line PR reviewer**, separate from
-its repair/publishing pipeline. This is an early CodeRabbit-style integration,
-not a full AI code reviewer or independent proof that a change is safe.
+CodeMend includes an **advisory PR reviewer**, separate from its repair and
+publishing pipeline. It combines deterministic changed-line rules with
+optional model-backed cross-file candidates; it is not a full AI code reviewer
+or independent proof that a change is safe.
 
 From a trusted installation with GitHub CLI authentication:
 
 ~~~powershell
-repofix github review OWNER/REPO 123
-repofix github review OWNER/REPO 123 --publish
+codemend review OWNER/REPO 123
+codemend review OWNER/REPO 123 --publish
+codemend review --local --staged
 ~~~
 
 The first command is **read-only by default**. The second explicitly publishes
-inline, non-blocking comments through the GitHub API. The root --json option
-yields machine-readable coverage and results.
+one batched review with inline, non-blocking comments plus a `codemend/review`
+check run through the GitHub API. `--json` and `--format sarif` are available
+for machine-readable output. `codemend review --local` reviews the working
+tree, staged index, or `BASE...HEAD` without network access.
 
-The built-in checks currently flag new Python eval() / shell=True and
-JavaScript/TypeScript eval() usage for human inspection. For suspicious Python
-lines, the reviewer fetches the full file at the exact PR-head SHA and
-parses it without execution. Quoted examples do not count as Python calls;
-missing or unparseable files are marked incomplete. JavaScript detection
-remains a narrow direct-call heuristic. All rules analyze
-**added diff lines only**, and each comment is anchored to a verified RIGHT
-line of the exact reviewed commit. Warnings are heuristic and may be false
-positives. The reviewer does not execute PR code, fetch executable artifacts,
-modify branches, push code, approve, request changes, or merge pull requests.
+Built-in deterministic rules inspect **added diff lines only**:
+
+- **Python (AST-verified against the exact PR-head file):** `eval`, `exec`,
+  shell execution (`subprocess(..., shell=True)`, `os.system`, `os.popen`,
+  `asyncio.create_subprocess_shell`), unsafe deserialization (`pickle`, `dill`,
+  `marshal`), `yaml.load` without a safe loader, disabled TLS verification,
+  `tempfile.mktemp`, and mutable default arguments.
+- **JavaScript/TypeScript (narrow direct-sink heuristics):** direct `eval`,
+  `new Function`, shell-capable `child_process` calls, `rejectUnauthorized: false`
+  or `NODE_TLS_REJECT_UNAUTHORIZED=0`, and `innerHTML`/`outerHTML`/`document.write`
+  sinks.
+
+Quoted examples and comments do not count as calls in the Python parse; missing
+or unparseable files are marked incomplete. Findings carry a severity
+(`low`/`medium`/`high`); `[review].severity_floor` filters them and `[review].block_on`
+can make the check fail, while the default stays advisory (`neutral`). Each
+comment is anchored to a verified RIGHT line of the exact reviewed commit.
+Warnings are heuristic and may be false positives. The reviewer does not
+execute PR code, fetch executable artifacts, modify branches, push code,
+approve, request changes, or merge pull requests.
 
 Comment bodies include a stable, hash-based finding marker. Existing markers
 are read before writing so unchanged findings are not repeatedly posted across
@@ -752,26 +766,27 @@ the previously observed SHA. A changed SHA **fails closed**.
 
 Changed files without a usable GitHub patch are reported as **incomplete**;
 this is never treated as a clean result. Reviews cap the number of files,
-comments, and findings. Both code context and possible missed issues remain
-out of scope until a richer repository-aware reviewer is added.
+comments, and findings.
 
 ### Automatic GitHub Actions reviews
 
-The .github/workflows/pr-review.yml workflow listens for PR events targeting
-main using pull_request_target. This is intentional: the workflow checks out
-the **trusted main branch only** and reads contributed changes through GitHub
-REST as untrusted data. It **never checks out or executes contributor code**.
-The workflow's token can write PR comments but not repository contents.
+`.github/workflows/pr-review.yml` listens for PR events targeting `main` using
+`pull_request_target`. This is intentional: the workflow checks out the
+**trusted main branch only** and reads contributed changes through GitHub REST
+as untrusted data. It **never checks out or executes contributor code**. The
+workflow's token can write PR comments and checks but not repository contents.
 All comments are advisory; the workflow is not a required security pass.
 
-**Current operational limitation:** GitHub Actions runner provisioning has
-been failing before executing any steps (see issue #17). Until that is fixed,
-automatic execution is unverified even though the offline contract suite passes.
+Posting is opt-in through the repository variable
+`CODEMEND_ENABLE_PR_COMMENTS=true`; without it the workflow is preview-only.
+The live path was verified on 2026-12-15 on a smoke PR: the workflow completed,
+the `codemend/review` check was created (`neutral`), one batched review and its
+inline finding were posted by `github-actions[bot]`.
 
-For manually run reviews, gh auth login supplies credentials through
-the GitHub CLI's own store. In Actions, the trusted review command forwards
-the ephemeral GH_TOKEN only to its dedicated gh subprocess; other
-AutoFix OS subprocesses retain their existing minimal environment.
+For manually run reviews, `gh auth login` supplies credentials through the
+GitHub CLI's own store. In Actions, the trusted review command forwards
+the ephemeral `GH_TOKEN` only to its dedicated `gh` subprocess; other
+CodeMend subprocesses retain their existing minimal environment.
 
 
 ### Optional KALDRAX dependency intelligence and model review
@@ -802,14 +817,14 @@ or untracked changes. This workflow does not check out or execute contributor
 PR code, automatically install dependencies, or run arbitrary build scripts.
 Unverifiable context fails closed. KALDRAX itself is optional, not bundled.
 
-For model-backed analysis, the model selects two source locations: an added PR line and an affected file caller site. AutoFix OS independently retrieves the quoted source and verifies one of two narrowly supported Python AST contract patterns. Wrong or unsupported proposals fail closed; static contract evidence is not proof of runtime execution.
+For model-backed analysis, the model selects two source locations: an added PR line and an affected file caller site. CodeMend independently retrieves the quoted source and verifies one of two narrowly supported Python AST contract patterns. Wrong or unsupported proposals fail closed; static contract evidence is not proof of runtime execution.
 
 **Model findings are always preview-only**, even with --publish. They do
 not create GitHub comments, block checks, approve, or merge PRs. The automatic
 PR-event workflow continues to run the original bounded deterministic checks.
 See docs/llm.md to configure providers, budgets, and consent.
 
-Current limitations: one local Qwen synthetic acceptance passed the AST verifier, while LFM3 failed its response contract. No broad real-world model accuracy or hosted CI success is claimed. Cross-file review remains opt-in and needs a trusted checkout and KALDRAX. See docs/pr_review_benchmarks_20261126.md and runner-allocation issue #17.
+Current limitations: one local Qwen synthetic acceptance passed the AST verifier, while LFM3 failed its response contract. No broad real-world model accuracy is claimed. Cross-file review remains opt-in and needs a trusted checkout and KALDRAX. See docs/pr_review_benchmarks_20261126.md.
 
 
 ### Genuine historical PR regression benchmark (experimental)

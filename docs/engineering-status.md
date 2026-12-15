@@ -2,6 +2,9 @@
 
 ## 2026-12-15 — consolidation, review packaging, release pipeline
 
+- Review Action proved live on smoke PR #68 (run `49602633359`): `pr-review.yml` initially failed with `startup_failure` because `pull_request_target` was blocked by repository Actions policy (no jobs/logs). Added a repository Actions policy allowing `pull_request_target` only for `.github/workflows/pr-review.yml`; re-triggered run completed, posted one batched review and inline comment from `github-actions[bot]`, and created `codemend/review` check run (conclusion `neutral`). Set repository variable `CODEMEND_ENABLE_PR_COMMENTS=true`. PR #68 closed without merging.
+- Broadened deterministic review rules in `src/autofix_os/github/pr_review.py`: Python AST rules for `exec`, pickle/dill/marshal, unsafe `yaml.load`, disabled TLS verification, `tempfile.mktemp`, mutable defaults, `os.system`/`os.popen`/`create_subprocess_shell`, plus import-alias resolution; JS/TS direct-sink rules for `new Function`, shell-capable `child_process`, TLS verification opt-out, and HTML sinks. Rule registry now carries severities; SARIF derives metadata from the same registry. Docs/CHANGELOG refreshed; pending commit/push/CI.
+
 - `origin/main` history was squashed to `b9d5492`; all sub-projects were tracked inside one repo.
 - Branch `chore/archive-duplicate-projects` (commits `6231b64`, `9e3d07c`, `15c6b3c`, `e7a9a62`, pushed to `origin`) removes the duplicate sub-projects from the tree. They are archived at `C:\Users\himan\Downloads\CodeMend-archive-20261215\` with a manifest; nothing there was deleted.
 - Canonical codebase is the top-level `src/autofix_os` package and `tests/`.

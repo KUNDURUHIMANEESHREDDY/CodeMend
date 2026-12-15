@@ -10,35 +10,24 @@ from __future__ import annotations
 
 from typing import Any
 
-from autofix_os.github.pr_review import ReviewReport
-
-_RULES: dict[str, tuple[str, str]] = {
-    "python-eval": (
-        "Dynamic Python evaluation",
-        "This added Python line invokes eval(); verify its input is trusted.",
-    ),
-    "python-shell": (
-        "Shell command execution",
-        "This added Python line enables shell execution; check how arguments are built.",
-    ),
-    "javascript-eval": (
-        "Dynamic JavaScript evaluation",
-        "This added JavaScript/TypeScript line invokes eval(); confirm the input is trusted.",
-    ),
-}
+from autofix_os.github.pr_review import REVIEW_RULES, ReviewReport
 
 
 def review_report_to_sarif(report: ReviewReport) -> dict[str, Any]:
     rules = [
         {
-            "id": rule_id,
-            "name": help_title,
-            "shortDescription": {"text": help_title},
-            "fullDescription": {"text": help_text},
+            "id": rule.rule_id,
+            "name": rule.title,
+            "shortDescription": {"text": rule.title},
+            "fullDescription": {"text": rule.explanation},
             "defaultConfiguration": {"level": "warning"},
-            "properties": {"precision": "low", "tags": ["security", "heuristic"]},
+            "properties": {
+                "precision": "low",
+                "severity": rule.severity,
+                "tags": ["security", "heuristic"],
+            },
         }
-        for rule_id, (help_title, help_text) in _RULES.items()
+        for rule in REVIEW_RULES
     ]
     results = [
         {

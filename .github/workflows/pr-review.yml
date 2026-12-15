@@ -1,4 +1,4 @@
-name: RepoFix PR Review (advisory)
+name: CodeMend PR Review (advisory)
 
 # Runs the trusted main-branch reviewer. Untrusted pull-request code is data
 # retrieved through the GitHub API; it is NEVER checked out or executed.

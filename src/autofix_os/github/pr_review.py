@@ -28,28 +28,108 @@ _MAX_PATCH_BYTES = 128 * 1024
 _MAX_SOURCE_BYTES = 256 * 1024
 _WALKTHROUGH_FILE_ROWS = 20
 _CHECK_RUN_NAME = "codemend/review"
+_PYTHON_PREFILTER = re.compile(
+    r"\b(?:eval|exec|pickle|dill|marshal|mktemp|yaml|subprocess|tempfile)\b"
+    r"|shell\s*=\s*True"
+    r"|\bos\.(?:system|popen)\s*\("
+    r"|create_subprocess_shell"
+    r"|verify\s*=\s*False"
+    r"|_create_unverified_context"
+    r"|\b(?:async\s+)?def\s+\w+\s*\([^\n]*="
+    r"|\b(?:load|loads|run|Popen|call|check_call|check_output|system|popen)\s*\("
+)
 
-_RULES: tuple[tuple[str, re.Pattern[str], str, str], ...] = (
-    (
+@dataclass(frozen=True)
+class ReviewRule:
+    rule_id: str
+    title: str
+    explanation: str
+    severity: str = "medium"
+
+
+REVIEW_RULES: tuple[ReviewRule, ...] = (
+    ReviewRule(
         "python-eval",
-        re.compile(r"\beval\s*\("),
         "Review dynamic Python evaluation",
         "This added Python line invokes eval(). Verify that its input cannot be "
         "controlled by an untrusted source. This is a potential risk, not a confirmed vulnerability.",
     ),
-    (
+    ReviewRule(
+        "python-exec",
+        "Review dynamic Python code execution",
+        "This added Python line invokes exec(). Confirm that the executed code is "
+        "trusted and cannot be influenced by user or remote input.",
+    ),
+    ReviewRule(
         "python-shell",
-        re.compile(r"\bshell\s*=\s*True\b"),
         "Review shell command execution",
         "This added Python line enables shell execution. Check how command arguments "
         "are constructed and whether any untrusted input reaches the shell.",
     ),
-    (
+    ReviewRule(
+        "python-pickle",
+        "Review unsafe deserialization",
+        "This added Python line deserializes data with pickle, dill or marshal. "
+        "Such formats can execute arbitrary code when fed untrusted input.",
+        "high",
+    ),
+    ReviewRule(
+        "python-yaml-load",
+        "Review YAML deserialization loader",
+        "This added Python line calls yaml.load without a safe Loader (or calls "
+        "unsafe_load). Use yaml.safe_load or an explicit safe Loader for untrusted documents.",
+        "high",
+    ),
+    ReviewRule(
+        "python-tls-verify",
+        "Review disabled TLS verification",
+        "This added Python line disables TLS certificate verification (verify=False or "
+        "an unverified SSL context), which exposes connections to interception.",
+    ),
+    ReviewRule(
+        "python-temp-mktemp",
+        "Review insecure temporary file creation",
+        "This added Python line uses tempfile.mktemp(), which is subject to race "
+        "conditions. Prefer tempfile.NamedTemporaryFile or mkstemp.",
+        "medium",
+    ),
+    ReviewRule(
+        "python-mutable-default",
+        "Review mutable default argument",
+        "This added Python function defines a mutable default value (list, dict or set). "
+        "Python evaluates defaults once, so mutations leak between calls.",
+        "low",
+    ),
+    ReviewRule(
         "javascript-eval",
-        re.compile(r"\beval\s*\("),
         "Review dynamic JavaScript evaluation",
         "This added JavaScript/TypeScript line invokes eval(). Confirm that its input "
         "is trusted; this rule has not proved an exploit.",
+    ),
+    ReviewRule(
+        "javascript-new-function",
+        "Review dynamic Function construction",
+        "This added JavaScript/TypeScript line constructs code with new Function(). "
+        "Confirm that its input is trusted and cannot be supplied by attackers.",
+    ),
+    ReviewRule(
+        "javascript-child-process",
+        "Review shell-capable child process call",
+        "This added JavaScript/TypeScript line executes a command through a "
+        "shell-capable child_process API. Check how command arguments are built.",
+    ),
+    ReviewRule(
+        "javascript-tls-verify",
+        "Review disabled TLS verification",
+        "This added JavaScript/TypeScript line disables TLS certificate verification. "
+        "Confirm that this is limited to a trusted development environment.",
+    ),
+    ReviewRule(
+        "javascript-innerhtml",
+        "Review HTML injection sink",
+        "This added JavaScript/TypeScript line writes into an HTML sink "
+        "(innerHTML, outerHTML or document.write). Confirm that the data is trusted or escaped.",
+        "low",
     ),
 )
 
@@ -60,11 +140,6 @@ class ReviewAPI(Protocol):
 
 _SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
 _BLOCK_RANK = {"never": 4, **_SEVERITY_RANK}
-_RULE_SEVERITY = {
-    "python-eval": "medium",
-    "python-shell": "medium",
-    "javascript-eval": "medium",
-}
 
 
 @dataclass(frozen=True)
@@ -80,9 +155,9 @@ class ReviewFinding:
     @property
     def comment_body(self) -> str:
         return (
-            f"**RepoFix review · potential issue** — {self.title}\n\n"
+            f"**CodeMend review · potential issue** — {self.title}\n\n"
             f"{self.explanation}\n\n"
-            "Only the changed line was examined. Confirm the surrounding code before acting.\n\n"
+            "Only changed lines are reported. Confirm the surrounding code before acting.\n\n"
             f"<!-- repofix-review:v1:{self.fingerprint} -->"
         )
 
@@ -175,20 +250,19 @@ def _added_lines(patch: str) -> list[tuple[int, str]]:
     return lines
 
 
-def _finding(rule: tuple[str, re.Pattern[str], str, str], path: str, line: int, text: str) -> ReviewFinding:
-    rule_id, _, title, explanation = rule
+def _finding(rule: ReviewRule, path: str, line: int, text: str) -> ReviewFinding:
     canonical = " ".join(text.strip().split())
     digest = hashlib.sha256(
-        f"{rule_id}\0{path}\0{canonical}".encode("utf-8", "replace")
+        f"{rule.rule_id}\0{path}\0{canonical}".encode("utf-8", "replace")
     ).hexdigest()[:32]
     return ReviewFinding(
-        rule_id,
+        rule.rule_id,
         path,
         line,
-        title,
-        explanation,
+        rule.title,
+        rule.explanation,
         digest,
-        severity=_RULE_SEVERITY.get(rule_id, "medium"),
+        severity=rule.severity,
     )
 
 
@@ -290,6 +364,170 @@ def build_walkthrough(
     return "\n".join(lines)
 
 
+@dataclass(frozen=True)
+class _PythonBindings:
+    modules: dict[str, str]
+    symbols: dict[str, str]
+
+
+def _python_bindings(tree: ast.AST) -> _PythonBindings:
+    """Collect import aliases so resolved call names are stable without execution."""
+    modules: dict[str, str] = {}
+    symbols: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    modules[alias.asname] = alias.name
+                else:
+                    root = alias.name.split(".")[0]
+                    modules[root] = root
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            for alias in node.names:
+                if alias.name != "*":
+                    symbols[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+    return _PythonBindings(modules, symbols)
+
+
+def _dotted_name(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = _dotted_name(node.value)
+        return f"{base}.{node.attr}" if base else None
+    return None
+
+
+def _resolved_call_name(func: ast.AST, bindings: _PythonBindings) -> str | None:
+    if isinstance(func, ast.Name):
+        return bindings.symbols.get(func.id, func.id)
+    chain: list[str] = []
+    node = func
+    while isinstance(node, ast.Attribute):
+        chain.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    base = bindings.modules.get(node.id, node.id)
+    return ".".join([base, *reversed(chain)])
+
+
+def _yaml_loader_is_safe(expr: ast.AST) -> bool:
+    name = _dotted_name(expr)
+    if name is None:
+        return False
+    return name.rsplit(".", 1)[-1] in {
+        "SafeLoader",
+        "CSafeLoader",
+        "BaseLoader",
+        "CBaseLoader",
+    }
+
+
+def _python_call_rule_hits(
+    node: ast.Call, bindings: _PythonBindings
+) -> list[tuple[int, str]]:
+    name = _resolved_call_name(node.func, bindings)
+    if name is None:
+        return []
+    hits: list[tuple[int, str]] = []
+    if name == "eval":
+        hits.append((node.lineno, "python-eval"))
+    if name == "exec":
+        hits.append((node.lineno, "python-exec"))
+    if name in {"os.system", "os.popen", "asyncio.create_subprocess_shell"}:
+        hits.append((node.lineno, "python-shell"))
+    if name in {
+        "subprocess.run",
+        "subprocess.Popen",
+        "subprocess.call",
+        "subprocess.check_call",
+        "subprocess.check_output",
+    }:
+        for keyword in node.keywords:
+            if (
+                keyword.arg == "shell"
+                and isinstance(keyword.value, ast.Constant)
+                and keyword.value.value is True
+            ):
+                hits.append((keyword.value.lineno, "python-shell"))
+    if name in {
+        "pickle.load",
+        "pickle.loads",
+        "dill.load",
+        "dill.loads",
+        "marshal.load",
+        "marshal.loads",
+    }:
+        hits.append((node.lineno, "python-pickle"))
+    if name == "yaml.unsafe_load":
+        hits.append((node.lineno, "python-yaml-load"))
+    elif name == "yaml.load":
+        loader = next(
+            (keyword.value for keyword in node.keywords if keyword.arg == "Loader"),
+            None,
+        )
+        if loader is None or not _yaml_loader_is_safe(loader):
+            hits.append((node.lineno, "python-yaml-load"))
+    if name == "ssl._create_unverified_context":
+        hits.append((node.lineno, "python-tls-verify"))
+    for keyword in node.keywords:
+        if (
+            keyword.arg == "verify"
+            and isinstance(keyword.value, ast.Constant)
+            and keyword.value.value is False
+        ):
+            hits.append((keyword.value.lineno, "python-tls-verify"))
+    if name == "tempfile.mktemp":
+        hits.append((node.lineno, "python-temp-mktemp"))
+    return hits
+
+
+def _is_mutable_default(expr: ast.expr, bindings: _PythonBindings) -> bool:
+    if isinstance(expr, (ast.List, ast.Dict, ast.Set)):
+        return True
+    if isinstance(expr, ast.Call):
+        return _resolved_call_name(expr.func, bindings) in {"list", "dict", "set"}
+    return False
+
+
+def _has_mutable_default(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, bindings: _PythonBindings
+) -> bool:
+    defaults = [
+        *node.args.defaults,
+        *(default for default in node.args.kw_defaults if default is not None),
+    ]
+    return any(_is_mutable_default(default, bindings) for default in defaults)
+
+
+def _python_tree_rule_lines(tree: ast.AST) -> set[tuple[int, str]]:
+    bindings = _python_bindings(tree)
+    matches: set[tuple[int, str]] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            matches.update(_python_call_rule_hits(node, bindings))
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _has_mutable_default(
+            node, bindings
+        ):
+            matches.add((node.lineno, "python-mutable-default"))
+    return matches
+
+
+def _parse_python_line(stripped: str) -> ast.AST | None:
+    try:
+        return ast.parse(stripped)
+    except SyntaxError:
+        pass
+    wrapped = "def _review_context():\n    " + stripped
+    if stripped.rstrip().endswith(":"):
+        wrapped += "\n        pass"
+    try:
+        return ast.parse(wrapped)
+    except SyntaxError:
+        return None
+
+
 def _python_rule_ids(text: str) -> set[str]:
     """Parse a single added Python line as syntax, never execute it.
 
@@ -299,34 +537,10 @@ def _python_rule_ids(text: str) -> set[str]:
     stripped = text.strip().lstrip("\ufeff")
     if not stripped:
         return set()
-    try:
-        tree = ast.parse(stripped)
-    except SyntaxError:
-        try:
-            tree = ast.parse("def _review_context():\n    " + stripped)
-        except SyntaxError:
-            return set()
-
-    matched: set[str] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        if isinstance(node.func, ast.Name) and node.func.id == "eval":
-            matched.add("python-eval")
-        if (
-            isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "subprocess"
-            and node.func.attr in {"run", "Popen", "call", "check_call", "check_output"}
-            and any(
-                keyword.arg == "shell"
-                and isinstance(keyword.value, ast.Constant)
-                and keyword.value.value is True
-                for keyword in node.keywords
-            )
-        ):
-            matched.add("python-shell")
-    return matched
+    tree = _parse_python_line(stripped)
+    if tree is None:
+        return set()
+    return {rule_id for _, rule_id in _python_tree_rule_lines(tree)}
 
 
 def _python_file_rule_lines(source: str) -> set[tuple[int, str]]:
@@ -335,27 +549,7 @@ def _python_file_rule_lines(source: str) -> set[tuple[int, str]]:
     # Strip only the BOM character; it rides line 1, so line numbers are unchanged.
     if source.startswith("\ufeff"):
         source = source[1:]
-    tree = ast.parse(source)
-    matches: set[tuple[int, str]] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        if isinstance(node.func, ast.Name) and node.func.id == "eval":
-            matches.add((node.lineno, "python-eval"))
-        if (
-            isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "subprocess"
-            and node.func.attr in {"run", "Popen", "call", "check_call", "check_output"}
-        ):
-            for keyword in node.keywords:
-                if (
-                    keyword.arg == "shell"
-                    and isinstance(keyword.value, ast.Constant)
-                    and keyword.value.value is True
-                ):
-                    matches.add((keyword.value.lineno, "python-shell"))
-    return matches
+    return _python_tree_rule_lines(ast.parse(source))
 
 
 def _pr_head_source(client: ReviewAPI, repository: str, path: str, sha: str) -> str | None:
@@ -384,6 +578,38 @@ def _pr_head_source(client: ReviewAPI, repository: str, path: str, sha: str) -> 
 _DIRECT_JS_EVAL = re.compile(
     r"^(?:(?:return|await)\s+|(?:const|let|var)\s+[\w$]+\s*=\s*|[\w$]+\s*=\s*)?eval\s*\("
 )
+_DIRECT_JS_NEW_FUNCTION = re.compile(
+    r"^(?:(?:return|await)\s+|(?:const|let|var)\s+[\w$]+\s*=\s*|[\w$]+\s*=\s*)?"
+    r"new\s+Function\s*\("
+)
+_JS_CHILD_PROCESS = re.compile(
+    r"\bchild_process\s*\.\s*exec(?:Sync)?\s*\(|\bexecSync\s*\("
+)
+_JS_TLS_VERIFY = re.compile(
+    r"\brejectUnauthorized\s*:\s*false\b"
+    r"|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['\"]?0['\"]?"
+)
+_JS_INNERHTML = re.compile(
+    r"^(?:(?:return|await)\s+)?[\w$.\[\]()'\"]+\.(?:innerHTML|outerHTML)\s*\+?="
+    r"|^document\s*\.\s*write\s*\("
+)
+
+
+def _javascript_rule_ids(text: str) -> set[str]:
+    """Narrow direct-sink heuristics for added JS/TS lines; not a full parser."""
+    stripped = text.strip()
+    matched: set[str] = set()
+    if _DIRECT_JS_EVAL.search(stripped):
+        matched.add("javascript-eval")
+    if _DIRECT_JS_NEW_FUNCTION.search(stripped):
+        matched.add("javascript-new-function")
+    if _JS_CHILD_PROCESS.search(stripped):
+        matched.add("javascript-child-process")
+    if _JS_TLS_VERIFY.search(stripped):
+        matched.add("javascript-tls-verify")
+    if _JS_INNERHTML.search(stripped):
+        matched.add("javascript-innerhtml")
+    return matched
 
 
 def inspect_patch(
@@ -415,12 +641,11 @@ def inspect_patch(
                 else _python_rule_ids(text)
             )
         elif suffix in {"js", "jsx", "ts", "tsx", "mjs", "cjs"}:
-            # Narrow direct-call heuristic; no claim of complete JS parsing.
-            matched_rules = {"javascript-eval"} if _DIRECT_JS_EVAL.search(text.strip()) else set()
+            matched_rules = _javascript_rule_ids(text)
         else:
             continue
-        for rule in _RULES:
-            if rule[0] in matched_rules:
+        for rule in REVIEW_RULES:
+            if rule.rule_id in matched_rules:
                 findings.append(_finding(rule, path, line_number, text))
     return findings
 
@@ -479,12 +704,9 @@ def review_pull_request(
             report.incomplete_files.append(path)
             continue
         source: str | None = None
-        if path.endswith(".py") and (
-            re.search(r"\beval\s*\(", patch)
-            or re.search(r"\bshell\s*=\s*True\b", patch)
-        ):
+        if path.endswith(".py") and _PYTHON_PREFILTER.search(patch):
             # A changed line could be a docstring or quoted fixture. Inspect
-            # the full file AST at the pinned commit before suggesting a fix.
+            # the full file AST at the pinned commit before reporting a finding.
             source = _pr_head_source(client, repository, path, sha)
             if source is None:
                 report.incomplete_files.append(path)
