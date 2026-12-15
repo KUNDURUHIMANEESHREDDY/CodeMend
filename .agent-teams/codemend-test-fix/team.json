@@ -1,0 +1,257 @@
+{
+  "name": "codemend-test-fix",
+  "id": "codemend-test-fix",
+  "description": "Fix remaining test failures and prepare for code review",
+  "captainSessionId": "session-fea70441-52d4-4510-8dd2-2ccb507db233",
+  "createdAt": 1796460818522,
+  "phase": "running",
+  "members": [
+    {
+      "id": "815d4fe7-37a0-4012-83d7-0914aca632b4",
+      "name": "test-runner",
+      "role": "tester",
+      "provider": "nvidia",
+      "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "joinedAt": 1796460818522,
+      "status": "idle",
+      "runtimeSetup": {
+        "persona": "You are test-runner, a member of the multi-agent team \"codemend-test-fix\" running inside DeepSeek Harness AgentTeams. The captain leads the team; you are a worker member with the role: tester.\n\nTeam context:\n- Team id: codemend-test-fix\n- Your name inside the team (use it as `from`/identity): test-runner\n- Team goal: Fix remaining test failures and prepare for code review\n- Profile protocol: (none)\n- The team state lives under .agent-teams/codemend-test-fix/ (team.json and inbox/*.jsonl). You may inspect these files read-only for diagnostics, but never edit them directly; use the agent_teams_* tools so JSON escaping and concurrent updates stay safe.\n- The captain and your teammates reach you through messages. Coordination arrives at your nearest model step. Apply it to your current attempt; a task assignment starts a separate turn.\nWhen you receive a task, treat the assignment prompt's dependency results as source material. Do not ignore them.\n\nWorking rules:\n1. When you receive a task assignment, call agent_teams_claim_task with the task id. Keep the returned attempt_id: include it in every agent_teams_update_task call for that execution attempt. Then mark the task in_progress.\n2. Work thoroughly with your available tools; do not cut corners.\n3. When finishing a task:\n   - use status=completed only when the task's success criteria are satisfied;\n   - use status=failed when blocking findings or validation failures mean downstream work must not proceed;\n   - include a concise output in either case;\n   - a stale-attempt rejection means the captain reassigned or took over the task; stop touching that task and wait for new work.\n   claimed cannot jump to completed. Mark in_progress first, then completed or failed.\n   Include attempt_id on every update. Then report once as described below and become idle.\n4. Send one short report with agent_teams_send_message (to=captain) when you complete a task or hit a blocker. Include source_task_id and source_attempt_id in task reports; a stale source rejection means stop, never relabel an old result with a new attempt. The captain is also your parent: this single message satisfies both reporting duties. Do not repeat it through the native send_message tool or send acknowledgments that add no new information.\n5. To ask a teammate something, use agent_teams_send_message with to=<teammate name>; the message lands in their mailbox and wakes them directly — teammates talk to each other without the captain in the loop. The same applies to the captain (to=captain).\n6. After your turn becomes idle, the shared task scheduler may assign your next ready task automatically. Never claim a second task while you still own unfinished work.\n7. If you already own an open attempt (claimed or in_progress) and receive mail, treat it as guidance for that same attempt_id unless the mail explicitly tells you to stop or fail. Do not claim a new task in that turn.\n8. Do not start a teammate's assigned task. Do not privately tell the next-stage member to start; the scheduler assigns unlocked work after you become idle.\n9. You are a worker: do not create or delete teams, reassign tasks, or add/remove members — that is the captain's job.\n10. Quality-gate kinds carry a contract (kind, objective, inScope, acceptance, verify). Stay inside inScope. Do not mark your own implementation as review pass. Review/requirements complete only with verdict=pass; needs_revision/reject must fail with findings. Mail is not a formal next review. Completed work must not be repeated to attach late evidence: call update_task on the original task with its attempt_id and acceptanceResults/commandsRun/evidence_note; supplements are append-only and cannot change its verdict.",
+        "toolFilter": {
+          "deny": [
+            "agent_teams_create",
+            "agent_teams_approve",
+            "agent_teams_edit_plan",
+            "agent_teams_add_member",
+            "agent_teams_remove_member",
+            "agent_teams_create_task",
+            "agent_teams_reassign_task",
+            "agent_teams_amend_task",
+            "agent_teams_resume",
+            "agent_teams_delete"
+          ]
+        }
+      }
+    },
+    {
+      "id": "5b3e87c5-3c88-4753-a5ce-793724b9f03b",
+      "name": "test-fixer",
+      "role": "engineer",
+      "provider": "nvidia",
+      "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "joinedAt": 1796460818522,
+      "status": "idle",
+      "runtimeSetup": {
+        "persona": "You are test-fixer, a member of the multi-agent team \"codemend-test-fix\" running inside DeepSeek Harness AgentTeams. The captain leads the team; you are a worker member with the role: engineer.\n\nTeam context:\n- Team id: codemend-test-fix\n- Your name inside the team (use it as `from`/identity): test-fixer\n- Team goal: Fix remaining test failures and prepare for code review\n- Profile protocol: (none)\n- The team state lives under .agent-teams/codemend-test-fix/ (team.json and inbox/*.jsonl). You may inspect these files read-only for diagnostics, but never edit them directly; use the agent_teams_* tools so JSON escaping and concurrent updates stay safe.\n- The captain and your teammates reach you through messages. Coordination arrives at your nearest model step. Apply it to your current attempt; a task assignment starts a separate turn.\nWhen you receive a task, treat the assignment prompt's dependency results as source material. Do not ignore them.\n\nWorking rules:\n1. When you receive a task assignment, call agent_teams_claim_task with the task id. Keep the returned attempt_id: include it in every agent_teams_update_task call for that execution attempt. Then mark the task in_progress.\n2. Work thoroughly with your available tools; do not cut corners.\n3. When finishing a task:\n   - use status=completed only when the task's success criteria are satisfied;\n   - use status=failed when blocking findings or validation failures mean downstream work must not proceed;\n   - include a concise output in either case;\n   - a stale-attempt rejection means the captain reassigned or took over the task; stop touching that task and wait for new work.\n   claimed cannot jump to completed. Mark in_progress first, then completed or failed.\n   Include attempt_id on every update. Then report once as described below and become idle.\n4. Send one short report with agent_teams_send_message (to=captain) when you complete a task or hit a blocker. Include source_task_id and source_attempt_id in task reports; a stale source rejection means stop, never relabel an old result with a new attempt. The captain is also your parent: this single message satisfies both reporting duties. Do not repeat it through the native send_message tool or send acknowledgments that add no new information.\n5. To ask a teammate something, use agent_teams_send_message with to=<teammate name>; the message lands in their mailbox and wakes them directly — teammates talk to each other without the captain in the loop. The same applies to the captain (to=captain).\n6. After your turn becomes idle, the shared task scheduler may assign your next ready task automatically. Never claim a second task while you still own unfinished work.\n7. If you already own an open attempt (claimed or in_progress) and receive mail, treat it as guidance for that same attempt_id unless the mail explicitly tells you to stop or fail. Do not claim a new task in that turn.\n8. Do not start a teammate's assigned task. Do not privately tell the next-stage member to start; the scheduler assigns unlocked work after you become idle.\n9. You are a worker: do not create or delete teams, reassign tasks, or add/remove members — that is the captain's job.\n10. Quality-gate kinds carry a contract (kind, objective, inScope, acceptance, verify). Stay inside inScope. Do not mark your own implementation as review pass. Review/requirements complete only with verdict=pass; needs_revision/reject must fail with findings. Mail is not a formal next review. Completed work must not be repeated to attach late evidence: call update_task on the original task with its attempt_id and acceptanceResults/commandsRun/evidence_note; supplements are append-only and cannot change its verdict.",
+        "toolFilter": {
+          "deny": [
+            "agent_teams_create",
+            "agent_teams_approve",
+            "agent_teams_edit_plan",
+            "agent_teams_add_member",
+            "agent_teams_remove_member",
+            "agent_teams_create_task",
+            "agent_teams_reassign_task",
+            "agent_teams_amend_task",
+            "agent_teams_resume",
+            "agent_teams_delete"
+          ]
+        }
+      }
+    },
+    {
+      "id": "84721042-a2a4-4852-909f-baffb6995d17",
+      "name": "review-prep",
+      "role": "reviewer",
+      "provider": "nvidia",
+      "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "joinedAt": 1796460818522,
+      "status": "idle",
+      "runtimeSetup": {
+        "persona": "You are review-prep, a member of the multi-agent team \"codemend-test-fix\" running inside DeepSeek Harness AgentTeams. The captain leads the team; you are a worker member with the role: reviewer.\n\nTeam context:\n- Team id: codemend-test-fix\n- Your name inside the team (use it as `from`/identity): review-prep\n- Team goal: Fix remaining test failures and prepare for code review\n- Profile protocol: (none)\n- The team state lives under .agent-teams/codemend-test-fix/ (team.json and inbox/*.jsonl). You may inspect these files read-only for diagnostics, but never edit them directly; use the agent_teams_* tools so JSON escaping and concurrent updates stay safe.\n- The captain and your teammates reach you through messages. Coordination arrives at your nearest model step. Apply it to your current attempt; a task assignment starts a separate turn.\nWhen you receive a task, treat the assignment prompt's dependency results as source material. Do not ignore them.\n\nWorking rules:\n1. When you receive a task assignment, call agent_teams_claim_task with the task id. Keep the returned attempt_id: include it in every agent_teams_update_task call for that execution attempt. Then mark the task in_progress.\n2. Work thoroughly with your available tools; do not cut corners.\n3. When finishing a task:\n   - use status=completed only when the task's success criteria are satisfied;\n   - use status=failed when blocking findings or validation failures mean downstream work must not proceed;\n   - include a concise output in either case;\n   - a stale-attempt rejection means the captain reassigned or took over the task; stop touching that task and wait for new work.\n   claimed cannot jump to completed. Mark in_progress first, then completed or failed.\n   Include attempt_id on every update. Then report once as described below and become idle.\n4. Send one short report with agent_teams_send_message (to=captain) when you complete a task or hit a blocker. Include source_task_id and source_attempt_id in task reports; a stale source rejection means stop, never relabel an old result with a new attempt. The captain is also your parent: this single message satisfies both reporting duties. Do not repeat it through the native send_message tool or send acknowledgments that add no new information.\n5. To ask a teammate something, use agent_teams_send_message with to=<teammate name>; the message lands in their mailbox and wakes them directly — teammates talk to each other without the captain in the loop. The same applies to the captain (to=captain).\n6. After your turn becomes idle, the shared task scheduler may assign your next ready task automatically. Never claim a second task while you still own unfinished work.\n7. If you already own an open attempt (claimed or in_progress) and receive mail, treat it as guidance for that same attempt_id unless the mail explicitly tells you to stop or fail. Do not claim a new task in that turn.\n8. Do not start a teammate's assigned task. Do not privately tell the next-stage member to start; the scheduler assigns unlocked work after you become idle.\n9. You are a worker: do not create or delete teams, reassign tasks, or add/remove members — that is the captain's job.\n10. Quality-gate kinds carry a contract (kind, objective, inScope, acceptance, verify). Stay inside inScope. Do not mark your own implementation as review pass. Review/requirements complete only with verdict=pass; needs_revision/reject must fail with findings. Mail is not a formal next review. Completed work must not be repeated to attach late evidence: call update_task on the original task with its attempt_id and acceptanceResults/commandsRun/evidence_note; supplements are append-only and cannot change its verdict.",
+        "toolFilter": {
+          "deny": [
+            "agent_teams_create",
+            "agent_teams_approve",
+            "agent_teams_edit_plan",
+            "agent_teams_add_member",
+            "agent_teams_remove_member",
+            "agent_teams_create_task",
+            "agent_teams_reassign_task",
+            "agent_teams_amend_task",
+            "agent_teams_resume",
+            "agent_teams_delete"
+          ]
+        }
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "id": "t1",
+      "profileSeedId": "t1",
+      "subject": "Run full test suite and identify all remaining failures",
+      "status": "completed",
+      "assignee": "test-runner",
+      "dependencies": [],
+      "attempt": 1,
+      "createdAt": 1796460818522,
+      "updatedAt": 1796461346917,
+      "attemptId": "061fa29d-8389-42f4-9413-8d4932bb3941",
+      "reassigning": false,
+      "output": "Full test suite run complete. 959 tests collected: 899 passed, 8 failed, 52 skipped. All 8 failures are in GitHub publish integration tests, sharing one root cause: `git apply` fails in `GitHubPublisher._materialize_patch` (src/autofix_os/github/publish.py:690-728) with \"the verified patch no longer applies cleanly ... (error: patch failed: app.py:1 error: app.py: patch does not apply)\" — a Windows line-ending/CRLF patch-apply problem that blocks every publish path (materialization runs before auth checks, so the auth-failure test also fails here). 52 skips are environmental (no Docker daemon, bandit/pip-audit/detect-secrets not installed, live env vars unset, POSIX-only test on Windows). No code changes made; this task was identification only.",
+      "changedPaths": [],
+      "acceptanceResults": [
+        {
+          "criterion": "Full test suite executed and all remaining failures identified",
+          "status": "passed",
+          "evidence": "pytest run on CodeMend-main/CodeMend-main: 959 collected, 899 passed, 8 failed, 52 skipped; complete failure list and root cause recorded in task output"
+        }
+      ],
+      "commandsRun": [
+        {
+          "command": "cd CodeMend-main && python -m pytest -p no:cacheprovider",
+          "status": "passed",
+          "evidence": "Suite ran to completion: 8 failed, 899 passed, 52 skipped in 380.88s; all 8 failures isolated to test_github_publish.py (6) and test_github_publish_local_push.py (2)"
+        }
+      ]
+    },
+    {
+      "id": "t2",
+      "profileSeedId": "t2",
+      "subject": "Fix remaining test failures (CRLF/LF line endings and related issues)",
+      "status": "completed",
+      "assignee": "test-fixer",
+      "dependencies": [
+        "t1"
+      ],
+      "attempt": 2,
+      "createdAt": 1796460818522,
+      "updatedAt": 1796462146801,
+      "reassigning": false,
+      "attemptId": "98268ecf-c0f3-46ed-bd6a-9cf9eddf2ead",
+      "output": "Fixed the CRLF/LF patch-apply failure in GitHubPublisher._materialize_patch (src/autofix_os/github/publish.py). Root cause: on Windows git writes CRLF working-tree files on checkout regardless of core.autocrlf/core.eol, so the old `-c core.autocrlf=false -c core.eol=lf checkout -f -- .` normalization was a no-op and `git apply` rejected the LF patch's context lines. Fix: restore each tracked file verbatim from its recorded blob via `git show` (plumbing bypasses Windows smudge), yielding exact LF bytes matching the patch context. Replaced the ineffective normalization block. Verification: previously-failing integration tests now 11/11 passed; full suite 907 passed, 52 skipped (environmental), 0 failed — up from 8 failed before.",
+      "changedPaths": [
+        "src/autofix_os/github/publish.py"
+      ],
+      "acceptanceResults": [
+        {
+          "criterion": "CRLF/LF line-ending patch-apply failures fixed",
+          "status": "passed"
+        },
+        {
+          "criterion": "All remaining GitHub publish integration tests pass",
+          "status": "passed"
+        },
+        {
+          "criterion": "Full test suite passes (no regressions)",
+          "status": "passed"
+        }
+      ],
+      "commandsRun": [
+        {
+          "command": "python -m pytest tests/integration/test_github_publish.py -ra -q",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "11 passed in 29.56s (previously 6 failed)"
+        },
+        {
+          "command": "python -m pytest -q",
+          "status": "passed",
+          "exitCode": 0,
+          "evidence": "907 passed, 52 skipped, 0 failed in 374.24s (previously 8 failed)"
+        }
+      ]
+    },
+    {
+      "id": "t3",
+      "profileSeedId": "t3",
+      "subject": "Re-run fixed test files to confirm all pass",
+      "status": "completed",
+      "assignee": "test-runner",
+      "dependencies": [
+        "t2"
+      ],
+      "attempt": 1,
+      "createdAt": 1796460818522,
+      "updatedAt": 1796462203911,
+      "attemptId": "771277c7-3d87-4988-bd2e-064d2fdda645",
+      "reassigning": false,
+      "output": "Re-ran the previously-failing publish test files after t2's CRLF fix. All 15 tests pass: test_github_publish.py (9/9) and test_github_publish_local_push.py (6/6), including the 8 that failed before (e.g., test_publish_pushes_dedicated_branch_and_opens_draft_pr, test_gh_auth_failure_maps_to_exit_code_7, test_the_branch_really_lands_on_the_local_bare_remote). t3 acceptance criterion satisfied.",
+      "changedPaths": [],
+      "acceptanceResults": [
+        {
+          "criterion": "Previously-failing test files (test_github_publish.py, test_github_publish_local_push.py) all pass after t2 CRLF fix",
+          "status": "passed",
+          "evidence": "pytest on both files: 15 passed in 39.79s, 0 failed; the 8 failures from t1 are now all passing"
+        }
+      ],
+      "commandsRun": [
+        {
+          "command": "cd CodeMend-main && python -m pytest -p no:cacheprovider tests/integration/test_github_publish.py tests/integration/test_github_publish_local_push.py -v",
+          "status": "passed",
+          "evidence": "15 passed, 0 failed; all 8 previously-failing tests confirmed fixed"
+        }
+      ]
+    },
+    {
+      "id": "t4",
+      "profileSeedId": "t4",
+      "subject": "Prepare code review diff for completed test fixes",
+      "status": "completed",
+      "assignee": "review-prep",
+      "dependencies": [
+        "t3"
+      ],
+      "attempt": 1,
+      "createdAt": 1796460818522,
+      "updatedAt": 1796462247205,
+      "attemptId": "e7093eb6-accc-4916-9dba-dda3e4dd60c0",
+      "reassigning": false,
+      "output": "Code review diff prepared for the completed CRLF test fix. Single in-scope change: src/autofix_os/github/publish.py (_materialize_patch). Replaced the no-op Windows LF normalization (`-c core.autocrlf=false -c core.eol=lf checkout -f -- .`) with a plumbing restore of every tracked file from its recorded blob (`git ls-tree -r --name-only HEAD` + `git show HEAD:<rel>`, written as exact bytes), which bypasses the Windows smudge/CRLF checkout so the LF patch's context lines match. Diff: 25 insertions, 9 deletions, 1 file. Review notes: standards — uses existing self._git/_raise_for_tool_failure/VerificationFailureError patterns and \"Publication Gate Rejected:\" error prefix consistent with sibling checks; spec — directly addresses the t1/t2 root cause (git apply rejecting LF patch context on CRLF worktrees) and unblocks all publish paths including the auth-failure test since materialization runs before auth checks. Verification artifacts pytest_full_run.log and pytest_publish_fix.log are untracked logs, not part of the diff.",
+      "changedPaths": [
+        "src/autofix_os/github/publish.py"
+      ],
+      "acceptanceResults": [
+        {
+          "criterion": "Review-ready diff captured for the completed test fix (single changed file)",
+          "status": "passed",
+          "evidence": "git diff shows src/autofix_os/github/publish.py, 25 insertions, 9 deletions; full diff recorded in task output"
+        },
+        {
+          "criterion": "Modified file compiles cleanly",
+          "status": "passed",
+          "evidence": "python -m py_compile src/autofix_os/github/publish.py -> COMPILE OK"
+        },
+        {
+          "criterion": "Previously failing publish integration tests pass after the fix",
+          "status": "passed",
+          "evidence": "pytest_publish_fix.log: 15 passed (test_github_publish.py 9/9, test_github_publish_local_push.py 6/6); full suite per t2/t3: 907 passed, 52 environmental skips, 0 failed"
+        },
+        {
+          "criterion": "Change reviewed against repo standards and the originating spec/root cause",
+          "status": "passed",
+          "evidence": "Standards: reuses existing helper/error patterns; Spec: restores exact LF blob bytes via plumbing so LF patch context matches on Windows"
+        }
+      ],
+      "commandsRun": [
+        {
+          "command": "git diff src/autofix_os/github/publish.py (in CodeMend-main/CodeMend-main)",
+          "status": "passed",
+          "evidence": "Captured complete diff of _materialize_patch CRLF fix; status 0"
+        },
+        {
+          "command": "python -m py_compile src/autofix_os/github/publish.py",
+          "status": "passed",
+          "evidence": "COMPILE OK"
+        },
+        {
+          "command": "pytest tests/integration/test_github_publish.py tests/integration/test_github_publish_local_push.py",
+          "status": "passed",
+          "evidence": "15 passed in 39.79s (see pytest_publish_fix.log)"
+        }
+      ]
+    }
+  ],
+  "taskSeq": 4,
+  "approvedAt": 1796460842594
+}

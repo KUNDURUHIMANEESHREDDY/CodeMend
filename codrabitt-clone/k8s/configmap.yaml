@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: codrabitt-config
+  labels:
+    app: codrabitt-clone
+data:
+  db-name: "codrabitt"
+  db-user: "codrabitt_user"
+  db-password: "change_me"
+  jwt-secret: "change_me_jwt_secret"
+  api-key-secret: "change_me_api_key_secret"
+  cors-origins: "http://localhost:3000"
+  rate-limit-per-minute: "60"
+  rate-limit-per-hour: "1000"

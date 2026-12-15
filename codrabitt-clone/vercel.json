@@ -1,0 +1,16 @@
+{
+  "build": "npm run build",
+  "output": "frontend/dist",
+  "framework": "vite",
+  "functions": {
+    "api/.netlify/functions/index": {
+      "runtime": "node18"
+    }
+  },
+  "env": {
+    "CLAUDE_API_KEY": "@claude_api_key",
+    "GITHUB_TOKEN": "@github_token",
+    "GITLAB_TOKEN": "@gitlab_token",
+    "POSTGRES_URL": "@postgres_url"
+  }
+}

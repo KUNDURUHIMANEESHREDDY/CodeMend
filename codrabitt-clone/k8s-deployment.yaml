@@ -1,0 +1,219 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: codrabitt
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: codrabitt-config
+  namespace: codrabitt
+data:
+  POSTGRES_HOST: "postgres"
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: "codrabitt"
+  POSTGRES_USER: "codrabitt_user"
+  CORS_ORIGINS: "https://yourdomain.com"
+  RATE_LIMIT_PER_MINUTE: "60"
+  RATE_LIMIT_PER_HOUR: "1000"
+  PYTHONUNBUFFERED: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: codrabitt-secrets
+  namespace: codrabitt
+type: Opaque
+stringData:
+  POSTGRES_PASSWORD: "change_me_production"
+  JWT_SECRET: "change_me_jwt_secret_production"
+  API_KEY_SECRET: "change_me_api_key_secret_production"
+  GITHUB_WEBHOOK_SECRET: ""
+  GITLAB_WEBHOOK_TOKEN: ""
+  GITHUB_OAUTH_CLIENT_ID: ""
+  GITHUB_OAUTH_CLIENT_SECRET: ""
+  GITHUB_OAUTH_REDIRECT_URI: ""
+  GITLAB_OAUTH_CLIENT_ID: ""
+  GITLAB_OAUTH_CLIENT_SECRET: ""
+  GITLAB_OAUTH_REDIRECT_URI: ""
+  CLAUDE_API_KEY: ""
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-data
+  namespace: codrabitt
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: standard
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: codrabitt-api
+  namespace: codrabitt
+  labels:
+    app: codrabitt-api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: codrabitt-api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: codrabitt-api
+    spec:
+      containers:
+        - name: api
+          image: codrabitt-clone-api:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+              name: http
+          envFrom:
+            - configMapRef:
+                name: codrabitt-config
+            - secretRef:
+                name: codrabitt-secrets
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: codrabitt-secrets
+                  key: POSTGRES_PASSWORD
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: codrabitt-secrets
+                  key: JWT_SECRET
+            - name: API_KEY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: codrabitt-secrets
+                  key: API_KEY_SECRET
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 40
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      imagePullSecrets:
+        - name: codrabitt-registry-credentials
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: codrabitt-api-service
+  namespace: codrabitt
+  labels:
+    app: codrabitt-api
+spec:
+  type: ClusterIP
+  selector:
+    app: codrabitt-api
+  ports:
+    - port: 80
+      targetPort: 8000
+      protocol: TCP
+      name: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: codrabitt-ingress
+  namespace: codrabitt
+  annotations:
+    kubernetes.io/ingress.class: nginx
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  tls:
+    - hosts:
+        - api.yourdomain.com
+      secretName: codrabitt-tls
+  rules:
+    - host: api.yourdomain.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: codrabitt-api-service
+                port:
+                  number: 80
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: codrabitt-api-hpa
+  namespace: codrabitt
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: codrabitt-api
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 80
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: codrabitt-api-pdb
+  namespace: codrabitt
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: codrabitt-api
