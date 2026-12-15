@@ -1,0 +1,53 @@
+# The scanner tool versions, in ONE place.
+#
+# A tool's version is part of its behaviour: the same repository scanned by
+# ruff 0.17.0 and by ruff 0.17.1 produced a different finding set, so a
+# scan must not depend on which runtime produced it. This file is that single
+# source of truth:
+#
+#   * the sandbox image installs exactly these versions (the versions are
+#     passed to `docker build` as build arguments - see
+#     docker/sandbox-image/Dockerfile), so the image is reproducible instead
+#     of "whatever is latest";
+#   * `autofix sandbox build` verifies the image it built against this file
+#     and refuses to report success when they differ;
+#   * `autofix doctor` compares the HOST's tools against this file and names
+#     the exact command that fixes a mismatch.
+#
+# Changing a version here means TWO things: rebuild the image
+# (`autofix sandbox build`) and reinstall the host tool
+# (`pip install <tool>==<version>`). Skip one of them and the host and the
+# image drift apart again.
+
+[image]
+# The base image the sandbox image is built from. It fixes the interpreter the
+# prefetched wheels must match, so it is pinned here with the tool versions
+# and travels into the build as the BASE_IMAGE build argument.
+base = "python:3.11-slim"
+
+# The Python the image runs. The prefetch resolves wheels for this
+# interpreter, and `autofix sandbox build` verifies that the image really
+# runs it.
+python = "3.11"
+
+# The sandbox image the derived build starts from, and the digest that
+# anchors it. A tag can be moved between one build and the next; a digest
+# cannot. The derived image is built FROM this digest, and a base whose digest
+# differs is refused with both digests named - so this file is an anchor for
+# the image, not only a parity control for the tool versions.
+#
+# Change it deliberately: rebuild the sandbox image, then update the value
+# here (the digest changes with every rebuild).
+sandbox_image = "autofix-sandbox:scanner-tools"
+sandbox_image_digest = "sha256:8c081047c611353bec59aec6ecca6bc709254aa9fe486cd0f6d8ef80d1ff7899"
+
+[tools]
+ruff = "0.17.0"
+mypy = "2.4.0"
+bandit = "1.9.4"
+detect-secrets = "1.5.0"
+pip-audit = "2.10.1"
+
+# The test runner is not a scanner, but its version decides the outcome of a
+# verification run, so it is pinned here too.
+pytest = "9.1.1"

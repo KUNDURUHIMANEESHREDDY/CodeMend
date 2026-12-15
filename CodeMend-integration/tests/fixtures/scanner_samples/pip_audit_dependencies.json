@@ -1,0 +1,50 @@
+{
+  "dependencies": [
+    {
+      "name": "pyyaml",
+      "version": "5.3.1",
+      "vulns": [
+        {
+          "id": "PYSEC-2021-142",
+          "fix_versions": [
+            "5.4"
+          ],
+          "aliases": [
+            "CVE-2020-14343",
+            "GHSA-8q59-q68h-6hv4"
+          ],
+          "description": "A vulnerability was discovered in the PyYAML library in versions before 5.4, where it is susceptible to arbitrary code execution when it processes untrusted YAML files through the full_load method or with the FullLoader loader."
+        },
+        {
+          "id": "PYSEC-2021-142",
+          "fix_versions": [
+            "5.4"
+          ],
+          "aliases": [
+            "CVE-2020-14343",
+            "GHSA-8q59-q68h-6hv4"
+          ],
+          "description": "A vulnerability was discovered in the PyYAML library in versions before 5.4, where it is susceptible to arbitrary code execution when it processes untrusted YAML files through the full_load method or with the FullLoader loader."
+        }
+      ]
+    },
+    {
+      "name": "chardet",
+      "version": "3.0.4",
+      "vulns": []
+    },
+    {
+      "name": "window-size",
+      "version": "0.1.0",
+      "vulns": [
+        {
+          "id": "PYSEC-2026-9999",
+          "fix_versions": [],
+          "aliases": [],
+          "description": "Advisory with no published CVE or GHSA alias, used to exercise the documented severity mapping."
+        }
+      ]
+    }
+  ],
+  "fixes": []
+}

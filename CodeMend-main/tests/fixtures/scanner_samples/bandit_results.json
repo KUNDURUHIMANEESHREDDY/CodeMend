@@ -1,0 +1,105 @@
+{
+  "errors": [],
+  "generated_at": "2026-10-18T11:36:25Z",
+  "metrics": {
+    ".\\app\\insecure.py": {
+      "CONFIDENCE.HIGH": 6,
+      "CONFIDENCE.LOW": 0,
+      "CONFIDENCE.MEDIUM": 1,
+      "SEVERITY.HIGH": 2,
+      "SEVERITY.LOW": 3,
+      "SEVERITY.MEDIUM": 2,
+      "loc": 13
+    },
+    "_totals": {
+      "CONFIDENCE.HIGH": 6,
+      "CONFIDENCE.MEDIUM": 2,
+      "SEVERITY.HIGH": 2,
+      "SEVERITY.LOW": 4,
+      "SEVERITY.MEDIUM": 2,
+      "loc": 22
+    }
+  },
+  "results": [
+    {
+      "code": "1 import hashlib\n2 import pickle\n3 import subprocess\n",
+      "col_offset": 0,
+      "end_col_offset": 13,
+      "filename": ".\\app\\insecure.py",
+      "issue_confidence": "HIGH",
+      "issue_cwe": {
+        "id": 502,
+        "link": "https://cwe.mitre.org/data/definitions/502.html"
+      },
+      "issue_severity": "LOW",
+      "issue_text": "Consider possible security implications associated with pickle module.",
+      "line_number": 2,
+      "line_range": [
+        2
+      ],
+      "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_imports.html#b403-import-pickle",
+      "test_id": "B403",
+      "test_name": "blacklist"
+    },
+    {
+      "code": "5 password = \"fixture-not-a-real-secret\"\n",
+      "col_offset": 0,
+      "end_col_offset": 40,
+      "filename": ".\\app\\settings.py",
+      "issue_confidence": "MEDIUM",
+      "issue_cwe": {
+        "id": 259,
+        "link": "https://cwe.mitre.org/data/definitions/259.html"
+      },
+      "issue_severity": "LOW",
+      "issue_text": "Possible hardcoded password: 'fixture-not-a-real-secret'",
+      "line_number": 5,
+      "line_range": [
+        5
+      ],
+      "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b105_hardcoded_password_string.html",
+      "test_id": "B105",
+      "test_name": "hardcoded_password_string"
+    },
+    {
+      "code": "9 hashlib.md5(data).hexdigest()\n",
+      "col_offset": 0,
+      "end_col_offset": 30,
+      "filename": ".\\app\\insecure.py",
+      "issue_confidence": "HIGH",
+      "issue_cwe": {
+        "id": 328,
+        "link": "https://cwe.mitre.org/data/definitions/328.html"
+      },
+      "issue_severity": "HIGH",
+      "issue_text": "Use of weak MD5 hash for security. Consider usedforsecurity=False",
+      "line_number": 9,
+      "line_range": [
+        9
+      ],
+      "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_calls.html#b324-hashlib",
+      "test_id": "B324",
+      "test_name": "hashlib"
+    },
+    {
+      "code": "12 subprocess.Popen(cmd, shell=True)\n",
+      "col_offset": 0,
+      "end_col_offset": 37,
+      "filename": ".\\app\\insecure.py",
+      "issue_confidence": "HIGH",
+      "issue_cwe": {
+        "id": 78,
+        "link": "https://cwe.mitre.org/data/definitions/78.html"
+      },
+      "issue_severity": "HIGH",
+      "issue_text": "subprocess call with shell=True identified, security issue.",
+      "line_number": 12,
+      "line_range": [
+        12
+      ],
+      "more_info": "https://bandit.readthedocs.io/en/1.9.4/plugins/b602_subprocess_popen_with_shell_equals_true.html",
+      "test_id": "B602",
+      "test_name": "subprocess_popen_with_shell_equals_true"
+    }
+  ]
+}

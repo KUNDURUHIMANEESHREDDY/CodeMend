@@ -1,0 +1,3 @@
+# Phase 2 fixture: pinned to a release with published advisories.
+# PyYAML 5.3.1 -> PYSEC-2021-142 (CVE-2020-14343, GHSA-8q59-q68h-6hv4), fixed in 5.4.
+PyYAML==5.3.1

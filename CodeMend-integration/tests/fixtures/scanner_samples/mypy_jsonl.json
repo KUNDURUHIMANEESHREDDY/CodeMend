@@ -1,0 +1,3 @@
+{"file": "app\\typed.py", "line": 6, "column": 11, "end_line": 6, "end_column": 23, "message": "Incompatible return value type (got \"str\", expected \"int\")", "hint": null, "code": "return-value", "severity": "error"}
+{"file": "app\\insecure.py", "line": 4, "column": 0, "end_line": 4, "end_column": 1, "message": "Library stubs not installed for \"yaml\"", "hint": "Hint: \"python3 -m pip install types-PyYAML\"", "code": "import-untyped", "severity": "error"}
+{"file": "app\\typed.py", "line": 9, "column": 4, "end_line": 9, "end_column": 8, "message": "Unused \"type: ignore\" comment", "hint": null, "code": "unused-ignore", "severity": "warning"}

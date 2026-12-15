@@ -3,6 +3,10 @@ node_modules/
 .pnp
 .pnp.js
 
+# Rust
+target/
+*.pdb
+
 # Build outputs
 .next/
 out/

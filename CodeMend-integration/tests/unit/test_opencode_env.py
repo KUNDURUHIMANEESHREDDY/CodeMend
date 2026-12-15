@@ -1,0 +1,142 @@
+"""The opencode provider runs a host CLI with a scrubbed child environment.
+
+The CLI is an operator-installed binary, but it is still a child process on this
+host: it gets the allowlisted environment (no ``*_KEY``/``*TOKEN``/``AWS_*``/
+``SSH*``), so a credential that happens to be exported cannot be picked up just
+because the provider was selected.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from pydantic import BaseModel
+
+from autofix_os.config.schema import LLMConfig
+from autofix_os.llm import opencode
+from autofix_os.llm.budget import PriceTable
+from autofix_os.llm.llm import BudgetConfig
+from autofix_os.llm.opencode import OpenCodeCLIProvider
+
+
+def _capture(monkeypatch: pytest.MonkeyPatch, stdout: str = '{"ok": 1}') -> dict[str, Any]:
+    captured: dict[str, Any] = {}
+
+    def fake_run(argv: Any, **kwargs: Any) -> SimpleNamespace:  # noqa: ANN401, ARG001
+        captured.update(kwargs)
+        captured["argv"] = argv
+        if "--file" in argv:
+            prompt_path = Path(argv[argv.index("--file") + 1])
+            captured["prompt_path"] = str(prompt_path)
+            captured["prompt_content"] = prompt_path.read_text(encoding="utf-8")
+            captured["prompt_exists_during_call"] = prompt_path.is_file()
+        return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(opencode.subprocess, "run", fake_run)
+    return captured
+
+
+def test_invoke_scrubs_credentials_from_the_child_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "leak-aws")
+    monkeypatch.setenv("OPENAI_API_KEY", "leak-openai")
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
+    captured = _capture(monkeypatch)
+
+    provider = OpenCodeCLIProvider(data_sharing_consent=True)
+    provider._invoke("prompt", 5.0, max_tokens=100)
+
+    env = captured["env"]
+    assert env["PATH"]
+    for leaked in ("AWS_SECRET_ACCESS_KEY", "OPENAI_API_KEY", "SSH_AUTH_SOCK"):
+        assert leaked not in env
+    assert "leak-aws" not in " ".join(env.values())
+
+
+def test_version_probe_scrubs_the_environment_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "leak-gh")
+    captured = _capture(monkeypatch, stdout="1.2.3\n")
+
+    provider = OpenCodeCLIProvider(data_sharing_consent=True)
+    assert provider.version() == "1.2.3"
+    assert "GITHUB_TOKEN" not in captured["env"]
+
+
+def test_invoke_attaches_redacted_prompt_file_and_deletes_it_after_use(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-do-not-include")
+    captured = _capture(monkeypatch)
+
+    provider = OpenCodeCLIProvider(data_sharing_consent=True)
+    provider._invoke("diagnose with sk-secret-do-not-include", 5.0, max_tokens=100)
+
+    argv = captured["argv"]
+    assert argv[1:6] == ["run", "--model", "default", "--format", "json"]
+    assert "--file" in argv
+    assert captured["prompt_exists_during_call"] is True
+    assert "sk-secret-do-not-include" not in captured["prompt_content"]
+    # The shared SECRET_PATTERNS contract deliberately uses one neutral marker.
+    assert captured["prompt_content"] == "diagnose with [REDACTED]"
+    assert captured.get("input") is None
+    assert not Path(captured["prompt_path"]).exists()
+
+
+def test_parse_accepts_open_code_newline_delimited_text_events() -> None:
+    provider = OpenCodeCLIProvider(data_sharing_consent=True)
+    events = [
+        {
+            "type": "text",
+            "part": {"id": "msg-part", "type": "text", "text": '{"ok":'},
+        },
+        {
+            "type": "text",
+            "part": {"id": "msg-part", "type": "text", "text": '{"ok": true}'},
+        },
+        {
+            "type": "step_finish",
+            "part": {"type": "step-finish", "reason": "stop"},
+        },
+    ]
+
+    assert provider._parse("\n".join(json.dumps(event) for event in events)) == {"ok": True}
+
+
+class _LiveOpenCodePayload(BaseModel):
+    ok: bool
+
+
+@pytest.mark.skipif(
+    os.environ.get("AUTOFIX_LIVE_OPENCODE_TESTS") != "1",
+    reason="set AUTOFIX_LIVE_OPENCODE_TESTS=1 to run the authenticated OpenCode CLI test",
+)
+def test_opencode_cli_live_completion() -> None:
+    executable = os.environ.get("REPOFIX_OPENCODE_BIN")
+    model = os.environ.get("AUTOFIX_OPENCODE_MODEL")
+    if not executable or not model:
+        pytest.skip("the live lane did not discover a usable OpenCode executable/model")
+
+    provider = OpenCodeCLIProvider(
+        model=model,
+        executable=executable,
+        timeout_seconds=180,
+        data_sharing_consent=True,
+        price_table=PriceTable.from_config(LLMConfig()),
+    )
+    health = provider.health_check()
+    assert health.ok, "OpenCode CLI did not report a usable version"
+
+    response = provider.generate_structured(
+        "Return exactly a JSON object with one field, ok, set to true. Do not include markdown.",
+        _LiveOpenCodePayload,
+        budget=BudgetConfig(max_tokens=512, timeout_seconds=180, max_cost_cents=100.0),
+    )
+    assert response.parsed.ok is True
+    assert response.usage.total_tokens > 0
+    assert response.metadata.provider == "opencode"
