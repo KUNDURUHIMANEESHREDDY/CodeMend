@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 from autofix_os.scanners.bandit_adapter import BanditAdapter, BanditScanner
 from autofix_os.scanners.broker import ExecutionResult
 from autofix_os.scanners.checkov_adapter import CheckovAdapter, CheckovScanner
+from autofix_os.scanners.eslint_adapter import EslintAdapter, EslintScanner
 from autofix_os.scanners.gitleaks_adapter import GitleaksAdapter, GitleaksScanner
 from autofix_os.scanners.mypy_adapter import MypyAdapter, MypyScanner
 from autofix_os.scanners.osv_adapter import OSVScannerAdapter, OsvScannerAdapter
@@ -25,6 +26,7 @@ from autofix_os.scanners.pyright_adapter import PyrightAdapter, PyrightScanner
 from autofix_os.scanners.registry import default_scanners
 from autofix_os.scanners.semgrep_adapter import SemgrepAdapter, SemgrepScanner
 from autofix_os.scanners.trivy_adapter import TrivyAdapter, TrivyScanner
+from autofix_os.scanners.tsc_adapter import TscAdapter, TscScanner
 
 #: Project language mix used by the adapter tests. It contains at least one
 #: language for every scanner under test, so gating stays in force and still
@@ -560,6 +562,172 @@ def test_trivy_timeout():
 
 
 # ------------------------------------------------------------------ #
+# EslintAdapter
+# ------------------------------------------------------------------ #
+ESLINT_SAMPLE = [
+    {
+        "filePath": "/repo/src/app.js",
+        "messages": [
+            {
+                "ruleId": "no-unused-vars",
+                "severity": 1,
+                "message": "'unused' is assigned a value but never used.",
+                "line": 1,
+                "column": 7,
+                "endLine": 1,
+                "endColumn": 13,
+            },
+            {
+                "ruleId": "no-eval",
+                "severity": 2,
+                "message": "eval can be harmful.",
+                "line": 2,
+                "column": 33,
+                "endLine": 2,
+                "endColumn": 37,
+            },
+        ],
+        "errorCount": 1,
+        "warningCount": 1,
+    }
+]
+
+
+def test_eslint_findings_parsed(tmp_path):
+    sample = json.loads(json.dumps(ESLINT_SAMPLE))
+    sample[0]["filePath"] = str(tmp_path / "src" / "app.js")
+
+    def mock_broker(cmd, **kwargs):
+        if "--version" in cmd:
+            return _exec(cmd, stdout="v9.39.5\n")
+        return _exec(cmd, exit_code=1, stdout=json.dumps(sample), duration=0.2)
+
+    adapter = EslintAdapter(broker=mock_broker)
+    assert adapter.is_available() is True
+    res = adapter.run(str(tmp_path), languages={"javascript": 1.0})
+    assert res.status == "completed"
+    assert len(res.findings) == 2
+    f1 = res.findings[0]
+    assert f1["category"] == "lint"
+    assert f1["rule_id"] == "no-unused-vars"
+    assert f1["severity"] == "low"
+    assert f1["start_line"] == 1
+    f2 = res.findings[1]
+    assert f2["rule_id"] == "no-eval"
+    assert f2["severity"] == "medium"
+    assert f2["file_path"] == "src/app.js"
+    locator = f2["evidence"]["locator"]
+    assert locator["path"] == "src/app.js"
+    assert locator["line"] == 2
+
+
+def test_eslint_never_loads_repository_config():
+    adapter = EslintAdapter()
+    command = adapter.scan_command()
+    assert "--no-config-lookup" in command
+    assert "--rule" in command
+    assert "--format" in command
+    assert "json" in command
+
+
+def test_eslint_unsupported_without_javascript():
+    broker = MagicMock(return_value=_exec([], stdout="v9.39.5"))
+    adapter = EslintAdapter(broker=broker)
+    res = adapter.run("/fake/repo")
+    assert res.status == "unsupported"
+    assert res.is_clean is False
+
+
+def test_eslint_no_javascript_files_is_unsupported_not_clean():
+    def mock_broker(cmd, **kwargs):
+        if "--version" in cmd:
+            return _exec(cmd, stdout="v9.39.5\n")
+        return _exec(
+            cmd,
+            exit_code=2,
+            stderr="You are linting \".\", but all of the files matching the glob pattern \".\" are ignored.",
+        )
+
+    adapter = EslintAdapter(broker=mock_broker)
+    res = adapter.run("/repo", languages={"javascript": 1.0})
+    assert res.status == "unsupported"
+    assert res.is_clean is False
+
+
+def test_eslint_clean_and_malformed():
+    def mock_clean(cmd, **kwargs):
+        if "--version" in cmd:
+            return _exec(cmd, stdout="v9.39.5\n")
+        return _exec(cmd, stdout=json.dumps([{"filePath": "/repo/ok.js", "messages": []}]))
+
+    adapter = EslintAdapter(broker=mock_clean)
+    res = adapter.run("/repo", languages={"javascript": 1.0})
+    assert res.status == "completed"
+    assert res.findings == []
+
+    def mock_broken(cmd, **kwargs):
+        if "--version" in cmd:
+            return _exec(cmd, stdout="v9.39.5\n")
+        return _exec(cmd, exit_code=1, stdout="<<not json>>")
+
+    res_broken = EslintAdapter(broker=mock_broken).run("/repo", languages={"javascript": 1.0})
+    assert res_broken.status == "failed"
+    assert res_broken.is_clean is False
+
+
+# ------------------------------------------------------------------ #
+# TscAdapter
+# ------------------------------------------------------------------ #
+def test_tsc_findings_parsed(tmp_path):
+    (tmp_path / "tsconfig.json").write_text("{}", encoding="utf-8")
+    tsc_output = (
+        "app.ts(2,35): error TS2345: Argument of type 'string' is not assignable "
+        "to parameter of type 'number'.\n"
+    )
+
+    def mock_broker(cmd, **kwargs):
+        if "--version" in cmd:
+            return _exec(cmd, stdout="Version 5.9.3\n")
+        return _exec(cmd, exit_code=2, stdout=tsc_output, duration=0.3)
+
+    adapter = TscAdapter(broker=mock_broker)
+    assert adapter.is_available() is True
+    res = adapter.run(str(tmp_path), languages={"typescript": 1.0})
+    assert res.status == "completed"
+    assert len(res.findings) == 1
+    f = res.findings[0]
+    assert f["category"] == "type_error"
+    assert f["rule_id"] == "TS2345"
+    assert f["severity"] == "high"
+    assert f["file_path"] == "app.ts"
+    assert f["start_line"] == 2
+    assert f["evidence"]["locator"] == {"path": "app.ts", "line": 2}
+
+
+def test_tsc_requires_tsconfig_and_language(tmp_path):
+    broker = MagicMock(return_value=_exec([], stdout="Version 5.9.3"))
+    adapter = TscAdapter(broker=broker)
+    res = adapter.run(str(tmp_path), languages={"typescript": 1.0})
+    assert res.status == "unsupported"
+    assert "tsconfig.json" in (res.reason or "")
+    res_lang = adapter.run(str(tmp_path))
+    assert res_lang.status == "unsupported"
+
+
+def test_tsc_error_without_diagnostics_is_not_clean(tmp_path):
+    (tmp_path / "tsconfig.json").write_text("{}", encoding="utf-8")
+
+    def mock_broker(cmd, **kwargs):
+        if "--version" in cmd:
+            return _exec(cmd, stdout="Version 5.9.3\n")
+        return _exec(cmd, exit_code=2, stderr="Cannot read file 'tsconfig.json'")
+
+    res = TscAdapter(broker=mock_broker).run(str(tmp_path), languages={"typescript": 1.0})
+    assert res.status == "failed"
+    assert res.is_clean is False
+
+
+# ------------------------------------------------------------------ #
 # Registry and Aliases
 # ------------------------------------------------------------------ #
 def test_default_scanners_registry():
@@ -577,6 +745,8 @@ def test_default_scanners_registry():
     assert "trivy" in names
     assert "pip-audit" in names
     assert "detect-secrets" in names
+    assert "eslint" in names
+    assert "tsc" in names
     # every registered adapter declares a spec whose id matches its name
     for scanner in scanners:
         assert scanner.spec.scanner_id == scanner.name
@@ -591,3 +761,5 @@ def test_scanner_aliases():
     assert GitleaksScanner is GitleaksAdapter
     assert CheckovScanner is CheckovAdapter
     assert TrivyScanner is TrivyAdapter
+    assert EslintScanner is EslintAdapter
+    assert TscScanner is TscAdapter

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Experimental JavaScript/TypeScript scanner adapters.** `eslint` (fixed
+  built-in rule set, `--no-config-lookup` so repository ESLint config is never
+  executed) and `tsc` (`tsconfig.json` required, parses `--pretty false`
+  TS diagnostics) are registered as experimental scanners; the validated
+  matrix stays Python-only until the sandbox image carries Node tools.
+  Real-tool tests in `tests/integration/test_js_scanners_real.py` skip when the
+  binaries are absent; both were exercised locally (eslint 9.39.5, tsc 5.9.3).
 - **Stale review finding resolution.** On a new PR head, inline comments
   whose finding no longer appears in the fresh deterministic review are edited
   to add a `**Resolved**` note while keeping the fingerprint marker. Findings

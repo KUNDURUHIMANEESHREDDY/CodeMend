@@ -54,6 +54,8 @@ EXPERIMENTAL_SCANNER_IDS: tuple[str, ...] = (
     "checkov",
     "pyright",
     "osv-scanner",
+    "eslint",
+    "tsc",
 )
 
 #: Scanners that need network egress to work at all (reported, never assumed).

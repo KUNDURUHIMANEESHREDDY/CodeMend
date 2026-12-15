@@ -29,6 +29,7 @@ from autofix_os.scanners.adapter import (
 from autofix_os.scanners.bandit_adapter import BanditAdapter
 from autofix_os.scanners.checkov_adapter import CheckovAdapter
 from autofix_os.scanners.detect_secrets_adapter import DetectSecretsAdapter
+from autofix_os.scanners.eslint_adapter import EslintAdapter
 from autofix_os.scanners.gitleaks_adapter import GitleaksAdapter
 from autofix_os.scanners.mypy_adapter import MypyAdapter
 from autofix_os.scanners.osv_adapter import OSVScannerAdapter
@@ -38,6 +39,7 @@ from autofix_os.scanners.ruff_adapter import RuffAdapter
 from autofix_os.scanners.secrets_adapter import SecretsAdapter
 from autofix_os.scanners.semgrep_adapter import SemgrepAdapter
 from autofix_os.scanners.trivy_adapter import TrivyAdapter
+from autofix_os.scanners.tsc_adapter import TscAdapter
 
 #: Adapter classes by stable scanner id. Matrix scanners come first.
 SCANNER_REGISTRY: dict[str, type] = {
@@ -54,6 +56,8 @@ SCANNER_REGISTRY: dict[str, type] = {
     "checkov": CheckovAdapter,
     "pyright": PyrightAdapter,
     "osv-scanner": OSVScannerAdapter,
+    "eslint": EslintAdapter,
+    "tsc": TscAdapter,
 }
 
 #: Historical alias: the default config used to name the OSV adapter "osv".

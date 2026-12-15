@@ -98,6 +98,19 @@ real binary version.
 | `checkov` | Infrastructure as code |
 | `pyright` | Type checking (Node-based) |
 | `osv-scanner` | Dependency vulnerabilities |
+| `eslint` | JavaScript lint (built-in rules; repo ESLint config never loaded) |
+| `tsc` | TypeScript type checking (`tsconfig.json` required) |
+
+`eslint` and `tsc` were exercised against the real binaries on 2026-12-15
+(eslint 9.39.5, tsc 5.9.3) by `tests/integration/test_js_scanners_real.py`,
+which skips when they are absent. They are not in the validated matrix because
+the sandbox image does not carry Node tools yet, so `scanner-versions.toml`
+does not pin them. `eslint` always runs with `--no-config-lookup` and a fixed
+rule set (`no-eval`, `no-implied-eval`, `no-new-func`, `no-unused-vars`) so
+repository-provided ESLint config (executable JavaScript) is never loaded; a
+TypeScript-only project reports `unsupported` for `eslint`, never a clean
+result. On Windows, point `scanners.tool_paths` at the `.cmd`/shim paths or
+ensure `eslint`/`tsc` resolve on `PATH`.
 
 Aliases resolve through `SCANNER_ALIASES`: `osv` -> `osv-scanner`,
 `detect_secrets` -> `detect-secrets`, `pip_audit` -> `pip-audit`,
@@ -120,7 +133,7 @@ Language **analysis** is a function of the enabled adapters, not detection:
 | Language | Detection | Analysis today |
 |---|---|---|
 | Python | Yes | Validated: ruff, mypy, bandit, pip-audit, detect-secrets |
-| JavaScript / TypeScript | Yes | Experimental Semgrep only (rule-dependent) |
+| JavaScript / TypeScript | Yes | Experimental: `eslint` + `tsc` adapters (real-tool checked when installed) and Semgrep (rule-dependent) |
 | Go, Rust, C#, Ruby, PHP, C, C++ | Yes | No dedicated validated adapter; file-based secret/dependency scanning only |
 | Everything else | Reported as unsupported | None |
 
