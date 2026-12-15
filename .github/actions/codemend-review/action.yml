@@ -1,0 +1,79 @@
+name: CodeMend Review
+description: Advisory changed-line pull-request review. Never checks out or executes PR code.
+
+inputs:
+  repository:
+    description: GitHub repository slug (owner/name).
+    required: true
+  pr-number:
+    description: Pull request number.
+    required: true
+  publish:
+    description: Post one batched advisory review and a check run when "true".
+    required: false
+    default: "false"
+  max-findings:
+    description: Optional cap overriding [review].max_comments.
+    required: false
+    default: ""
+  format:
+    description: "Report format: text, json or sarif."
+    required: false
+    default: text
+  github-token:
+    description: Token with pull-requests:write and checks:write (defaults to github.token).
+    required: false
+    default: ""
+  python-version:
+    description: Python version used to run CodeMend.
+    required: false
+    default: "3.11"
+  install-target:
+    description: Directory or requirement spec to install; defaults to the action's repository root.
+    required: false
+    default: ""
+
+outputs:
+  report:
+    description: Path to the review report written by this run.
+    value: ${{ steps.review.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      with:
+        python-version: ${{ inputs.python-version }}
+    - name: Install CodeMend
+      shell: bash
+      env:
+        INSTALL_TARGET: ${{ inputs.install-target }}
+      run: |
+        set -euo pipefail
+        target="${INSTALL_TARGET:-$GITHUB_ACTION_PATH/../../..}"
+        python -m pip install --disable-pip-version-check "${target}[review]"
+    - name: Run CodeMend review
+      id: review
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token || github.token }}
+        REVIEW_REPOSITORY: ${{ inputs.repository }}
+        REVIEW_PR_NUMBER: ${{ inputs.pr-number }}
+        REVIEW_PUBLISH: ${{ inputs.publish }}
+        REVIEW_MAX_FINDINGS: ${{ inputs.max-findings }}
+        REVIEW_FORMAT: ${{ inputs.format }}
+      run: |
+        set -euo pipefail
+        args=(review "$REVIEW_REPOSITORY" "$REVIEW_PR_NUMBER")
+        if [ "$REVIEW_PUBLISH" = "true" ]; then
+          args+=(--publish)
+        fi
+        if [ -n "$REVIEW_MAX_FINDINGS" ]; then
+          args+=(--max-findings "$REVIEW_MAX_FINDINGS")
+        fi
+        args+=(--format "$REVIEW_FORMAT")
+        ext="$REVIEW_FORMAT"
+        if [ "$ext" = "text" ]; then ext="txt"; fi
+        report="${RUNNER_TEMP}/codemend-review.${ext}"
+        python -m autofix_os.cli.main "${args[@]}" | tee "$report"
+        echo "report=$report" >> "$GITHUB_OUTPUT"

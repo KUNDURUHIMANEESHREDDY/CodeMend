@@ -7,7 +7,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
+from autofix_os.cli.main import app as APP
 from autofix_os.review_local import LocalReviewError, review_local_diff
 
 
@@ -87,6 +89,39 @@ def test_max_findings_caps_output(repo: Path) -> None:
 def test_not_a_repo_fails_cleanly(tmp_path: Path) -> None:
     with pytest.raises(LocalReviewError):
         review_local_diff(tmp_path)
+
+
+def test_cli_local_review_honours_repo_review_config(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_dir = tmp_path / "config"
+    data_dir = tmp_path / "data"
+    config_dir.mkdir()
+    data_dir.mkdir()
+    monkeypatch.setenv("AUTOFIX_CONFIG_DIR", str(config_dir))
+    monkeypatch.setenv("AUTOFIX_DATA_DIR", str(data_dir))
+    (repo / "many.py").write_text(
+        "\n".join(f"eval(var_{i})" for i in range(4)) + "\n", encoding="utf-8"
+    )
+    git(repo, "add", "many.py")
+    (repo / ".autofix.toml").write_text(
+        "[review]\nmax_comments = 2\n", encoding="utf-8"
+    )
+    result = CliRunner().invoke(APP, ["review", "--local", "--path", str(repo), "--staged"])
+    assert result.exit_code == 0, result.output
+    assert "2 potential finding(s)" in result.output
+
+    (repo / ".autofix.toml").write_text(
+        "[review]\nseverity_floor = \"high\"\n", encoding="utf-8"
+    )
+    result = CliRunner().invoke(APP, ["review", "--local", "--path", str(repo), "--staged"])
+    assert result.exit_code == 0, result.output
+    assert "0 potential finding(s)" in result.output
+
+    (repo / ".autofix.toml").write_text("[review]\nenabled = false\n", encoding="utf-8")
+    result = CliRunner().invoke(APP, ["review", "--local", "--path", str(repo), "--staged"])
+    assert result.exit_code == 0, result.output
+    assert "Review disabled" in result.output
 
 
 def test_repo_with_program_executing_git_config_is_refused(repo: Path) -> None:

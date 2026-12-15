@@ -153,14 +153,15 @@ At every handoff report: skills actually used and why; files/commits changed; ro
 
 Start P0.1 now. Inspect the actual current checkout and all applicable AGENTS.md files. Preserve existing local changes, refresh GitHub PR/check status, build a dependency-ordered integration plan and reproduce the main security/live failures. Apply the relevant skills, use isolated worktrees and test-driven fixes, and verify the full integrated branch. If blocked by unavailable Docker, local models, credentials or permissions, document the concrete blocker and continue only independent safe tasks. Do not rewrite CodeMend, skip failing checks, or claim integration until the evidence supports it. P0.2–P0.5 follow in dependency order; do not begin speculative P1 work to avoid unfinished P0 gates.
 
-## 9. Local checkout map (2026-12-05)
+## 9. Local checkout map (updated 2026-12-15)
 
-The workspace root is `C:\Users\himan\Downloads\CodeMend-main`. It is a wrapper, not a git repository. The real repository is the git dir at `CodeMend-main\.git`, with two linked worktrees:
+The workspace root is `C:\Users\himan\Downloads\CodeMend-main`, now the git repository root (single worktree, branch `main` tracking `origin/main`). On 2026-12-15 remote history was squashed to `b9d5492` ("un-nest all sub-repos into single repository"); duplicate sub-projects were archived out of the repo on local branch `chore/archive-duplicate-projects` (commit `6231b64`, not pushed).
 
-- `CodeMend-main` — branch `master` (HEAD `9367fbd`, parent `65d6893 "initial commit"`). This branch was re-initialized and has **no merge-base with `origin/main`**, so it is not directly mergeable; its content must be re-applied onto `origin/main`. It carries a committed CRLF fix plus uncommitted work.
-- `CodeMend-integration` — detached at `bfc6f8a` (= `origin/main`), with uncommitted CRLF-related changes in `patcher.py`, `git_adapter.py`, `verification/engine.py`.
+Canonical tree: top-level `src/`, `tests/`, `docs/`, `.github/`, `alembic/`, `benchmarks/`, `pyproject.toml`. Do not recreate parallel copies.
 
-The `.agent-teams/codemend-test-fix/` directory is prior team state and is read-only diagnostic input; never edit it directly. `reports/debug_*.py` and `pytest_*.log` are uncommitted debug/verification artifacts and must not be committed without review. See `docs/engineering-status.md` for the live baseline and consolidation plan.
+Archived outside the repository (reversible; kept until deletion is approved): `C:\Users\himan\Downloads\CodeMend-archive-20261215\` containing `CodeMend-main/`, `CodeMend-integration/`, `codrabitt-clone/`, `codrabitt-sdk/`, `replica-coderabbit/`, `replica/`, `replica-skill/`, `codemend_coderabbit/`, `web/`, `wt-p01/` and `MANIFEST.txt`.
+
+The `.agent-teams/codemend-test-fix/` directory is prior team state and is read-only diagnostic input; never edit it directly. `reports/` and `pytest_*.log` files are diagnostic artifacts and must not be committed without review. Snapshot facts in sections 2 and 4 describe 2026-12-05 and are superseded by this map where they conflict. See `docs/engineering-status.md` for the live baseline and next steps.
 
 ## Sources for snapshot refresh
 

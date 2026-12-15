@@ -158,6 +158,31 @@ def test_publish_posts_one_batched_review_and_neutral_check_run() -> None:
     assert check_body["head_sha"] == SHA
 
 
+def test_severity_floor_filters_findings() -> None:
+    api = FakeAPI()
+    report = review_pull_request(api, REPOSITORY, 12, severity_floor="high")
+    assert report.findings == []
+    assert report.as_dict()["potential_findings"] == []
+
+
+def test_block_on_marks_check_run_failure_only_when_configured() -> None:
+    api = FakeAPI()
+    review_pull_request(api, REPOSITORY, 12, publish=True, block_on="medium")
+    posts = [(method, path, body) for method, path, body in api.calls if method == "POST"]
+    check_body = posts[1][2]
+    assert check_body["conclusion"] == "failure"
+
+
+def test_walkthrough_disabled_posts_compact_body() -> None:
+    api = FakeAPI()
+    report = review_pull_request(api, REPOSITORY, 12, publish=True, walkthrough=False)
+    assert "| File |" not in report.walkthrough
+    assert "potential finding(s)" in report.walkthrough
+    posts = [(method, path, body) for method, path, body in api.calls if method == "POST"]
+    assert "| File |" not in posts[0][2]["body"]
+    assert "<!-- repofix-review:v1:walkthrough -->" in posts[0][2]["body"]
+
+
 def test_walkthrough_lists_changed_files_and_discloses_coverage() -> None:
     api = FakeAPI(files=[
         {"filename": "app.py", "status": "modified", "patch": PATCH,

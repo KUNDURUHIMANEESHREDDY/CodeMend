@@ -102,8 +102,12 @@ def register_review_commands(
         output_format: str = typer.Option(
             "text", "--format", help="Output format for the result: text, json or sarif."
         ),
-        max_findings: int = typer.Option(
-            12, "--max-findings", min=1, max=1000, help="Cap on findings reported (default: 12)."
+        max_findings: int | None = typer.Option(
+            None,
+            "--max-findings",
+            min=1,
+            max=1000,
+            help="Cap on findings reported (default: [review].max_comments, initially 12).",
         ),
         local: bool = typer.Option(
             False, "--local", help="Review the local working tree/index/branch instead of a GitHub PR (never posts)."
@@ -133,13 +137,35 @@ def register_review_commands(
                 raise typer.BadParameter("--local never posts; drop --publish")
             if context_root is not None or model_review:
                 raise typer.BadParameter("--local does not support --context-root/--model-review")
+            config, _, _, _ = resolve_config(ctx, path)
+            if not config.review.enabled:
+                ctx.console.print("Review disabled by [review].enabled = false.")
+                return
+            effective_max = (
+                max_findings if max_findings is not None else config.review.max_comments
+            )
             try:
-                result = review_local_diff(path, base=base, staged=staged, max_findings=max_findings)
+                result = review_local_diff(
+                    path,
+                    base=base,
+                    staged=staged,
+                    max_findings=effective_max,
+                    severity_floor=config.review.severity_floor,
+                    walkthrough=config.review.walkthrough,
+                )
             except LocalReviewError as exc:
                 raise typer.BadParameter(str(exc)) from exc
             return _render(ctx, result, None, output_format, local=True)
         if repository is None or number is None:
             raise typer.BadParameter("repository and PR number are required unless --local is used")
+        # The checkout is trusted main under pull_request_target; a repository
+        # `.autofix.toml` may only narrow the operator's review settings.
+        config, _, _, _ = resolve_config(ctx, Path.cwd())
+        if not config.review.enabled:
+            ctx.console.print("Review disabled by [review].enabled = false.")
+            return
+        effective_max = max_findings if max_findings is not None else config.review.max_comments
+        effective_publish = publish or config.review.auto_submit
         # Only the trusted review command passes GitHub Actions' ephemeral token to
         # the gh subprocess. The general runner keeps its strict default allowlist.
         gh_token = os.environ.get("GH_TOKEN")
@@ -167,7 +193,14 @@ def register_review_commands(
             )
         try:
             result = review_pull_request(
-                client, repository, number, publish=publish, max_findings=max_findings
+                client,
+                repository,
+                number,
+                publish=effective_publish,
+                max_findings=effective_max,
+                severity_floor=config.review.severity_floor,
+                block_on=config.review.block_on,
+                walkthrough=config.review.walkthrough,
             )
         except ValueError as exc:
             raise typer.BadParameter(str(exc)) from exc

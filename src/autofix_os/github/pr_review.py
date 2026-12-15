@@ -58,6 +58,15 @@ class ReviewAPI(Protocol):
     def request(self, method: str, path: str, *, body: dict[str, Any] | None = None) -> Any: ...
 
 
+_SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+_BLOCK_RANK = {"never": 4, **_SEVERITY_RANK}
+_RULE_SEVERITY = {
+    "python-eval": "medium",
+    "python-shell": "medium",
+    "javascript-eval": "medium",
+}
+
+
 @dataclass(frozen=True)
 class ReviewFinding:
     rule_id: str
@@ -66,6 +75,7 @@ class ReviewFinding:
     title: str
     explanation: str
     fingerprint: str
+    severity: str = "medium"
 
     @property
     def comment_body(self) -> str:
@@ -101,7 +111,13 @@ class ReviewReport:
             "status": "partial_review" if self.incomplete_files else "limited_review",
             "scope": "changed-line heuristic checks; no code execution or AI verification",
             "potential_findings": [
-                {"rule": x.rule_id, "path": x.path, "line": x.line, "title": x.title}
+                {
+                    "rule": x.rule_id,
+                    "path": x.path,
+                    "line": x.line,
+                    "title": x.title,
+                    "severity": x.severity,
+                }
                 for x in self.findings
             ],
             "incomplete_files": self.incomplete_files,
@@ -165,7 +181,52 @@ def _finding(rule: tuple[str, re.Pattern[str], str, str], path: str, line: int, 
     digest = hashlib.sha256(
         f"{rule_id}\0{path}\0{canonical}".encode("utf-8", "replace")
     ).hexdigest()[:32]
-    return ReviewFinding(rule_id, path, line, title, explanation, digest)
+    return ReviewFinding(
+        rule_id,
+        path,
+        line,
+        title,
+        explanation,
+        digest,
+        severity=_RULE_SEVERITY.get(rule_id, "medium"),
+    )
+
+
+def apply_severity_floor(
+    findings: list[ReviewFinding], severity_floor: str
+) -> list[ReviewFinding]:
+    """Drop findings below ``severity_floor``; raise on an unknown floor."""
+    if severity_floor not in _SEVERITY_RANK:
+        raise ValueError("severity_floor must be one of: " + ", ".join(_SEVERITY_RANK))
+    floor_rank = _SEVERITY_RANK[severity_floor]
+    return [f for f in findings if _SEVERITY_RANK.get(f.severity, 1) >= floor_rank]
+
+
+def render_review_body(
+    repository: str,
+    number: int,
+    head_sha: str,
+    file_stats: list[dict[str, Any]],
+    findings: list[ReviewFinding],
+    incomplete_files: list[str],
+    *,
+    walkthrough: bool = True,
+) -> str:
+    """Return the walkthrough, or a compact summary when walkthroughs are off."""
+    if walkthrough:
+        return build_walkthrough(
+            repository, number, head_sha, file_stats, findings, incomplete_files
+        )
+    title = f"{repository}#{number}" if number else repository
+    files = len({str(f.get("filename")) for f in file_stats})
+    return (
+        f"## CodeMend advisory review - `{title}` @ `{head_sha[:12]}`\n\n"
+        f"**{len(findings)} potential finding(s)** across {files} file(s); "
+        f"{len(incomplete_files)} file(s) could not be reviewed. "
+        "Heuristic changed-line review; no code was executed and no model verified it. "
+        "Human review is required.\n\n"
+        "<!-- repofix-review:v1:walkthrough -->"
+    )
 
 
 def build_walkthrough(
@@ -371,6 +432,9 @@ def review_pull_request(
     *,
     publish: bool = False,
     max_findings: int | None = None,
+    severity_floor: str = "low",
+    block_on: str = "never",
+    walkthrough: bool = True,
 ) -> ReviewReport:
     """Review GitHub PR metadata and diff, optionally publish bounded inline comments.
 
@@ -430,7 +494,10 @@ def review_pull_request(
         except (SyntaxError, ValueError):
             report.incomplete_files.append(path)
 
+    if block_on not in _BLOCK_RANK:
+        raise ValueError("block_on must be one of: " + ", ".join(_BLOCK_RANK))
     report.findings = list({finding.fingerprint: finding for finding in report.findings}.values())
+    report.findings = apply_severity_floor(report.findings, severity_floor)
     limit = max_findings if max_findings is not None else _LIMIT_FINDINGS
     report.findings = report.findings[: max(0, limit)]
     comments = _items(client, f"{base_path}/comments", cap=_LIMIT_COMMENTS)
@@ -441,8 +508,14 @@ def review_pull_request(
         for marker in _MARKER.findall(comment["body"])
     }
     report.previously_posted = sum(f.fingerprint in seen for f in report.findings)
-    report.walkthrough = build_walkthrough(
-        repository, number, sha, report.file_stats, report.findings, report.incomplete_files
+    report.walkthrough = render_review_body(
+        repository,
+        number,
+        sha,
+        report.file_stats,
+        report.findings,
+        report.incomplete_files,
+        walkthrough=walkthrough,
     )
 
     if not publish:
@@ -475,11 +548,14 @@ def review_pull_request(
         raise GitHubAPIError("GitHub did not confirm the review was created")
     report.posted = len(new_findings)
     report.review_posted = True
+    blocking = block_on != "never" and any(
+        _SEVERITY_RANK.get(f.severity, 1) >= _SEVERITY_RANK[block_on] for f in report.findings
+    )
     check_body = {
         "name": _CHECK_RUN_NAME,
         "head_sha": sha,
         "status": "completed",
-        "conclusion": "neutral",
+        "conclusion": "failure" if blocking else "neutral",
         "output": {
             "title": "CodeMend advisory review",
             "summary": (

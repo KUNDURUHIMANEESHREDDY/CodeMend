@@ -9,7 +9,7 @@ from typing import Any
 import tomlkit
 
 from autofix_os.config.paths import AppPaths, get_default_paths
-from autofix_os.config.schema import AutoFixConfig
+from autofix_os.config.schema import REVIEW_SEVERITIES, AutoFixConfig
 from autofix_os.domain.errors import ConfigurationError
 from autofix_os.security.file_modes import secure_file
 
@@ -28,6 +28,20 @@ REPO_POLICY_ALLOWED_KEYS: dict[str, frozenset[str]] = {
             "forbid_protected_path_edits",
         }
     ),
+    # Review knobs a repository may only narrow: disable review, lower the
+    # comment cap, raise the severity floor, or make the check stricter.
+    # ``walkthrough`` and ``auto_submit`` stay operator-only: a repository can
+    # neither hide output nor authorize publication on its own.
+    "review": frozenset(
+        {"enabled", "max_comments", "severity_floor", "block_on"}
+    ),
+}
+
+_REVIEW_SEVERITY_RANK = {name: rank for rank, name in enumerate(REVIEW_SEVERITIES)}
+#: Tighter blocking is a *lower* severity threshold; ``never`` is the loosest.
+_REVIEW_BLOCK_RANK = {
+    "never": len(REVIEW_SEVERITIES),
+    **{name: rank for rank, name in enumerate(REVIEW_SEVERITIES)},
 }
 
 
@@ -51,6 +65,46 @@ def load_toml_file(path: Path) -> dict[str, Any]:
         raise ConfigurationError(f"Failed to parse config file at {path}: {exc}") from exc
 
 
+def _sanitize_review_section(
+    section: dict[str, Any], baseline: Any
+) -> dict[str, Any]:
+    """Narrow-only merge for ``[review]`` from a repository policy."""
+    base = baseline if isinstance(baseline, dict) else {}
+    safe: dict[str, Any] = {}
+    # Never-enabled-by-default: the baseline is the operator's effective value.
+    baseline_max = base.get("max_comments", 12)
+    if not isinstance(baseline_max, int) or isinstance(baseline_max, bool) or baseline_max < 1:
+        baseline_max = 12
+    baseline_floor = base.get("severity_floor", "low")
+    if baseline_floor not in _REVIEW_SEVERITY_RANK:
+        baseline_floor = "low"
+    baseline_block = base.get("block_on", "never")
+    if baseline_block not in _REVIEW_BLOCK_RANK:
+        baseline_block = "never"
+
+    value = section.get("enabled")
+    if value is False and base.get("enabled", True) is not False:
+        safe["enabled"] = False
+
+    value = section.get("max_comments")
+    if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 1000:
+        safe["max_comments"] = min(value, baseline_max)
+
+    value = section.get("severity_floor")
+    if isinstance(value, str) and value in _REVIEW_SEVERITY_RANK:
+        floor = max(_REVIEW_SEVERITY_RANK[value], _REVIEW_SEVERITY_RANK[baseline_floor])
+        safe["severity_floor"] = REVIEW_SEVERITIES[floor]
+
+    value = section.get("block_on")
+    if isinstance(value, str) and value in _REVIEW_BLOCK_RANK:
+        # Lower rank is stricter; min() can only tighten or preserve.
+        block = min(_REVIEW_BLOCK_RANK[value], _REVIEW_BLOCK_RANK[baseline_block])
+        safe["block_on"] = (
+            "never" if block == len(REVIEW_SEVERITIES) else REVIEW_SEVERITIES[block]
+        )
+    return safe
+
+
 def sanitize_repo_policy(
     policy_data: dict[str, Any], baseline: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -68,6 +122,14 @@ def sanitize_repo_policy(
     for section_name, allowed_keys in REPO_POLICY_ALLOWED_KEYS.items():
         section = policy_data.get(section_name)
         if not isinstance(section, dict):
+            continue
+        if section_name == "review":
+            baseline_section = (
+                baseline.get("review") if isinstance(baseline, dict) else None
+            )
+            narrowed = _sanitize_review_section(section, baseline_section)
+            if narrowed:
+                safe["review"] = narrowed
             continue
         for key in allowed_keys:
             value = section.get(key)

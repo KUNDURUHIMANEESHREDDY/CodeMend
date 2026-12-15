@@ -17,8 +17,9 @@ from pathlib import Path
 from autofix_os.github.pr_review import (
     ReviewFinding,
     ReviewReport,
-    build_walkthrough,
+    apply_severity_floor,
     inspect_patch,
+    render_review_body,
 )
 from autofix_os.repository.git_adapter import GitError, assert_safe_git_config
 
@@ -135,6 +136,8 @@ def review_local_diff(
     base: str | None = None,
     staged: bool = False,
     max_findings: int = 12,
+    severity_floor: str = "low",
+    walkthrough: bool = True,
 ) -> ReviewReport:
     """Review the local diff with the same heuristics as the PR reviewer.
 
@@ -183,8 +186,14 @@ def review_local_diff(
         if finding.fingerprint not in seen:
             seen.add(finding.fingerprint)
             unique.append(finding)
-    report.findings = unique[:max_findings]
-    report.walkthrough = build_walkthrough(
-        report.repository, 0, head_sha, report.file_stats, report.findings, report.incomplete_files
+    report.findings = apply_severity_floor(unique, severity_floor)[:max_findings]
+    report.walkthrough = render_review_body(
+        report.repository,
+        0,
+        head_sha,
+        report.file_stats,
+        report.findings,
+        report.incomplete_files,
+        walkthrough=walkthrough,
     )
     return report

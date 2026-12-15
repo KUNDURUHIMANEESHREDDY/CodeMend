@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from autofix_os.config.loader import (
     REPO_POLICY_ALLOWED_KEYS,
@@ -20,7 +21,7 @@ from autofix_os.config.loader import (
     sanitize_repo_policy,
 )
 from autofix_os.config.paths import AppPaths
-from autofix_os.config.schema import AutoFixConfig
+from autofix_os.config.schema import AutoFixConfig, ReviewConfig
 
 HOSTILE_POLICY = """
 [policy]
@@ -162,7 +163,7 @@ def test_sanitize_does_not_mutate_the_callers_document() -> None:
 
 def test_sanitize_returns_only_allowlisted_keys() -> None:
     """The allowlist is the whole rule: no deny-list leftovers to re-open later."""
-    assert set(REPO_POLICY_ALLOWED_KEYS) == {"policy"}
+    assert set(REPO_POLICY_ALLOWED_KEYS) == {"policy", "review"}
     sanitized = sanitize_repo_policy(
         {
             "policy": {
@@ -188,6 +189,52 @@ def test_sanitize_returns_only_allowlisted_keys() -> None:
             "require_regression_test": True,
         }
     }
+
+
+def test_repo_review_policy_can_only_narrow(tmp_path: Path) -> None:
+    config, _ = _load(
+        tmp_path,
+        "[review]\nenabled = false\nmax_comments = 50\nseverity_floor = \"critical\"\n"
+        "block_on = \"critical\"\nauto_submit = true\nwalkthrough = false\n",
+        config_toml="[review]\nmax_comments = 5\nseverity_floor = \"high\"\nenabled = true\n"
+        "auto_submit = false\n",
+    )
+    assert config.review.enabled is False
+    assert config.review.max_comments == 5
+    assert config.review.severity_floor == "critical"
+    # Repo asked to block only at critical; the operator had no block, so this
+    # is stricter and survives; auto_submit/walkthrough stay operator-only.
+    assert config.review.block_on == "critical"
+    assert config.review.auto_submit is False
+    assert config.review.walkthrough is True
+
+
+def test_repo_review_policy_cannot_relax_operator_controls(tmp_path: Path) -> None:
+    config, _ = _load(
+        tmp_path,
+        "[review]\nenabled = true\nmax_comments = 100\nseverity_floor = \"low\"\n"
+        "block_on = \"never\"\n",
+        config_toml="[review]\nenabled = false\nmax_comments = 4\nseverity_floor = \"high\"\n"
+        "block_on = \"medium\"\n",
+    )
+    assert config.review.enabled is False
+    assert config.review.max_comments == 4
+    assert config.review.severity_floor == "high"
+    assert config.review.block_on == "medium"
+
+
+def test_review_config_defaults_and_unknown_keys() -> None:
+    defaults = ReviewConfig()
+    assert defaults.enabled is True
+    assert defaults.max_comments == 12
+    assert defaults.severity_floor == "low"
+    assert defaults.block_on == "never"
+    assert defaults.walkthrough is True
+    assert defaults.auto_submit is False
+    with pytest.raises(ValidationError):
+        ReviewConfig(unknown_key=True)  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        ReviewConfig(max_comments=0)
 
 
 def test_allowlisted_fields_apply_as_narrowing_only(tmp_path: Path) -> None:

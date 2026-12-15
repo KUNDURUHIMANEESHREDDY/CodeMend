@@ -20,14 +20,25 @@ def test_pr_review_workflow_checks_out_trusted_main_only() -> None:
     assert "contents: read" in workflow
     assert "github.event.pull_request.head.sha" not in workflow
     assert "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" in workflow
-    assert "github review" in workflow
-    # Posting is opt-in: the --publish branch is gated on an explicit variable,
+    assert "uses: ./.github/actions/codemend-review" in workflow
+    # Posting is opt-in: the publish input is gated on an explicit variable,
     # so the default action is preview-only and cannot comment without consent.
     assert "CODEMEND_ENABLE_PR_COMMENTS" in workflow
     assert "ENABLE_PR_COMMENTS" in workflow
-    assert '= "true"' in workflow
-    assert "--publish" in workflow
+    assert "== 'true'" in workflow
     assert "cancel-in-progress: false" in workflow
+
+
+def test_codemend_review_action_is_composite_and_never_touches_pr_head() -> None:
+    action = (ROOT / ".github/actions/codemend-review/action.yml").read_text(encoding="utf-8")
+    assert "using: composite" in action
+    assert "python -m autofix_os.cli.main" in action
+    assert "review \"$REVIEW_REPOSITORY\" \"$REVIEW_PR_NUMBER\"" in action
+    # --publish only appears behind the explicit publish input branch.
+    assert 'if [ "$REVIEW_PUBLISH" = "true" ]' in action
+    assert "args+=(--publish)" in action
+    assert "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0" in action
+    assert "github.event.pull_request.head.sha" not in action
 
 
 def test_pr_review_gh_token_scope_is_not_globally_widened() -> None:

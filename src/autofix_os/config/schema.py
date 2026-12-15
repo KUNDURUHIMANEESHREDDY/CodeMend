@@ -330,6 +330,28 @@ class StorageConfig(_StrictModel):
     artifact_retention_enabled: bool = True
 
 
+#: Finding severities understood by the advisory reviewer, lowest to highest.
+REVIEW_SEVERITIES: tuple[str, ...] = ("low", "medium", "high", "critical")
+#: ``block_on`` accepts a severity floor or ``never`` (the default: advisory only).
+REVIEW_BLOCK_VALUES: tuple[str, ...] = ("never", *REVIEW_SEVERITIES)
+
+
+class ReviewConfig(_StrictModel):
+    """Advisory pull-request / local review settings (``[review]``)."""
+
+    enabled: bool = True
+    max_comments: int = Field(default=12, ge=1, le=1000)
+    #: Findings below this severity are omitted from reports and review output.
+    severity_floor: Literal["low", "medium", "high", "critical"] = "low"
+    #: When set, a finding at or above this severity makes the check run fail.
+    block_on: Literal["never", "low", "medium", "high", "critical"] = "never"
+    #: Include the per-file walkthrough in the review body.
+    walkthrough: bool = True
+    #: Operator-only: publish without an explicit ``--publish`` flag. A
+    #: repository policy can never enable this (see ``REPO_POLICY_ALLOWED_KEYS``).
+    auto_submit: bool = False
+
+
 class AutoFixConfig(_StrictModel):
     #: Persisted schema version. A configuration declaring a different version
     #: is rejected instead of being interpreted under the wrong rules.
@@ -346,6 +368,7 @@ class AutoFixConfig(_StrictModel):
     github: GitHubConfig = Field(default_factory=GitHubConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
+    review: ReviewConfig = Field(default_factory=ReviewConfig)
 
     @model_validator(mode="after")
     def _check_schema_version(self) -> AutoFixConfig:

@@ -1,5 +1,18 @@
 # CodeMend engineering status
 
+## 2026-12-15 — consolidation and review packaging
+
+- `origin/main` history was squashed to `b9d5492`; all sub-projects were tracked inside one repo.
+- Local branch `chore/archive-duplicate-projects` (commit `6231b64`) removes the duplicate sub-projects from the tree. They are archived at `C:\Users\himan\Downloads\CodeMend-archive-20261215\` with a manifest; nothing there was deleted.
+- Canonical codebase is the top-level `src/autofix_os` package and `tests/`.
+- Added `[review]` configuration section (`enabled`, `max_comments`, `severity_floor`, `block_on`, `walkthrough`, operator-only `auto_submit`), wired into `codemend review` (local and GitHub paths). Repository `.autofix.toml` can only narrow `enabled`, `max_comments`, `severity_floor`, `block_on`.
+- Added composite action `.github/actions/codemend-review/action.yml`; `.github/workflows/pr-review.yml` now uses it (trusted `main` checkout only, publication still gated on `CODEMEND_ENABLE_PR_COMMENTS`).
+- Local gates on `c7d9efb`: `ruff check src tests` clean, `mypy` strict 0 issues in 134 files, `pytest -q tests/unit` 1067 passed / 17 skipped (POSIX/symlink skips), workflow action pins clean.
+- Remote CI observed on `origin/main` (`b9d5492`, before archive commit): CI run `49581878630` success; Security run `49581878612` failed at the secret-scan job (`SECRET_SCAN_RESULT=failure`), likely from tracked duplicate sub-projects. Not yet re-checked after removing them because this branch is not pushed.
+- Open: nothing pushed yet; remote CI has not run on this branch. Pending Phase 2 items: GitHub App (optional), docs for self-host, release/packaging, benchmark corpus.
+
+---
+
 Last updated: 2026-12-05
 Owner: current agent session (P0.1)
 
